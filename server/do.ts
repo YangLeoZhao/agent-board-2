@@ -7,7 +7,7 @@
 // All time comes from the Clock. The columns written here outside `step` are
 // store.ts's UNLOGGED: `factory.tick_at`, the heartbeat's `jobs.expires_at`,
 // `runners.last_seen_at`, an outside reviewer's `runners.asked_at`, and the fault read's `effects.fault_id`.
-import { LIMIT_MS, WINDOW_MS } from "../core/door.ts";
+import { CAP, LIMIT_MS, WINDOW_MS } from "../core/door.ts";
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
   Actor, EffectRow, EventPayloads, FaultId, Seq, FaultRow, Hash, JobId, JobRow, ProposalReason, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
@@ -143,7 +143,7 @@ export class Factory {
       init(db, this.schema, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
-        door: "owner", door_streak: 0, seats: ["claude"], main_red: false, // the door ships shut
+        door: "owner", door_streak: 0, seats: ["claude"], main_red: false, proposals_a_day: CAP, // the door ships shut
       }, this.migrations);
     } else {
       migrate(db, this.schema, this.now(), this.migrations);

@@ -31,7 +31,7 @@ function insert(db: Sql, table: string, row: Row): void {
 // Two runners, two idle tickets with a finished job each, an event, an effect and an open fault.
 function base(): Sql {
   const db = memory();
-  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0, door: "owner", door_streak: 0, seats: ["claude"], main_red: false });
+  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0, door: "owner", door_streak: 0, seats: ["claude"], main_red: false, proposals_a_day: 3 });
   for (const id of [1, 2]) insert(db, "runners", { ...NEW.runners, id, name: `r${id}` });
   for (const id of [1, 2]) insert(db, "tickets", { ...NEW.tickets, id });
   for (const id of [1, 2]) insert(db, "jobs", { ...NEW.jobs, id, ticket_id: id });
@@ -66,6 +66,8 @@ const CASES: readonly Case[] = [
   check("factory", "halted IN (0, 1)", { halted: 2 }, { halted: 1, halt_reason: "owner" }, "DELETE FROM factory"),
   check("factory", "(halted = 1) = (halt_reason IS NOT NULL)", { halted: 1 }, { halted: 1, halt_reason: "owner" }, "DELETE FROM factory"),
   check("factory", "(halted = 1) = (halt_reason IS NOT NULL)", { halt_reason: "owner" }, {}, "DELETE FROM factory"),
+  check("factory", "proposals_a_day BETWEEN 1 AND 12", { proposals_a_day: 0 }, { proposals_a_day: 1 }, "DELETE FROM factory"),
+  check("factory", "proposals_a_day BETWEEN 1 AND 12", { proposals_a_day: 13 }, { proposals_a_day: 12 }, "DELETE FROM factory"),
 
   check("tickets", "slot IN (0, 1)", { phase: "ci", slot: 2, ...OK }, { phase: "ci", slot: 1, slot_seq: 1, ...OK }),
   check("tickets", "slot = 0 OR phase IN ('merge', 'ci', 'merging')", { phase: "queued", slot: 1, slot_seq: 1, ...OK }, { phase: "ci", slot: 1, slot_seq: 1, ...OK }),
@@ -265,7 +267,7 @@ test("every constraint and trigger in the schema has a case", () => {
     for (const c of body.matchAll(/^ {2}(\w+) .*\bREFERENCES\b/gm)) found.add(`${table}.${c[1]} REFERENCES`);
   }
   for (const m of SCHEMA.matchAll(/CREATE UNIQUE INDEX (\w+)/g)) found.add(m[1]!);
-  expect(found.size).toBe(23 + 7 + 2 + 8);
+  expect(found.size).toBe(24 + 7 + 2 + 8);
   expect(new Set(CASES.map((c) => c.constraint))).toEqual(found);
 
   const expectedTriggers = [

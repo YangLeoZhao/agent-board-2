@@ -109,7 +109,7 @@ type OneOf<R> = Pick<Distribute<R>, keyof Distribute<R>>;
 const rowTypes = {
   factory: columns<T.FactoryRow>()(
     ["id", "halted", "halt_reason", "halt_seq", "main_sha", "main_seen_at", "baseline_sha", "baseline",
-      "next_token", "config_hash", "tick_at", "door", "door_streak", "main_red", "seats"],
+      "next_token", "config_hash", "tick_at", "door", "door_streak", "main_red", "seats", "proposals_a_day"],
     ["halt_reason", "halt_seq", "main_sha", "main_seen_at", "baseline_sha"],
   ),
   tickets: columns<T.TicketRow>()(

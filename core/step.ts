@@ -88,9 +88,9 @@ export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 // Logged as `Door.<action>`: Door shares names with the other two. Ripen, Expire and Systemic are not
 // here: they are the clock's and the factory's, read off the rows and the event's time (doorAbstract).
 export type DoorAction =
-  | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Close" | "Reopen" | "Disable" | "Park" | "Merge"
+  | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Close" | "Reopen" | "Disable" | "SetCap" | "Park" | "Merge"
   | "CheckPass" | "CheckFail" | "Propose" | "ApproveFix" | "Drop" | "AfterFix";
-export type DoorArg = string | boolean;
+export type DoorArg = string | boolean | number;
 
 // ---------------------------------------------------------------- abstraction
 
@@ -393,7 +393,7 @@ export function doorAbstract(
       door: DOOR[v.factory.door],
       streak: v.factory.door_streak,
       off,
-      cap: D.CAP,
+      cap: v.factory.proposals_a_day,
     },
   };
 }
@@ -1269,11 +1269,21 @@ function apply(c: Ctx): void {
     }
     // ------------------------------------------------ the doctor's door (#406)
     // Who sent each is `step`'s to check too, whatever route took it in: the actor is the one the server authenticated.
-    case "DoorSet":
+    // Either the switch or the number of proposals a day, never both: a refusal could not say which was meant.
+    case "DoorSet": {
       need(e.actor.startsWith("owner:"), "invalid");
-      need(typeof e.payload.open === "boolean", "invalid");
-      need(c.doorAction(e.payload.open ? "Reopen" : "Close", null, []) !== null);
+      const p: { readonly [k: string]: unknown } = e.payload;
+      if ("proposals_a_day" in p) {
+        const n = p.proposals_a_day;
+        need(Object.keys(p).length === 1 && typeof n === "number" && D.CAPS.includes(n), "invalid");
+        need(c.doorAction("SetCap", null, [n]) !== null);
+        c.factory = { ...c.factory, proposals_a_day: n };
+        return;
+      }
+      need(typeof p.open === "boolean", "invalid");
+      need(c.doorAction(p.open ? "Reopen" : "Close", null, []) !== null);
       return;
+    }
     // The owner's setting of the seats required (T204): each working ticket takes it, in the order of ids. Its guard
     // compares with the one shared setting, so each sees the factory as it was; then the factory takes it once more,
     // for a factory with no such ticket.

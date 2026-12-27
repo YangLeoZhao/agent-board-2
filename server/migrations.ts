@@ -220,6 +220,12 @@ export const MIGRATIONS: readonly Migration[] = [
     description: "tickets.built_by: the runner that built the head, which is leased no review of it (T280)",
     statements: ["ALTER TABLE tickets ADD COLUMN built_by INTEGER"],
   },
+  {
+    version: 19,
+    // Every log so far was taken with 3: it replays so.
+    description: "factory.proposals_a_day: how many proposals the doctor may make in any 24 hours, the owner's to set (T327)",
+    statements: ["ALTER TABLE factory ADD COLUMN proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12)"],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

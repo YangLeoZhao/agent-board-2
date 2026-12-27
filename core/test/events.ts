@@ -59,6 +59,8 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
     if (live.some((x) => x.state === "open") && g.chance(0.06)) run.ts += g.pick([WINDOW_MS, WINDOW_MS, WINDOW_MS, LIMIT_MS]);
     if (g.chance(0.02)) run.ts += DAY_MS / 2;
     out.push([s.factory.door !== "open" ? 3 : live.some((x) => x.state === "open") ? 0.3 : 0.03, () => run.send("DoorSet", { open: s.factory.door !== "open" || g.chance(0.2) })]);
+    // The owner's number of proposals a day (T327), now and then one out of bounds.
+    out.push([0.05, () => run.send("DoorSet", { proposals_a_day: g.chance(0.1) ? g.pick([0, 13]) : 1 + g.int(12) })]);
     for (const t of tickets) {
       if (tickets.length > 24 || t.phase !== "parked" || t.archived) continue;
       const doer = g.chance(0.95) ? doctor : 1;

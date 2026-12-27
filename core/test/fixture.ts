@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseConfig } from "../config.ts";
+import { CAP } from "../door.ts";
 import { step, type State, type StepEvent, type StepResult } from "../step.ts";
 import type { Actor, Event, EventPayloads, EventKind, JobRow, Observation, Sha, TicketId, TicketRow } from "../types.ts";
 
@@ -26,7 +27,7 @@ export function initial(runners = 2): State {
     factory: {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: sha("m0"), main_seen_at: 0,
       baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c".repeat(64), tick_at: 0,
-      door: "owner", door_streak: 0, seats: ["claude"], main_red: false,
+      door: "owner", door_streak: 0, seats: ["claude"], main_red: false, proposals_a_day: CAP,
     },
     tickets: {},
     jobs: {},

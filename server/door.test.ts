@@ -504,6 +504,89 @@ test("three proposals in any 24 hours: the fourth waits for the first to be a da
   expect(r.refusal(e)).toBe("cap"); // b, c and d
 });
 
+// The owner's number of proposals a day (T327): it counts the proposals already made in the last 24 hours, and
+// changes nothing else.
+describe("the owner sets how many proposals a day the doctor may make", () => {
+  const fourth = (r: DoorRun, p: TicketId) => ({ runner: DOCTOR, parent: p, park: r.ticket(p).phase_seq, ...fixOf() });
+  const setCap = { rejected: null, actions: ["Door.SetCap"] };
+
+  test("set to 1 after three: the three stand and one goes on to be approved; a fourth waits until fewer than one is left", () => {
+    const r = new DoorRun();
+    const [a, b, c, d, e] = [1, 2, 3, 4, 5].map(() => r.parked()) as [number, number, number, number, number];
+    const first = r.propose(a);
+    const at = r.proposal(first).proposed_at;
+    r.check(first, 1);
+    r.check(first, 2);
+    r.sendAt(at + 60_000, "FixProposed", fourth(r, b));
+    const third = r.state.next.proposal;
+    r.sendAt(at + 120_000, "FixProposed", fourth(r, c));
+    const last = r.proposal(third).proposed_at;
+    expect(r.state.factory.proposals_a_day).toBe(3);
+    expect(r.send("DoorSet", { proposals_a_day: 1 })).toMatchObject(setCap);
+    expect(r.state.factory.proposals_a_day).toBe(1);
+    expect(Object.values(r.state.proposals).map((x) => x.state)).toEqual(["open", "open", "open"]);
+    expect(r.sendAt(at + WINDOW_MS, "FixStep", { proposal: first })).toMatchObject({ rejected: null, actions: ["Door.ApproveFix"] });
+    expect(r.refusal(d)).toBe("cap");
+    expect(r.sendAt(at + DAY_MS + 1, "FixProposed", fourth(r, d))).toMatchObject(refused); // two left of the three
+    expect(r.sendAt(last + DAY_MS - 1, "FixProposed", fourth(r, d))).toMatchObject(refused); // one left
+    expect(r.sendAt(last + DAY_MS, "FixProposed", fourth(r, d))).toMatchObject({ rejected: null, actions: ["Door.Propose"] });
+    expect(r.refusal(e)).toBe("cap");
+  });
+
+  test("raised to 4 after three: a fourth at once, and no fifth", () => {
+    const r = new DoorRun();
+    const [a, b, c, d, e] = [1, 2, 3, 4, 5].map(() => r.parked()) as [number, number, number, number, number];
+    for (const p of [a, b, c]) r.propose(p);
+    expect(r.refusal(d)).toBe("cap");
+    expect(r.send("DoorSet", { proposals_a_day: 4 })).toMatchObject(setCap);
+    expect(r.refusal(d)).toBeNull();
+    expect(r.send("FixProposed", fourth(r, d))).toMatchObject({ rejected: null, actions: ["Door.Propose"] });
+    expect(r.refusal(e)).toBe("cap");
+    expect(r.send("FixProposed", fourth(r, e))).toMatchObject(refused);
+  });
+
+  test("the number it has is already; another number, the switch with it, or another sender than the owner, invalid", () => {
+    const r = new DoorRun();
+    const invalid = { rejected: "invalid", actions: [] };
+    const set = (payload: unknown, actor?: Parameters<DoorRun["send"]>[3]) => r.send("DoorSet", payload as EventPayloads["DoorSet"], null, actor);
+    expect(set({ proposals_a_day: 3 })).toMatchObject(refused);
+    expect(ownerRefusal({ kind: "DoorSet", payload: { proposals_a_day: 3 } }, null, new Set())).toBe("already");
+    for (const n of [0, 13, -1, 2.5, "4", null, true]) expect(set({ proposals_a_day: n }), String(n)).toMatchObject(invalid);
+    for (const open of [true, false]) expect(set({ open, proposals_a_day: 4 }), String(open)).toMatchObject(invalid);
+    for (const actor of ["owner:leo", "owner:cli"] as const) expect(set({ proposals_a_day: 4, open: true }, actor)).toMatchObject(invalid);
+    for (const actor of [`runner:${DOCTOR}`, "runner:1", "timer", "github", "server"] as const) expect(set({ proposals_a_day: 4 }, actor), actor).toMatchObject(invalid);
+    expect(r.state.factory).toMatchObject({ door: "open", proposals_a_day: 3 });
+    for (const n of [12, 1]) expect(set({ proposals_a_day: n }), String(n)).toMatchObject(setCap);
+    expect(r.state.factory.proposals_a_day).toBe(1);
+  });
+
+  test("set while the door is shut, it stays shut, and the number holds once it opens", () => {
+    const r = new DoorRun(false);
+    const [a, b] = [r.parked(), r.parked()];
+    expect(r.send("DoorSet", { proposals_a_day: 1 })).toMatchObject(setCap);
+    expect(r.state.factory).toMatchObject({ door: "owner", proposals_a_day: 1 });
+    expect(r.refusal(a)).toBe("door-closed");
+    r.send("DoorSet", { open: true });
+    r.propose(a);
+    expect(r.refusal(b)).toBe("cap");
+  });
+
+  test("set with the breaker tripped, the breaker stays, its fault with it", () => {
+    const r = new DoorRun();
+    trip(r);
+    const alarm = fault(r, "door")!;
+    const p = r.parked();
+    expect(r.send("DoorSet", { proposals_a_day: 2 })).toMatchObject(setCap);
+    expect(r.state.factory).toMatchObject({ door: "breaker", door_streak: 2, proposals_a_day: 2 });
+    expect(r.state.faults[alarm.id]!.resolved_seq).toBeNull();
+    expect(r.refusal(p)).toBe("breaker");
+    r.send("DoorSet", { open: true });
+    expect(r.refusal(p)).toBe("cap"); // the two fixes that tripped it
+    expect(r.send("DoorSet", { proposals_a_day: 3 })).toMatchObject(setCap);
+    expect(r.refusal(p)).toBeNull();
+  });
+});
+
 // A fix that parks. The parent is another ticket each time.
 function failedFix(r: DoorRun): TicketId {
   const { fix } = r.approved(r.parked());
