@@ -918,6 +918,51 @@ describe("reads", () => {
     expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
   });
 
+  test.each(["token-leak", "builds-failing"] as const)("a runner held by %s: the row and /day's summary name the same runners, or the row says the alarm holds it (T325)", async (cls) => {
+    const w = await new World().start(0);
+    w.clock.t = NOW;
+    for (const [name, digit] of [["mac", "a"], ["devin", "b"]] as const) {
+      expect((await call(w, "POST", "/runners", { body: { name, token_hash: digit.repeat(64) } })).status).toBe(200);
+    }
+    const [mac, devin] = [1, 2];
+    const t = await w.create();
+    await w.approve(t);
+    w.factory.seen(mac);
+    w.factory.seen(devin);
+    const pause = async (name: string, paused: boolean) => expect((await call(w, "PUT", `/runners/${name}`, { body: { paused } })).status).toBe(200);
+    const read = async () => {
+      const one = (await call(w, "GET", `/tickets/${t}`)).body.ticket.waiting;
+      const listed = (await call(w, "GET", "/tickets")).body.tickets.find((x: any) => x.id === t).waiting;
+      const day = (await call(w, "GET", "/day")).body;
+      expect([listed, day.tickets.find((x: any) => x.id === t).waiting]).toEqual([one, one]);
+      return {
+        waiting: one, on: day.pauses?.waiting ?? null,
+        tickets_waiting: Object.fromEntries(day.runners.map((r: { name: string; tickets_waiting?: number }) => [r.name, r.tickets_waiting])),
+      };
+    };
+
+    // devin held by the alarm, mac free: the ticket waits for mac to come back by itself.
+    expect((await w.send("FaultRaised", { class: cls, subject: `R${devin}`, detail: { runner: devin } }, "timer")).rejected).toBeNull();
+    expect(await read()).toEqual({ waiting: { on: "runner:busy", detail: null }, on: null, tickets_waiting: { mac: undefined, devin: undefined } });
+
+    // mac paused: its unpause frees the ticket, and both readings say so.
+    await pause("mac", true);
+    expect(await read()).toEqual({ waiting: { on: "runner:paused", detail: "mac" }, on: "1 ticket waits on mac.", tickets_waiting: { mac: 1, devin: undefined } });
+
+    // devin paused too: its unpause frees nothing, while the alarm holds it.
+    await pause("devin", true);
+    expect(await read()).toEqual({ waiting: { on: "runner:paused", detail: "mac" }, on: "1 ticket waits on mac.", tickets_waiting: { mac: 1, devin: 0 } });
+
+    // mac, now free, disabled: the alarm holds every runner that may take the ticket. No pause of the owner's is waited on.
+    await pause("mac", false);
+    expect((await w.send("RunnerDisabled", { runner: mac })).rejected).toBeNull();
+    expect(await read()).toEqual({ waiting: { on: "runner:paused", detail: "devin, by an open alarm" }, on: null, tickets_waiting: { devin: 0 } });
+
+    // The alarm acknowledged: devin's unpause frees the ticket.
+    expect((await call(w, "POST", `/faults/${Object.values(w.state.faults).find((f) => f.class === cls)!.id}/ack`)).status).toBe(200);
+    expect(await read()).toEqual({ waiting: { on: "runner:paused", detail: "devin" }, on: "1 ticket waits on devin.", tickets_waiting: { devin: 1 } });
+  });
+
   test("a review waits for the reviewer outside alone; with Claude's job made after it, for that job (T206)", async () => {
     const w = await world();
     expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).rejected).toBeNull();
