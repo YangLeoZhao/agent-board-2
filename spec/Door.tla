@@ -19,7 +19,7 @@ CONSTANTS
     Proposers,    \* who may propose; a member of Req or Opt may be one too
     Passes,       \* required passes, from different members of Req
     KBreak,       \* parked fixes in a row that close the door
-    Cap,          \* proposals per day
+    Cap,          \* proposals per day, at the start: the owner may set another
     Days,         \* the cap resets, and finished ticket ids are used again
     Disables,     \* the owner may disable a checker's key
     None,
@@ -62,11 +62,12 @@ VARIABLES
     door,     \* "open", "breaker" (closed by the breaker) or "killed" (by the owner)
     streak,   \* fixes parked in a row
     off,      \* the checkers whose keys the owner has disabled
+    cap,      \* proposals per day: the owner's number
     stale,    \* ghost: a fix was approved for, or acted on, another park
     bad       \* ghost: what forbade a machine step that happened all the same
 tick == <<origin, parent, after>>
 check == <<proposer, passes, failed, ripe>>
-glob == <<systemic, door, streak, off>>
+glob == <<systemic, door, streak, off, cap>>
 ghost == <<stale, bad>>
 vars == <<phase, tick, healable, fixes, check, retries, by, chain, used, builds,
           glob, ghost>>
@@ -82,6 +83,10 @@ Min(a, b) == IF a < b THEN a ELSE b
 Kids(p) == {c \in Tickets : parent[c] = p}
 Doctors == {t \in Tickets : origin[t] = "doctor"}
 F(v) == [t \in Tickets |-> v]
+\* The numbers the owner may set. A config may put SomeCaps in Caps' place.
+Caps == {Cap}
+SomeCaps == {1, 2}
+MaxCap == CHOOSE m \in Caps : \A n \in Caps : n <= m
 
 TypeOK ==
     /\ phase \in [Tickets -> Phases]
@@ -96,15 +101,15 @@ TypeOK ==
     /\ by \in [Tickets -> {"none", "owner", "door", "retry"}]
     /\ used \in Nat /\ builds \in Nat /\ systemic \in BOOLEAN
     /\ door \in {"open", "breaker", "killed"} /\ streak \in 0..KBreak
-    /\ stale \in BOOLEAN /\ off \subseteq Checkers
-    /\ bad \subseteq {"breaker", "killed", "systemic", "unchecked", "vetoed", "unripe"}
+    /\ stale \in BOOLEAN /\ off \subseteq Checkers /\ cap \in Caps
+    /\ bad \subseteq {"breaker", "killed", "systemic", "unchecked", "vetoed", "unripe", "cap"}
 
 Init ==
     /\ phase = F("none") /\ origin = F("none") /\ parent = F(None) /\ after = F("none")
     /\ healable = F(FALSE) /\ fixes = F({}) /\ proposer = F(None) /\ passes = F({})
     /\ failed = F(FALSE) /\ ripe = F(FALSE) /\ retries = F(0) /\ by = F("none")
     /\ chain = F(0) /\ used = 0 /\ builds = 0 /\ systemic = FALSE /\ door = "open"
-    /\ streak = 0 /\ off = {} /\ stale = FALSE /\ bad = {}
+    /\ streak = 0 /\ off = {} /\ cap = Cap /\ stale = FALSE /\ bad = {}
 
 (* ------------------------------ the owner ------------------------------- *)
 
@@ -152,10 +157,10 @@ OwnerHold(t) ==
 
 Close  == /\ door # "killed" /\ door' = "killed"
           /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
-                         used, builds, systemic, streak, off, ghost>>
+                         used, builds, systemic, streak, off, cap, ghost>>
 Reopen == /\ door # "open" /\ door' = "open" /\ streak' = 0
           /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
-                         used, builds, systemic, off, ghost>>
+                         used, builds, systemic, off, cap, ghost>>
 
 \* The owner no longer trusts k: it answers and proposes no more, and a pass it has
 \* given counts no more. Its "no" stands. For good: a key is never enabled again. A
@@ -163,7 +168,22 @@ Reopen == /\ door # "open" /\ door' = "open" /\ streak' = 0
 Disable(k) ==
     /\ Disables /\ k \notin off /\ off' = off \cup {k}
     /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
-                   used, builds, systemic, door, streak, ghost>>
+                   used, builds, systemic, door, streak, cap, ghost>>
+
+\* Nothing else changes: not the door, not the breaker, not an open proposal or a fix
+\* under way. With more proposals than n, none is made until fewer are left.
+SetCap(n) ==
+    /\ n # cap /\ cap' = n
+    /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
+                   used, builds, systemic, door, streak, off, ghost>>
+
+\* Negative control, put in SetCap's place by Door.dropcap.cfg: a lower number drops
+\* the open proposals above it.
+DroppingSetCap(n) ==
+    /\ n # cap /\ cap' = n
+    /\ phase' = [c \in Tickets |-> IF phase[c] = "proposed" /\ used > n THEN "dropped" ELSE phase[c]]
+    /\ UNCHANGED <<tick, healable, fixes, check, retries, by, chain,
+                   used, builds, systemic, door, streak, off, ghost>>
 
 (* --------------------------- the environment ---------------------------- *)
 
@@ -178,7 +198,7 @@ Park(t, h) ==
     /\ streak' = IF by[t] = "door" THEN Min(streak + 1, KBreak) ELSE streak
     /\ door' = IF streak' = KBreak /\ by[t] = "door" /\ door = "open"
                THEN "breaker" ELSE door
-    /\ UNCHANGED <<tick, fixes, check, retries, chain, used, builds, systemic, off, ghost>>
+    /\ UNCHANGED <<tick, fixes, check, retries, chain, used, builds, systemic, off, cap, ghost>>
 
 \* A merged fix clears the count, but never opens a closed door.
 Merge(t) ==
@@ -187,11 +207,11 @@ Merge(t) ==
     /\ by' = [by EXCEPT ![t] = "none"]
     /\ streak' = IF origin[t] = "doctor" THEN 0 ELSE streak
     /\ UNCHANGED <<tick, healable, fixes, check, retries, chain, used, builds,
-                   systemic, door, off, ghost>>
+                   systemic, door, off, cap, ghost>>
 
 Systemic == /\ systemic' = ~systemic
             /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
-                           used, builds, door, streak, off, ghost>>
+                           used, builds, door, streak, off, cap, ghost>>
 
 \* A new day may come at any moment, which allows every order of proposals the
 \* code's sliding 24 hours allows, and more. Ids that no rule reads any more are
@@ -260,6 +280,10 @@ MayStart == /\ ObeyBreaker => door # "breaker"
 Forbidden == (IF door = "open" THEN {} ELSE {door})
              \cup (IF systemic THEN {"systemic"} ELSE {})
 
+\* The proposals a day allows now. Door.staticcap.cfg puts AllowedAtStart in its place.
+Allowed == cap
+AllowedAtStart == Cap
+
 \* The door's rules about p, the closed and systemic cases aside.
 MayFix(p) ==
     /\ phase[p] = "parked"
@@ -267,7 +291,7 @@ MayFix(p) ==
     /\ OwnerOnly => origin[p] = "owner"
     /\ OnePerPark => fixes[p] = {}
     /\ \A k \in Kids(p) : phase[k] \notin Unfinished
-    /\ CapGuard => used < Cap
+    /\ CapGuard => used < Allowed
 
 \* q proposes c. Nothing is built. A retry is refused once p has had its one, so
 \* a fix that merges always has something to do for the park it was made for.
@@ -279,7 +303,7 @@ Propose(p, c, a, q) ==
     /\ parent' = [parent EXCEPT ![c] = p] /\ after' = [after EXCEPT ![c] = a]
     /\ fixes' = [fixes EXCEPT ![p] = @ \cup {c}]
     /\ proposer' = [proposer EXCEPT ![c] = q]
-    /\ used' = used + 1 /\ bad' = bad \cup Forbidden
+    /\ used' = used + 1 /\ bad' = bad \cup Forbidden \cup (IF used < cap THEN {} ELSE {"cap"})
     /\ UNCHANGED <<healable, passes, failed, ripe, retries, by, chain, builds, glob, stale>>
 
 \* The proposal is over: nothing about its check is read again.
@@ -340,7 +364,7 @@ AfterFix(c) ==
 
 Owner   == \/ \E t \in Tickets : OwnerCreate(t) \/ OwnerApprove(t) \/ OwnerArchive(t)
                                  \/ OwnerEdit(t) \/ OwnerHold(t)
-           \/ Close \/ Reopen \/ \E k \in Checkers : Disable(k)
+           \/ Close \/ Reopen \/ \E k \in Checkers : Disable(k) \/ \E n \in Caps : SetCap(n)
 Settle  == \E t \in Tickets : (\E h \in BOOLEAN : Park(t, h)) \/ Merge(t)
 Checks  == \E c \in Tickets, k \in Checkers : CheckPass(c, k) \/ CheckFail(c, k)
 Clock   == \E c \in Tickets : Ripen(c) \/ Expire(c)
@@ -378,7 +402,8 @@ NoStaleAct == ~stale
 ClaimEnds == \A t \in Tickets : fixes[t] # {} => phase[t] = "parked" /\ healable[t]
 
 NoFixOfFix == \A c \in Doctors : parent[c] # None /\ origin[parent[c]] # "doctor"
-CapHolds == used <= Cap /\ (~Days => Cardinality(Doctors) <= Cap)
+\* No proposal is made while there are as many as the number allows, or more.
+CapHolds == "cap" \notin bad /\ used <= MaxCap /\ (~Days => Cardinality(Doctors) <= MaxCap)
 OneFixPerPark == \A p \in Tickets :
     /\ Cardinality(fixes[p]) <= 1
     /\ Cardinality({c \in Kids(p) : phase[c] \in {"proposed", "working"}}) <= 1
@@ -395,7 +420,7 @@ WorkIsApproved == \A t \in Tickets : phase[t] = "working" =>
           /\ ~stale /\ bad = {}
           /\ \E c \in Kids(t) : phase[c] = "merged" /\ after[c] = "retry"
 \* A daily cap bounds proposals, not builds: this holds only without NewDay.
-BoundedMachineWork == builds <= 2 * Cap
+BoundedMachineWork == builds <= 2 * MaxCap
 PerApproval == \A t \in Tickets : chain[t] <= 3  \* a fix, the retry, a second fix
 FailedFixStops == \A c \in Doctors :
     /\ phase[c] = "parked" => ~MayFix(c) /\ ~MayFix(parent[c])
@@ -422,6 +447,9 @@ CheckersOnlyVeto == [][Checks => UNCHANGED <<phase, tick, healable, fixes, propo
 \* Nothing but the park of a fix the door approved, so never a merge, moves the breaker on.
 OnlyParksCount == [][streak' > streak \/ (door' = "breaker" /\ door # "breaker") =>
     \E t \in Tickets : phase[t] = "working" /\ by[t] = "door" /\ phase'[t] = "parked"]_vars
+\* A step that changes the number changes nothing else.
+CapSpares == [][cap' # cap => UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
+                                          used, builds, systemic, door, streak, off, ghost>>]_vars
 Works == Machine \/ Checks \/ Clock
 OwnerActsForever == []<><<Owner>>_vars
 MachineStops == OwnerActsForever \/ <>[][~Works]_vars   \* needs no fairness
