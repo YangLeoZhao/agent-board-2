@@ -3,11 +3,13 @@
 // them, or one the Worker refuses, answers 500 on every route.
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { RecoveryStatus } from "../../server/recovery.ts";
+import { readPoint } from "./point.ts";
 
 // As the Worker does (server/owner.ts): a POST /factory/sql without a valid Idempotency-Key or a JSON
 // content type is answered 400. True when it answered.
@@ -510,6 +512,18 @@ describe("deploy.sh rollout (#339)", () => {
     onSudo?: (args: string, state: FakeState) => void | Promise<void>; // the fake sudo ran with these arguments; it is answered when this ends
     // The JSON of a 200 from GET /factory, GET /faults or a query (what: "GET /factory", "GET /faults" or its SQL), replaced.
     answer?: (what: string, body: unknown, state: FakeState) => unknown;
+    recovery: ((state: FakeState) => unknown) | null; // the JSON of a 200 from GET /factory/recovery (statusOf); null, a Worker older than it: 404
+  }
+
+  // GET /factory/recovery of the fake factory as it stands: halted, the point of its log's end.
+  function statusOf(s: FakeState): RecoveryStatus {
+    const last = s.halt_seq ?? 10;
+    return {
+      commit: s.commit === "" ? null : s.commit, code_migration: s.migration, migration: s.migration, too_new: false, halted: s.halted, now: Date.now(), last_seq: last,
+      after: { seq: last, ts: 1_700_000_000_000, next_ts: null, events: 0, tickets: [] }, runners: [],
+      refusals: s.halted ? [] : ["the factory is not halted: halt it first (POST /factory/halt)"],
+      point: s.halted ? { seq: last, bookmark: "bookmark-1", proof: "c".repeat(64) } : null, confirm: `go back to seq ${last}`,
+    };
   }
 
   async function latestMigration(): Promise<number> {
@@ -536,6 +550,7 @@ describe("deploy.sh rollout (#339)", () => {
       runners: [{ id: 1, name: "leo-mac", enabled: true, limited: false, last_seen_at: now, version: OLD_COMMIT }],
       faults: [],
       migration: await latestMigration(),
+      recovery: statusOf,
       ...init,
     };
     const events = new Map<number, { payload: string }>();
@@ -596,6 +611,11 @@ describe("deploy.sh rollout (#339)", () => {
         const faults = openOnly ? state.faults.filter((f) => f.resolved_seq === null) : state.faults;
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(state.answer ? state.answer("GET /faults", { faults }, state) : { faults }));
+        return;
+      }
+      if (req.method === "GET" && u.pathname === "/factory/recovery" && state.recovery !== null) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(state.recovery(state)));
         return;
       }
       if (req.method === "POST" && u.pathname === "/factory/halt") {
@@ -1670,6 +1690,115 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.resumes).toBe(0);
       expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
     });
+  });
+
+  describe("the recovery point (T315)", () => {
+    // A directory for the points of this test; removed after it.
+    function pointsDir(): string {
+      const d = mkdtempSync(join(tmpdir(), "deploy-points-"));
+      dirs.push(d);
+      return join(d, "recovery");
+    }
+    const dirs: string[] = [];
+    afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+    const files = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir) : []);
+    const newRunner = (s: FakeState) => {
+      if (s.commit === NEW_COMMIT) {
+        s.runners[0]!.version = NEW_COMMIT;
+        s.runners[0]!.last_seen_at = Date.now();
+      }
+    };
+
+    test("is saved with the factory halted, before the deploy, and says so", async () => {
+      const dir = pointsDir();
+      const atDeploy: { files: string[]; halted: boolean }[] = [];
+      await withRolloutFactory({
+        onDeploy: (s) => { atDeploy.push({ files: files(dir), halted: s.halted }); s.commit = NEW_COMMIT; },
+        onFactoryPoll: (_n, s) => newRunner(s),
+      }, async (url, state, log) => {
+        const r = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        expect(r.stderr).not.toContain("recovery point");
+        expect(r.status).toBe(0);
+        expect(log.deploys).toBe(1);
+        expect(atDeploy).toEqual([{ files: [expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ-1111111\.json$/)], halted: true }]);
+        const file = join(dir, atDeploy[0]!.files[0]!);
+        // The halt is the fake's event 11, the log's end.
+        expect(r.stdout).toContain(`recovery point saved: ${file} (commit 1111111, migration ${state.migration}, seq 11)\n`);
+        expect(readPoint(file)).toMatchObject({ commit: OLD_COMMIT, seq: 11, to: NEW_COMMIT }); // all it holds: point.test.ts
+        expect(readFileSync(file, "utf8")).not.toContain(SECRET_TOKEN);
+        expect(r.stdout.indexOf("recovery point saved")).toBeLessThan(r.stdout.indexOf("deploying Worker commit"));
+        expect(state.halted).toBe(false);
+      });
+    }, 20_000);
+
+    test("one that cannot be saved stops the rollout before the deploy, the factory halted; with --without-recovery-point it goes on", async () => {
+      const dir = pointsDir();
+      await withRolloutFactory({
+        recovery: (s) => ({ ...statusOf(s), point: null }),
+        onDeploy: (s) => { s.commit = NEW_COMMIT; },
+        onFactoryPoll: (_n, s) => newRunner(s),
+      }, async (url, state, log) => {
+        const first = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        expect(first.status).toBe(1);
+        expect(first.stderr).toContain("recovery point not saved: the server gave no point");
+        expect(first.stderr).toContain("rollout stopped at step 5/9: the recovery point could not be saved, and nothing was deployed");
+        expect(first.stderr).toContain("Run `scripts/deploy/deploy.sh rollout --by tester` again");
+        expect(first.stderr).toContain("`scripts/deploy/deploy.sh rollout --by tester --without-recovery-point`");
+        expect(first.stderr).toContain("the factory remains halted");
+        expect(first.stdout).not.toContain("deploying Worker");
+        expect(log.deploys).toBe(0);
+        expect(state.halted).toBe(true);
+        expect(log.resumes).toBe(0);
+        expect(files(dir)).toEqual([]);
+
+        const second = await runRollout(url, { args: ["--without-recovery-point"], extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        expect(second.stderr).toBe("");
+        expect(second.status).toBe(0);
+        expect(second.stdout).toContain("already halted");
+        expect(second.stdout).toContain("no recovery point saved (--without-recovery-point)");
+        expect(log.halts).toHaveLength(1);
+        expect(log.deploys).toBe(1);
+        expect(log.resumes).toBe(1);
+        expect(files(dir)).toEqual([]);
+      });
+    }, 20_000);
+
+    test("a Worker older than recovery points answers 404: there is no point, and the rollout goes on", async () => {
+      const dir = pointsDir();
+      await withRolloutFactory({
+        recovery: null,
+        onDeploy: (s) => { s.commit = NEW_COMMIT; },
+        onFactoryPoll: (_n, s) => newRunner(s),
+      }, async (url, state, log) => {
+        const r = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        expect(r.stderr).toBe("");
+        expect(r.status).toBe(0);
+        expect(r.stdout).toContain("no recovery point: the Worker that runs answers 404 to GET /factory/recovery: it is older than recovery points");
+        expect(log.deploys).toBe(1);
+        expect(state.halted).toBe(false);
+        expect(files(dir)).toEqual([]);
+      });
+    }, 20_000);
+
+    test("a run again after the Worker was deployed saves none: the moment has passed", async () => {
+      const dir = pointsDir();
+      await withRolloutFactory({ onDeploy: (s) => { s.commit = NEW_COMMIT; } }, async (url, state, log) => {
+        const first = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        expect(first.status).toBe(1);
+        expect(first.stderr).toContain("step 7/9");
+        expect(log.deploys).toBe(1);
+        const saved = files(dir);
+        expect(saved).toHaveLength(1);
+
+        newRunner(state);
+        const second = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        expect(second.status).toBe(0);
+        expect(second.stdout).toContain("already runs commit");
+        expect(second.stdout).not.toContain("recovery point");
+        expect(log.deploys).toBe(1);
+        expect(files(dir)).toEqual(saved);
+      });
+    }, 20_000);
   });
 
   test("a second run continues from where the first stopped (skips halt and deploy)", async () => {

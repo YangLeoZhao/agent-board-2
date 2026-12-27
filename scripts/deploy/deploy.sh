@@ -16,8 +16,9 @@
 #   scripts/deploy/deploy.sh deploy-health   deploys the health Worker, once the factory answers
 #   scripts/deploy/deploy.sh smoke <url>     the first smoke test, against the deployed Worker
 #
-# Paired rollout: run `scripts/deploy/deploy.sh rollout [--commit <sha>] [--by <name>] [--install-by-hand]`.
-# It checks preconditions before changing anything, halts, waits for leased jobs, deploys the Worker,
+# Paired rollout: run `scripts/deploy/deploy.sh rollout [--commit <sha>] [--by <name>] [--install-by-hand] [--without-recovery-point]`.
+# It checks preconditions before changing anything, halts, waits for leased jobs, saves a recovery point
+# (scripts/deploy/point.ts: or stops, unless --without-recovery-point), deploys the Worker,
 # installs or waits for every enabled runner, verifies commit/runners/faults/migrations, and resumes.
 # A key that may neither review nor build (runner-add --can propose or check) runs no commit: it is not waited for.
 # Step 7 also reinstalls the Devin adapter (install.sh --devin) and every runner installed by name
@@ -234,12 +235,14 @@ EOF
     opt_commit=""
     opt_by=""
     install_by_hand=0
+    without_point=0
     while [[ $# -gt 0 ]]; do
       case $1 in
         --commit) [[ $# -ge 2 ]] || die "rollout: --commit requires a commit"; opt_commit=$2; shift 2 ;;
         --by) [[ $# -ge 2 && -n $2 ]] || die "rollout: --by requires a name"; opt_by=$2; shift 2 ;;
         --install-by-hand) install_by_hand=1; shift ;;
-        *) die "usage: deploy.sh rollout [--commit <sha>] [--by <name>] [--install-by-hand]" ;;
+        --without-recovery-point) without_point=1; shift ;;
+        *) die "usage: deploy.sh rollout [--commit <sha>] [--by <name>] [--install-by-hand] [--without-recovery-point]" ;;
       esac
     done
     [[ -n ${FACTORY_URL:-} ]] || die "rollout: FACTORY_URL is not set; set FACTORY_URL and FACTORY_TOKEN_FILE before running rollout"
@@ -302,6 +305,7 @@ EOF
     [[ -z $opt_commit ]] || rerun+=" --commit $(printf %q "$opt_commit")"
     rerun+=" --by $(printf %q "$by")"
     [[ $install_by_hand -eq 0 ]] || rerun+=" --install-by-hand"
+    [[ $without_point -eq 0 ]] || rerun+=" --without-recovery-point"
     local_meta=$(node --experimental-strip-types --no-warnings --input-type=module -e '
       import { createHash } from "node:crypto";
       import { readFileSync } from "node:fs";
@@ -567,10 +571,17 @@ EOF
     ') || exit 1
     fi
 
-    # Step 6: Deploy the Worker (skip if server already reports HEAD).
+    # Step 6: Deploy the Worker (skip if server already reports HEAD). Before it, while the factory is halted, no job
+    # runs and the older Worker answers, the moment to go back to is saved; once deployed, that moment has passed.
     if [[ $server_commit == "$head" ]]; then
       echo "deploy.sh: rollout step 6/9: Worker already runs commit ${head}, skipping deploy"
     else
+      if [[ $without_point -eq 1 ]]; then
+        echo "deploy.sh: rollout step 6/9: no recovery point saved (--without-recovery-point)"
+      else
+        FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE node --experimental-strip-types --no-warnings scripts/deploy/point.ts save "$head" ||
+          stop_halted 5 "the recovery point could not be saved, and nothing was deployed. Run \`${rerun}\` again, or, to deploy without a point to go back to, \`${rerun} --without-recovery-point\`"
+      fi
       echo "deploy.sh: rollout step 6/9: deploying Worker commit ${head}"
       deploy_status=0
       FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE "$SELF" deploy "$FACTORY_URL" || deploy_status=$?
