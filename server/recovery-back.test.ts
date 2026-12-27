@@ -279,7 +279,25 @@ describe("POST /factory/recovery and the backup", () => {
     expect(JSON.parse(bucket.objects.get(MANIFEST_KEY)!).exported_at).toBe(p.clock.now());
   });
 
-  test("a bookmark refused after the backup was moved: the next alarm writes a new backup at once", async () => {
+  test("a listed chunk that cannot be read: the move is refused before either manifest is written or deleted", async () => {
+    const bucket = new MemoryBucket();
+    const p = platform({ commit: OLD }, bucket);
+    const { s, manifest } = await ahead(p, bucket, "");
+    const before = objects(bucket, "chunks/");
+    const lost = before[0]![0];
+    const read = bucket.get.bind(bucket);
+    bucket.get = async (k) => (k === lost ? null : read(k));
+    const puts = bucket.puts.length;
+    const r = await back(p, s);
+    bucket.get = read;
+    expect(r).toEqual({ status: 409, body: { refused: [`the backup could not be moved aside, so nothing goes back; it is where it was: chunk ${lost} is listed but could not be read`] } });
+    expect(bucket.objects.get(MANIFEST_KEY)).toBe(manifest);
+    expect(objects(bucket, "chunks/")).toEqual(before);
+    expect(bucket.puts.slice(puts).filter((k) => k.endsWith(MANIFEST_KEY))).toEqual([]);
+    expect(bucket.deletes).not.toContain(MANIFEST_KEY);
+  });
+
+  test("a bookmark refused after the backup was moved:the next alarm writes a new backup at once", async () => {
     const bucket = new MemoryBucket();
     const p = platform({ commit: OLD }, bucket);
     const { s, manifest } = await ahead(p, bucket, "");

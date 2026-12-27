@@ -235,9 +235,9 @@ export const historyBucket = (root: ObjectBucket, db: Sql): ObjectBucket => unde
 
 // The backup under `prefix` moved to `to` whole, so that the next export starts afresh (server/do.ts goBack: a
 // database put back holds fewer events than its backup, which no export could then extend). Every chunk, 8 at a time,
-// then the manifest as it stands; only then is the old manifest deleted, so a copy cut short leaves the backup where
-// it was. The chunks are not checked: the copy is what the backup was, and a restore checks every hash, so a damaged
-// backup cannot block the way back. False when there is no manifest.
+// then the manifest as it stands; only then is the old manifest deleted, so a copy cut short, or a listed chunk that
+// cannot be read, leaves the backup where it was. The chunks are not checked: the copy is what the backup was, and a
+// restore checks every hash, so a damaged backup cannot block the way back. False when there is no manifest.
 export async function setAside(bucket: ObjectBucket, prefix: string, to: string): Promise<boolean> {
   const from = under(bucket, prefix);
   const manifest = await from.get(MANIFEST_KEY);
@@ -247,7 +247,8 @@ export async function setAside(bucket: ObjectBucket, prefix: string, to: string)
   for (let i = 0; i < chunks.length; i += 8) {
     await Promise.all(chunks.slice(i, i + 8).map(async (k) => {
       const body = await from.get(k);
-      if (body !== null) await into.put(k, body);
+      if (body === null) throw new Error(`chunk ${k} is listed but could not be read`);
+      await into.put(k, body);
     }));
   }
   await into.put(MANIFEST_KEY, manifest);
