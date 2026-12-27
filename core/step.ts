@@ -363,7 +363,7 @@ export function doorAbstract(
   const retries = (t: TicketRow) => ps.filter((x) => x.parent === t.id && x.state === "retried" && x.parent_approval === t.approval_no).length;
   const working = (t: TicketRow | null) => t !== null && doorPhase(t) === "working";
   const k: D.DoorConst = {
-    tickets: Object.keys(fn(() => 0, () => 0, 0)), req, opt: may("check"), passes: D.PASSES, break: D.BREAK, cap: D.CAP,
+    tickets: Object.keys(fn(() => 0, () => 0, 0)), req, opt: may("check"), passes: D.PASSES, break: D.BREAK, cap: D.CAP, caps: D.CAPS,
   };
   return {
     k,
@@ -393,6 +393,7 @@ export function doorAbstract(
       door: DOOR[v.factory.door],
       streak: v.factory.door_streak,
       off,
+      cap: D.CAP,
     },
   };
 }

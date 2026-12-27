@@ -4,6 +4,7 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import type { Clock } from "../../core/ports.ts";
 import type { GitHubGrant } from "../../core/types.ts";
+import { scrubJson } from "../log.ts";
 
 export const DEFAULT_API = "https://api.github.com";
 export const GITHUB_TIMEOUT_MS = 60_000;
@@ -193,7 +194,8 @@ export class AppAuth {
       headers,
       signal: AbortSignal.timeout(this.timeoutMs),
     };
-    if (body !== undefined) init.body = JSON.stringify(body);
+    // Every request to GitHub leaves here: each string of its body loses what a log line would (server/log.ts).
+    if (body !== undefined) init.body = JSON.stringify(scrubJson(body));
     const res = await this.fetchFn(url, init);
     const text = await res.text();
     let parsed: unknown = null;

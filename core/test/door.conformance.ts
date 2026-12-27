@@ -1,5 +1,6 @@
-// core/door.ts against TLC's state graphs of core/test/Door.conf.cfg and Door.disable.conf.cfg, in
-// which the owner also disables checkers. Needs the graphs: scripts/tlc-graph.sh Door core/test/<name>.cfg
+// core/door.ts against TLC's state graphs of core/test/Door.conf.cfg, Door.disable.conf.cfg, in which the
+// owner also disables checkers, and Door.setcap.conf.cfg, in which the owner also sets the number of proposals
+// a day. Needs the graphs: scripts/tlc-graph.sh Door core/test/<name>.cfg
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import * as D from "../door.ts";
@@ -9,23 +10,29 @@ import { graphExists } from "./graph.ts";
 import { bool, fnByName, mvName, num, parseValue, setItems, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
-const NAMES = ["Door.conf", "Door.disable.conf"] as const;
+const NAMES = ["Door.conf", "Door.disable.conf", "Door.setcap.conf"] as const;
 type Name = (typeof NAMES)[number];
 const graphOf = (name: Name): string => new URL(`.tlc/graph/${name}.dot`, root).pathname;
 // No guard reads these, so the code does not keep them.
 const GHOSTS = ["bad", "builds", "chain", "stale"];
 const VARS = [
-  "after", "by", "door", "failed", "fixes", "healable", "off", "origin", "parent", "passes", "phase", "proposer", "retries",
+  "after", "by", "cap", "door", "failed", "fixes", "healable", "off", "origin", "parent", "passes", "phase", "proposer", "retries",
   "ripe", "streak", "systemic", "used",
 ];
 
-// The constants, read from each cfg so the two cannot drift.
+// The constants, read from each cfg so the two cannot drift. Caps is {Cap}, or the spec's SomeCaps where the cfg says so.
 const names = (v: TlaValue | undefined): string[] => setItems(v).map(mvName).sort();
-function constants(name: Name): { K: DoorConst; proposers: string[]; disables: boolean } {
+const someCaps = (): number[] => {
+  const m = /^SomeCaps == (.+)$/m.exec(readFileSync(new URL("spec/Door.tla", root), "utf8"));
+  expect(m, "spec/Door.tla defines SomeCaps").not.toBeNull();
+  return setItems(parseValue(m![1]!)).map(num).sort((a, b) => a - b);
+};
+function constants(name: Name): { K: DoorConst; proposers: string[]; disables: boolean; setsCap: boolean } {
+  const text = readFileSync(new URL(`core/test/${name}.cfg`, root), "utf8");
   const cfg = new Map<string, TlaValue>();
-  for (const m of readFileSync(new URL(`core/test/${name}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
-    cfg.set(m[1]!, parseValue(m[2]!));
+  for (const m of text.matchAll(/^ +(\w+) = (.+)$/gm)) cfg.set(m[1]!, parseValue(m[2]!));
   expect(mvName(cfg.get("None"))).toBe(NONE);
+  const setsCap = /^ +Caps <- SomeCaps$/m.test(text);
   return {
     K: {
       tickets: names(cfg.get("Tickets")),
@@ -34,9 +41,11 @@ function constants(name: Name): { K: DoorConst; proposers: string[]; disables: b
       passes: num(cfg.get("Passes")),
       break: num(cfg.get("KBreak")),
       cap: num(cfg.get("Cap")),
+      caps: setsCap ? someCaps() : [num(cfg.get("Cap"))],
     },
     proposers: names(cfg.get("Proposers")),
     disables: bool(cfg.get("Disables")),
+    setsCap,
   };
 }
 const NONE = "None";
@@ -62,6 +71,7 @@ const decode = (v: TlaState): DoorState => {
     door: str(v.get("door")) as DoorState["door"],
     streak: num(v.get("streak")),
     off: names(v.get("off")),
+    cap: num(v.get("cap")),
   };
 };
 
@@ -72,9 +82,9 @@ const BY_TICKET: readonly ByTicket[] = [
   "OwnerCreate", "OwnerApprove", "OwnerArchive", "OwnerEdit", "OwnerHold", "Merge", "Ripen", "Expire",
   "ApproveFix", "Drop", "AfterFix",
 ];
-type Impl = Pick<typeof D, ByTicket | "Close" | "Reopen" | "Park" | "Systemic" | "CheckPass" | "CheckFail" | "Propose" | "Disable">;
+type Impl = Pick<typeof D, ByTicket | "Close" | "Reopen" | "Park" | "Systemic" | "CheckPass" | "CheckFail" | "Propose" | "Disable" | "SetCap">;
 
-const table = (impl: Impl, { K, proposers, disables }: ReturnType<typeof constants>): Action<DoorState>[] => {
+const table = (impl: Impl, { K, proposers, disables, setsCap }: ReturnType<typeof constants>): Action<DoorState>[] => {
   const who = [...K.req, ...K.opt];
   return [
     ...BY_TICKET.map((a) => ({ name: a, params: [K.tickets], fn: (s: DoorState, t: Ticket) => impl[a](K, s, t) })),
@@ -89,6 +99,7 @@ const table = (impl: Impl, { K, proposers, disables }: ReturnType<typeof constan
       fn: (s: DoorState, p: Ticket, c: Ticket, a: Then, q: Party) => impl.Propose(K, s, p, c, a, q),
     },
     ...(disables ? [{ name: "Disable", params: [who], fn: (s: DoorState, w: Party) => impl.Disable(K, s, w) }] : []),
+    ...(setsCap ? [{ name: "SetCap", params: [K.caps], fn: (s: DoorState, n: number) => impl.SetCap(K, s, n) }] : []),
   ];
 };
 
@@ -136,6 +147,12 @@ const MUTANTS: { name: string; action: string; impl: Impl; in?: Name }[] = [
     action: "CheckPass",
     impl: { ...D, CheckPass: (k, s, c, w) => { const n = D.CheckPass(k, { ...s, off: [] }, c, w); return n && { ...n, off: s.off }; } },
     in: "Door.disable.conf",
+  },
+  {
+    name: "Propose up to the number the door started with",
+    action: "Propose",
+    impl: { ...D, Propose: (k, s, p, c, a, q) => { const n = D.Propose(k, { ...s, cap: k.cap }, p, c, a, q); return n && { ...n, cap: s.cap }; } },
+    in: "Door.setcap.conf",
   },
 ];
 

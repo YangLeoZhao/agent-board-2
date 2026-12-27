@@ -9,7 +9,8 @@ import { at, except, type Fn as F } from "./fn.ts";
 
 export const WINDOW_MS = 15 * 60_000; // Ripen: outside checkers may answer until then
 export const LIMIT_MS = 2 * 60 * 60_000; // Expire: the required passes must be in by then
-export const CAP = 3; // proposals per DAY_MS
+export const CAP = 3; // proposals per DAY_MS, at the start
+export const CAPS: readonly number[] = Array.from({ length: 12 }, (_, i) => i + 1); // the numbers the owner may set
 export const DAY_MS = 24 * 60 * 60_000; // any 24 hours, not a calendar day
 export const BREAK = 2; // parked fixes in a row that close the door
 export const PASSES = 2; // required passes, from different runners that may review
@@ -37,7 +38,8 @@ export interface DoorConst {
   readonly opt: readonly Party[]; // outside checkers: only their "no" counts
   readonly passes: number; // Passes, and the spec's Need
   readonly break: number; // KBreak
-  readonly cap: number;
+  readonly cap: number; // the number at the start
+  readonly caps: readonly number[]; // the numbers the owner may set
 }
 
 type Fn<V> = F<Ticket, V>;
@@ -60,6 +62,7 @@ export interface DoorState {
   readonly door: "open" | "breaker" | "killed";
   readonly streak: number; // fixes parked in a row
   readonly off: readonly Party[]; // a set, kept sorted: the checkers whose keys the owner has disabled
+  readonly cap: number; // proposals per day: the owner's number
 }
 
 export type Refusal =
@@ -94,6 +97,7 @@ export function Init(k: DoorConst): DoorState {
     door: "open",
     streak: 0,
     off: [],
+    cap: k.cap,
   };
 }
 
@@ -159,6 +163,12 @@ export function Reopen(_k: DoorConst, s: DoorState): DoorState | null {
 export function Disable(k: DoorConst, s: DoorState, who: Party): DoorState | null {
   if (!((k.req.includes(who) || k.opt.includes(who)) && !s.off.includes(who))) return null;
   return { ...s, off: [...s.off, who].sort() };
+}
+
+// Nothing else changes: with more proposals than n, none is made until fewer are left.
+export function SetCap(k: DoorConst, s: DoorState, n: number): DoorState | null {
+  if (!(k.caps.includes(n) && n !== s.cap)) return null;
+  return { ...s, cap: n };
 }
 
 // ---- the environment
@@ -249,7 +259,7 @@ export function mayFix(k: DoorConst, s: DoorState, p: Ticket, then: Then): Refus
   if (at(s.fixes, p).length > 0) return "already-proposed";
   if (k.tickets.some((c) => at(s.parent, c) === p && UNFINISHED.has(at(s.phase, c)))) return "unfinished-fix";
   if (then === "retry" && at(s.retries, p) > 0) return "retry-used";
-  if (s.used >= k.cap) return "cap";
+  if (s.used >= s.cap) return "cap";
   return null;
 }
 

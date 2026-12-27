@@ -10,6 +10,7 @@ import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { signWebhook } from "./github/webhook.ts";
 import healthWorker from "./health-worker.ts";
+import { RECOVERY, pointOf } from "./recovery.ts";
 import { parseToml, type Toml } from "./test/toml.ts";
 import { ROOT, modules, stdio } from "./test/workerd.ts";
 
@@ -180,6 +181,17 @@ describe("deployed as wrangler.toml binds it", () => {
     const other = await hook("push", { ref: "refs/heads/main", repository: { full_name: "someone/else" } });
     expect(other.status).toBe(202);
     await other.text();
+  });
+
+  test("halted, the way back gives a point proven with the webhook secret", async () => {
+    const owner = { authorization: `Bearer ${OWNER_TOKEN}` };
+    const halt = await send("/factory/halt", { method: "POST", body: "{}", headers: { ...owner, "idempotency-key": "halt-for-a-point" } });
+    expect(halt.status).toBe(200);
+    await halt.text();
+    const res = await send(RECOVERY, { headers: owner });
+    const { halted, last_seq, point } = (await res.json()) as { halted: boolean; last_seq: number; point: { bookmark: string } };
+    expect([res.status, halted]).toEqual([200, true]);
+    expect(point).toEqual(pointOf(WEBHOOK_SECRET, last_seq, point.bookmark));
   });
 });
 
