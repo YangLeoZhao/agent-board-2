@@ -3,6 +3,7 @@
 import { describe, expect, test } from "vitest";
 import { fp, sha } from "../core/test/fixture.ts";
 import type { BuildResult, ChangedFile, Finding, ReviewResult, TicketId } from "../core/types.ts";
+import { WORK_DROPPED, type Work } from "../core/work.ts";
 import { ENTRIES_MAX, FINDING_CHARS, HISTORY_MAX, NOTE_CHARS, ticketHistory, type Text } from "./history.ts";
 import { iso } from "./outside.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -127,6 +128,35 @@ describe("ticketHistory", () => {
       ],
       left_out: 0,
     });
+  });
+
+  test("what the time went to: a build stopped at its limit, a failed one without, one dropped, a push, a review", async () => {
+    const w = await HistoryWorld.open();
+    const t = await w.create();
+    await w.approve(t);
+    const long: Work = { clone_s: 12, vm_s: 30, session_s: 2650, load: [1.5, 7.25], more: 3, commands: [{ what: "suite", s: 840, exit: null, ended: false }] };
+    const limit = await w.report(t, () => built({ failed_step: "model", note: "model: step error (JOB_TIME_OVER)", work: long }));
+    const without = await w.report(t, () => built({ failed_step: "clone", note: "clone: exit 128" }));
+    const dropped = await w.report(t, () => built({ failed_step: "clone", note: "clone: exit 128", work: WORK_DROPPED }));
+    const head = sha("with-work");
+    const push = await w.pushed(t, head);
+    await w.ciPass(t);
+    const quick: Work = { clone_s: 2, vm_s: 5, session_s: 300, load: [0.5, 0.75], more: 0, commands: [] };
+    const review = await w.report(t, (h) => reviewed(h, { work: quick }));
+
+    const h = w.history(t);
+    expect(h).toEqual({
+      untrusted: ["note", "path", "text"],
+      entries: [
+        { kind: "build", ...limit, step: "model", outcome: "failed", head: null, note: "model: step error (JOB_TIME_OVER)", work: long },
+        { kind: "build", ...without, step: "clone", outcome: "failed", head: null, note: "clone: exit 128" },
+        { kind: "build", ...dropped, step: "clone", outcome: "failed", head: null, note: "clone: exit 128", work: "dropped" },
+        { kind: "build", ...push, step: null, outcome: "pushed", head, note: null },
+        { kind: "review", ...review, step: null, by: "factory", verdict: "approve", head, findings: [], work: quick },
+      ],
+      left_out: 0,
+    });
+    expect(h.entries.map((e) => Object.hasOwn(e, "work"))).toEqual([true, false, true, false, true]);
   });
 
   test("a new approval begins it again; a refused report and an outside reviewer's answer that does not count are none", async () => {

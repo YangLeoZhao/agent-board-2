@@ -162,6 +162,7 @@ export interface FactoryRow {
   door_streak: number; // the doctor's fixes that parked in a row
   seats: readonly Seat[]; // the review seats the owner requires, never none (spec `need`)
   main_red: boolean; // main failed CI, and has not passed since: it holds the door (#406)
+  proposals_a_day: number; // the doctor's proposals in any 24 hours, one of CAPS (core/door.ts)
 }
 
 // §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.
@@ -465,7 +466,7 @@ export interface EventPayloads {
   FaultAcked: { fault: FaultId };
   RunnerRegistered: { name: string; token_hash: Hash; can?: Capability[] }; // absent can: DEFAULT_CAN. The hash of a credential the owner's client made (scripts/factory)
   RunnerDisabled: { runner: RunnerId };
-  DoorSet: { open: boolean };
+  DoorSet: { open: boolean } | { proposals_a_day: number }; // the switch, or the number of proposals a day: never both
   SeatsSet: { seats: Seat[] }; // one of NEEDS (core/ticket.ts), in its order
   PauseSet: { runner: RunnerId; paused: boolean }; // paused, the runner is leased no job
   // from the doctor and the checkers of its proposals (#406): `park` is the parent's phase_seq
