@@ -334,10 +334,9 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     r = at.result;
   }
   if (r === null) {
-    // What he pushed was not looked at in time: it is searched before the job is given up.
-    const search = at.search;
-    at.search = null;
-    r = failed(d, search !== null && (await search()) ? leaked() : new Failed(at.step, { caught: timeOver() }), at.note, say);
+    // What he pushed was not looked at in time: it is searched before the job is given up,
+    // or the search already running is waited for.
+    r = failed(d, at.search !== null && (await at.search()) ? leaked() : new Failed(at.step, { caught: timeOver() }), at.note, say);
   }
   if (g.kind === "build" && r.leak && !at.ended) d.unended();
   return r;
@@ -348,7 +347,8 @@ interface At {
   note: string | null;
   result: BuildResult | ReviewResult | null;
   ended: boolean; // the session is known to be ended
-  // The search of what a build pushed, for a build given up before it was looked at: set in endBuild, run once at most.
+  // The search of what a build pushed, for a build given up before it was looked at: set in endBuild,
+  // run once at most; a second call gets the same promise.
   search: (() => Promise<boolean>) | null;
 }
 
@@ -382,7 +382,8 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
   const endBuild = async (): Promise<void> => {
     if (review || sessionId === null || endTried) return;
     endTried = true;
-    at.search = () => holdsKey(d, clone, scratch, start, say);
+    let searched: Promise<boolean> | null = null;
+    at.search = () => (searched ??= holdsKey(d, clone, scratch, start, say));
     if (at.ended) return;
     at.step = "account"; // if the job's limit comes first
     const e = await endSession(d, sessionId, say, d.signal);
@@ -535,9 +536,7 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
       }
       if (lost.aborted) throw new LeaseLost();
       // Given up before what he pushed was looked at: a key in it is still a leak.
-      const search = at.search;
-      at.search = null;
-      if (search !== null && (await search())) f = leaked();
+      if (at.search !== null && (await at.search())) f = leaked();
       if (lost.aborted) throw new LeaseLost();
     }
     return at.result = failed(d, f, at.note, say);

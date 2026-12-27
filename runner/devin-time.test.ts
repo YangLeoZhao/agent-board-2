@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { Config } from "../core/types.ts";
@@ -37,6 +39,25 @@ async function stand(plan: Step[], wall_s: number, over: Partial<DevinJobDeps> =
     log: (line) => void w.log.push(line), unended: () => void unended.push(true), pollMs: 20, ...TIMES, ...over,
   };
   return { w, fake, devin, d, unended };
+}
+
+// A proxy in front of the git server: while `slow` is set, each request waits that long first.
+async function slowGit(target: string) {
+  const at = { slow: 0 };
+  const server = createServer((req, res) => {
+    const pass = () => req.pipe(request(`${target}${req.url ?? ""}`, { method: req.method, headers: req.headers }, (up) => {
+      res.writeHead(up.statusCode ?? 502, up.headers);
+      up.pipe(res);
+    }));
+    if (at.slow > 0) setTimeout(pass, at.slow);
+    else pass();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  onTestFinished(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return { at, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
 async function timedJob(d: DevinJobDeps) {
@@ -195,6 +216,28 @@ describe("the Devin job's own limit", () => {
     t0 = performance.now();
     const { r, ms } = await timedJob(d);
     expect(ms).toBeLessThan(bound(d));
+    expect(w.head(BRANCH)).toBeNull();
+    expect(r).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(fake.deleted).toEqual(["devin-1"]);
+    expect(unended).toEqual([]);
+  }, T);
+
+  test("the key in what he pushed, the session ended just before the teardown is over, the search still running: a leak, in time, not limited", async () => {
+    const { w, fake, devin, d, unended } = await stand(KEYED(), 1, { teardownMs: 2_000 });
+    const git = await slowGit(w.gitHttp.url);
+    d.gitUrl = d.gitUrl.replace(w.gitHttp.url, git.url);
+    const limit = d.grant.inputs.limits.wall_s * 1000 + d.endMs!;
+    const end = devin.end.bind(devin);
+    let t0 = 0;
+    devin.end = async (id) => {
+      await wait(t0 + limit + 1_700 - performance.now());
+      await end(id);
+      git.at.slow = 300; // the search's fetch outlasts the teardown
+    };
+    t0 = performance.now();
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeGreaterThan(limit + d.teardownMs!);
     expect(w.head(BRANCH)).toBeNull();
     expect(r).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(fake.deleted).toEqual(["devin-1"]);
