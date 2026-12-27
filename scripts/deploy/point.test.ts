@@ -1,7 +1,8 @@
 // scripts/deploy/point.ts (T315), run as the rollout runs it, against the server's own code: the stand-in for the
 // platform (server/test/platform.ts) behind a local address (test/serve.ts).
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -46,14 +47,20 @@ async function halt(p: Platform): Promise<void> {
   expect(res.status).toBe(200);
 }
 
-// `node scripts/deploy/point.ts save <to>`, as the owner, into a directory of its own.
-async function save(s: Served, to = NEW): Promise<{ status: number | null; stdout: string; stderr: string; dir: string }> {
-  const dir = join(temp(), "recovery");
+// `node scripts/deploy/point.ts save <to>`, as the owner, into a directory of its own (or `dir`). `script`: the path
+// it is started by; `fileBlocks`: the most it may write, as `ulimit -f`.
+async function save(
+  s: { readonly url: string },
+  to = NEW,
+  opts: { dir?: string; token?: string; script?: string; fileBlocks?: number } = {},
+): Promise<{ status: number | null; stdout: string; stderr: string; dir: string }> {
+  const dir = opts.dir ?? join(temp(), "recovery");
   const token = join(temp(), "owner-token");
-  writeFileSync(token, `${OWNER_TOKEN}\n`, { mode: 0o600 });
-  const child = spawn("node", ["--experimental-strip-types", "--no-warnings", POINT, "save", to], {
-    env: { ...process.env, FACTORY_URL: s.url, FACTORY_TOKEN_FILE: token, FACTORY_RECOVERY_DIR: dir },
-  });
+  writeFileSync(token, `${opts.token ?? OWNER_TOKEN}\n`, { mode: 0o600 });
+  const node = ["node", "--experimental-strip-types", "--no-warnings", opts.script ?? POINT, "save", to];
+  const env = { ...process.env, FACTORY_URL: s.url, FACTORY_TOKEN_FILE: token, FACTORY_RECOVERY_DIR: dir };
+  const child = opts.fileBlocks === undefined ? spawn(node[0]!, node.slice(1), { env })
+    : spawn("bash", ["-c", `ulimit -f ${opts.fileBlocks} && exec "$@"`, "bash", ...node], { env });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (d) => { stdout += String(d); });
@@ -63,6 +70,35 @@ async function save(s: Served, to = NEW): Promise<{ status: number | null; stdou
 }
 
 const files = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir) : []);
+
+// A Worker that gives fixed answers: `answer` writes each; `requests` counts them.
+async function fixed(answer: (req: IncomingMessage, res: ServerResponse) => void): Promise<{ url: string; requests: () => number }> {
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    answer(req, res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(() => {
+    server.closeAllConnections();
+    return new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, requests: () => requests };
+}
+const send = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void => {
+  res.writeHead(status, { "content-type": "application/json", ...headers });
+  res.end(JSON.stringify(body));
+};
+
+// A status of a halted factory at seq 12, its point given; its `now` is not its last event's time.
+const STATUS: RecoveryStatus = {
+  commit: OLD, code_migration: LATEST_MIGRATION, migration: LATEST_MIGRATION, too_new: false, halted: true, now: 1_800_000_000_000,
+  last_seq: 12, after: { seq: 12, ts: 1_700_000_000_000, next_ts: null, events: 0, tickets: [] }, runners: [], refusals: [],
+  point: { seq: 12, bookmark: "bookmark-1", proof: "c".repeat(64) }, confirm: "go back to seq 12",
+};
+const status = (point: Partial<NonNullable<RecoveryStatus["point"]>>): RecoveryStatus => ({ ...STATUS, point: { ...STATUS.point!, ...point } });
+// The file a save of STATUS is: the status's time, the commit that ran.
+const STATUS_FILE = "2027-01-15T08-00-00Z-aaaaaaa.json";
 
 describe("node scripts/deploy/point.ts save", () => {
   test("saves the commit that ran, its migration, the last event and its time, the bookmark and the server's proof as given, and the commit next, for its owner alone", async () => {
@@ -149,6 +185,92 @@ describe("node scripts/deploy/point.ts save", () => {
     const r = await save(s, "main");
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('the commit that comes next is not a commit: "main"');
+    expect(files(r.dir)).toEqual([]);
+  });
+});
+
+describe("node scripts/deploy/point.ts save, against fixed answers", () => {
+  const refused: [string, (req: IncomingMessage, res: ServerResponse) => void, string][] = [
+    ["an empty bookmark", (_q, res) => send(res, 200, status({ bookmark: "" })), "recovery point not saved: what the server gave is no point: no bookmark"],
+    ["a proof cut short", (_q, res) => send(res, 200, status({ proof: "c".repeat(63) })), "recovery point not saved: what the server gave is no point: no proof"],
+    ["a proof in capitals", (_q, res) => send(res, 200, status({ proof: "C".repeat(64) })), "recovery point not saved: what the server gave is no point: no proof"],
+    ["a point of another seq", (_q, res) => send(res, 200, status({ seq: 11 })), "recovery point not saved: the point is of seq 11, not of the log's end (12)"],
+    ["a 404 with another body", (_q, res) => send(res, 404, { error: "not found" }), `recovery point not saved: GET ${RECOVERY} answered HTTP 404: not found`],
+    ["a redirect to a no such read", (req, res) => (req.url === "/elsewhere" ? send(res, 404, { error: "no such read" }) : send(res, 302, {}, { location: "/elsewhere" })),
+      `recovery point not saved: GET ${RECOVERY} did not answer (`],
+  ];
+  test.each(refused)("%s: exit 1, says why, no file", async (_name, answer, why) => {
+    const w = await fixed(answer);
+    const r = await save(w);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain(why);
+    expect(files(r.dir)).toEqual([]);
+  });
+
+  test("the 404 of a Worker older than recovery points, in its own words: no point, exit 0", async () => {
+    const w = await fixed((_q, res) => send(res, 404, { error: "no such read" }));
+    const r = await save(w);
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(`no recovery point: the Worker that runs answers 404 to GET ${RECOVERY}: it is older than recovery points\n`);
+    expect(files(r.dir)).toEqual([]);
+  });
+
+  test("the time saved is the last event's, not the status's now", async () => {
+    const w = await fixed((_q, res) => send(res, 200, STATUS));
+    const r = await save(w);
+    expect(r.status).toBe(0);
+    expect(files(r.dir)).toEqual([STATUS_FILE]);
+    const saved = JSON.parse(readFileSync(join(r.dir, STATUS_FILE), "utf8")) as Point;
+    expect(saved.ts).toBe(STATUS.after.ts);
+    expect(saved).toEqual({ commit: OLD, migration: LATEST_MIGRATION, seq: 12, ts: STATUS.after.ts, bookmark: "bookmark-1", point: STATUS.point, to: NEW });
+  });
+
+  test("started through a link, by its absolute path, it saves too", async () => {
+    const w = await fixed((_q, res) => send(res, 200, STATUS));
+    const link = join(temp(), "point.ts");
+    symlinkSync(POINT, link);
+    const r = await save(w, NEW, { script: link });
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("recovery point saved: ");
+    expect(files(r.dir)).toEqual([STATUS_FILE]);
+  });
+
+  test("a second save in the same second fails, and leaves the first file as it was", async () => {
+    const w = await fixed((_q, res) => send(res, 200, STATUS));
+    const first = await save(w);
+    expect(first.status).toBe(0);
+    const file = join(first.dir, STATUS_FILE);
+    const text = readFileSync(file, "utf8");
+    const second = await save(w, "c".repeat(40), { dir: first.dir });
+    expect(second.status).toBe(1);
+    expect(second.stdout).toBe("");
+    expect(second.stderr).toContain(`recovery point not saved: ${file}: EEXIST`);
+    expect(files(first.dir)).toEqual([STATUS_FILE]);
+    expect(readFileSync(file, "utf8")).toBe(text);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  test("a write cut short (ulimit -f 1, a long bookmark): exit 1, no file", async () => {
+    const w = await fixed((_q, res) => send(res, 200, status({ bookmark: "b".repeat(4096) })));
+    const r = await save(w, NEW, { fileBlocks: 1 });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("recovery point not saved: ");
+    expect(r.stderr).toContain("EFBIG");
+    expect(files(r.dir)).toEqual([]);
+  });
+
+  test("a token with a line break is refused: nothing is sent, nothing of it printed", async () => {
+    const w = await fixed((_q, res) => send(res, 200, STATUS));
+    const r = await save(w, NEW, { token: `${OWNER_TOKEN}\nx-injected: 1` });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("not a bearer token (printable ASCII, no spaces)");
+    expect(w.requests()).toBe(0);
+    expect(r.stdout + r.stderr).not.toContain(OWNER_TOKEN);
+    expect(r.stdout + r.stderr).not.toContain("x-injected");
     expect(files(r.dir)).toEqual([]);
   });
 });

@@ -512,7 +512,7 @@ describe("deploy.sh rollout (#339)", () => {
     onSudo?: (args: string, state: FakeState) => void | Promise<void>; // the fake sudo ran with these arguments; it is answered when this ends
     // The JSON of a 200 from GET /factory, GET /faults or a query (what: "GET /factory", "GET /faults" or its SQL), replaced.
     answer?: (what: string, body: unknown, state: FakeState) => unknown;
-    recovery: ((state: FakeState) => unknown) | null; // the JSON of a 200 from GET /factory/recovery (statusOf); null, a Worker older than it: 404
+    recovery: ((state: FakeState) => unknown) | null; // the JSON of a 200 from GET /factory/recovery (statusOf); null, a Worker older than it: its 404
   }
 
   // GET /factory/recovery of the fake factory as it stands: halted, the point of its log's end.
@@ -613,9 +613,10 @@ describe("deploy.sh rollout (#339)", () => {
         res.end(JSON.stringify(state.answer ? state.answer("GET /faults", { faults }, state) : { faults }));
         return;
       }
-      if (req.method === "GET" && u.pathname === "/factory/recovery" && state.recovery !== null) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(state.recovery(state)));
+      if (req.method === "GET" && u.pathname === "/factory/recovery") {
+        // A Worker older than recovery points answers as server/owner.ts does a read it does not know.
+        res.writeHead(state.recovery === null ? 404 : 200, { "content-type": "application/json" });
+        res.end(JSON.stringify(state.recovery === null ? { error: "no such read" } : state.recovery(state)));
         return;
       }
       if (req.method === "POST" && u.pathname === "/factory/halt") {
@@ -1755,7 +1756,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         expect(second.stderr).toBe("");
         expect(second.status).toBe(0);
         expect(second.stdout).toContain("already halted");
-        expect(second.stdout).toContain("no recovery point saved (--without-recovery-point)");
+        expect(second.stdout).toContain("no recovery point saved (--without-recovery-point): this rollout cannot be undone with rollback\n");
         expect(log.halts).toHaveLength(1);
         expect(log.deploys).toBe(1);
         expect(log.resumes).toBe(1);
@@ -1779,6 +1780,41 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         expect(files(dir)).toEqual([]);
       });
     }, 20_000);
+
+    test("a point with an empty bookmark is none: the rollout stops before the deploy, the factory halted", async () => {
+      const dir = pointsDir();
+      await withRolloutFactory({
+        recovery: (s) => {
+          const status = statusOf(s);
+          return { ...status, point: { ...status.point!, bookmark: "" } };
+        },
+        onDeploy: (s) => { s.commit = NEW_COMMIT; },
+      }, async (url, state, log) => {
+        const r = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain("recovery point not saved: what the server gave is no point: no bookmark");
+        expect(r.stderr).toContain("rollout stopped at step 5/9");
+        expect(r.stdout).not.toContain("recovery point saved");
+        expect(log.deploys).toBe(0);
+        expect(state.halted).toBe(true);
+        expect(files(dir)).toEqual([]);
+      });
+    }, 20_000);
+
+    ttyTest("a rollout with --without-recovery-point that stops at step 7 names the option in the command to run again", async () => {
+      const dir = pointsDir();
+      await withRolloutFactory(twoServices(), async (url, state, log) => {
+        const r = await runRollout(url, { args: ["--without-recovery-point"], tty: true, devinPlist: true, sudoFails: DEVIN, extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        expect(r.status).toBe(1);
+        const out = r.stdout.replace(/\r\n/g, "\n");
+        expect(out).toContain("no recovery point saved (--without-recovery-point)");
+        expect(out).toContain("rollout stopped at step 7/9");
+        expect(out).toContain("then run `scripts/deploy/deploy.sh rollout --by tester --without-recovery-point` again");
+        expect(log.deploys).toBe(1);
+        expect(state.halted).toBe(true);
+        expect(files(dir)).toEqual([]);
+      });
+    });
 
     test("a run again after the Worker was deployed saves none: the moment has passed", async () => {
       const dir = pointsDir();
