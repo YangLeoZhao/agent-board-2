@@ -103,8 +103,15 @@ const are = (rs: readonly RunnerRow[]): string => rs.length === 1 ? "is" : "are"
 const atLimit = (rs: readonly RunnerRow[]): string => `${names(rs, "and")} ${are(rs)} at ${rs.length === 1 ? "its" : "their"} usage limit`;
 const both = (paused: readonly RunnerRow[], limited: readonly RunnerRow[]): string =>
   `${names(paused, "and")} ${are(paused)} paused and ${atLimit(limited)}`;
-const until = (paused: readonly RunnerRow[], limited: readonly RunnerRow[]): string =>
-  `${names(paused)} is unpaused${limited.length === 0 ? "" : ` or the usage limit of ${names(limited)} ends`}`;
+const until = (paused: readonly RunnerRow[], limited: readonly RunnerRow[]): string => {
+  const pausedOnly = paused.filter((r) => !r.limited);
+  const ways = pausedOnly.length === 0 ? [] : [`${names(pausedOnly)} is unpaused`];
+  if (limited.length > 0) ways.push(`the usage limit of ${names(limited)} ends`);
+  for (const r of paused) {
+    if (r.limited) ways.push(`${r.name} is unpaused and its usage limit ends`);
+  }
+  return ways.join(" or ");
+};
 const ticketsOn = (n: number, rs: readonly Pick<RunnerRow, "name">[]): string =>
   `${n} ${n === 1 ? "ticket waits" : "tickets wait"} on ${names(rs)}.`;
 
@@ -163,7 +170,7 @@ function told(v: Waits): Told[] {
     const hours = LIMIT_MS / 3_600_000;
     out.push({
       what: reviewForNow ? "The doctor's fixes may be dropped." : "The doctor's fixes will be dropped.",
-      why: `Each needs ${PASSES} runners to check it within ${hours} ${hours === 1 ? "hour" : "hours"}, and ${reviewers.length === 0 ? "none is" : `only ${reviewers.length} is`} left${reviewForNow ? ` while ${atLimit(limitedReviewers)}` : ""}.`,
+      why: `Each needs ${PASSES} runners to check it within ${hours} ${hours === 1 ? "hour" : "hours"}, and ${reviewers.length === 0 ? "none is" : `only ${reviewers.length} is`} left${reviewForNow ? ` while ${both(pausedReviewers, limitedReviewers)}` : ""}.`,
       helps: pausedReviewers,
     });
   }
