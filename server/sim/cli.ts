@@ -3,12 +3,12 @@ import { pathToFileURL } from "node:url";
 import { TICKET_ACTIONS } from "./check.ts";
 import { runSeed, runSeeds } from "./world.ts";
 
-export function parseArgs(argv: string[]): { seeds: number; start: number; seed: number | null; steps: number | undefined; outside: boolean } {
+export function parseArgs(argv: string[]): { seeds: number; start: number; seed: number | null; steps: number | undefined; outside: true | undefined } {
   let seeds = 1000;
   let start = 1;
   let seed: number | null = null;
   let steps: number | undefined;
-  let outside = false;
+  let outside: true | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--seeds" && i + 1 < argv.length) {
