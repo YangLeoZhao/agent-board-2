@@ -3,13 +3,12 @@ import { pathToFileURL } from "node:url";
 import { TICKET_ACTIONS } from "./check.ts";
 import { runSeed, runSeeds } from "./world.ts";
 
-export function parseArgs(argv: string[]): { seeds: number; start: number; seed: number | null; steps: number | undefined; outside: true | undefined } {
+export function parseArgs(argv: string[]): { seeds: number; start: number; seed: number | null; steps: number | undefined; outside: boolean } {
   let seeds = 1000;
   let start = 1;
   let seed: number | null = null;
   let steps: number | undefined;
-  // Unset unless asked: runSeed then has the reviewer in one seed of eight (T323).
-  let outside: true | undefined;
+  let outside = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--seeds" && i + 1 < argv.length) {
@@ -52,7 +51,7 @@ async function main(): Promise<void> {
     console.log(
       `sim: PASS seed=${r.seed} events=${r.events} restarts=${r.restarts} (mid-effect=${r.midEffectRestarts}) merged=${r.mergedByFactory} (${ms}ms)`,
     );
-    if (outsideCounts(r.actions) !== "") console.log(`The reviewer outside (T322): ${outsideCounts(r.actions)}`);
+    if (outside) console.log(`The reviewer outside (T322): ${outsideCounts(r.actions)}`);
     return;
   }
 
@@ -74,7 +73,7 @@ async function main(): Promise<void> {
   for (const a of TICKET_ACTIONS) {
     console.log(`  ${a.padEnd(16)} ${s.actions[a]}`);
   }
-  if (outsideCounts(s.actions) !== "") console.log(`The reviewer outside (T322): ${outsideCounts(s.actions)}`);
+  if (outside) console.log(`The reviewer outside (T322): ${outsideCounts(s.actions)}`);
   const c = s.compare;
   console.log(`Compare (#195): lagged ${c.lagged}, readings refused ${c.refused}, empty diffs ${c.emptyDiffs}, empty diffs vouched ${c.vouched}, readings unverified ${c.unverified}, truncated ${c.truncated}, updates kept unverified ${c.updateKeptUnverified}`);
   // A move that never fires tests nothing: the lagging compare, and the adapter refusing a reading for it.
