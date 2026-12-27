@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { FINDINGS_MAX } from "../core/outside.ts";
 import { fp, sha } from "../core/test/fixture.ts";
 import { RUNNER_PROTOCOL, type BuildResult, type ReviewResult, type TicketId } from "../core/types.ts";
+import type { Work } from "../core/work.ts";
 import { holdsToken, LEAK_NOTE, LEAKED } from "../runner/account.ts";
 import { NOTE_MAX } from "../runner/agent.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
@@ -988,6 +989,103 @@ describe("report", () => {
       const r = { ...reviewed(g.head_at_lease!, "approve", []), base: sha("m1") };
       expect((await post("/runner/report", { job: g.job, token: g.token, result: r }, as(2))).status).toBe(400);
       expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", token: g.token, outcome: null, result: null });
+    });
+  });
+
+  describe("what a job's time went to (T359): one that does not pass is dropped, and never costs the report (T367)", () => {
+    const work: Work = {
+      clone_s: 9, vm_s: 41, session_s: 2700, load: [3.1, 11.4], more: 2,
+      commands: [{ what: "install", s: 75, exit: 0, ended: true }, { what: "check", s: 812, exit: null, ended: false }],
+    };
+    const told = (what: string) => ({ ...work, commands: [{ ...work.commands[1]!, what }] });
+    const stored = (w: World, job: number) => [(w.events("JobReported").at(-1)!.payload as any).result, w.state.jobs[job]!.result];
+    const stopped: BuildResult = { pushed: null, pr_number: null, failed_step: "model", note: "model: timed out", usage: null, leak: false };
+    const BAD: [string, unknown][] = [
+      ["a word more", told("lint")],
+      ["a field more", { ...work, host: "builder-7" }],
+      ["a command's own text", told("npm run check")],
+      ["null", null],
+      ["a text", "npm run check took 812 s"],
+    ];
+
+    // A build leased through the door, its PR as GitHub reads it, and the door that answers for this world.
+    async function building() {
+      const w = await world();
+      const t = await w.create();
+      await w.approve(t);
+      const g = await lease();
+      w.github.prs.set(77, w.sync(t, { pr_number: 77, head_sha: sha("h") }));
+      return { w, g, door: api };
+    }
+    async function reviewing() {
+      const w = await world();
+      await toReview(w, await w.create());
+      return { w, g: await lease(2) };
+    }
+    const sent = async (job: number, token: number, result: unknown, runner = 1) => post("/runner/report", { job, token, result }, as(runner));
+
+    test("one that passes is stored as sent, for a build and a review", async () => {
+      const { w: wb, g: gb } = await building();
+      const build = { ...stopped, work };
+      expect(await report(gb.job, gb.token, build)).toEqual({ accepted: true });
+      expect(stored(wb, gb.job)).toEqual([build, build]);
+
+      const { w, g } = await reviewing();
+      const review = { ...reviewed(g.head_at_lease!, "approve", []), work: { ...work, session_s: 300, more: 0, commands: [] } };
+      expect(await report(g.job, g.token, review, 2)).toEqual({ accepted: true });
+      expect(stored(w, g.job)).toEqual([review, review]);
+    });
+
+    test.each(BAD)("%s, beside a push, is taken as without it, and the word stored; sent again, it is answered from the first", async (_, bad) => {
+      const pushedAt = { ...pushed(sha("h"), 77), base: sha("m1") };
+      const without = await building();
+      const dropped = await building();
+
+      api = without.door;
+      expect(await report(without.g.job, without.g.token, pushedAt)).toEqual({ accepted: true });
+      api = dropped.door;
+      expect(await sent(dropped.g.job, dropped.g.token, { ...pushedAt, work: bad })).toEqual({ status: 200, body: { accepted: true } });
+
+      const { w, g } = dropped;
+      expect(w.events().at(-1)!.actions).toEqual(["Deliver", "BuildPush"]);
+      expect(stored(w, g.job)).toEqual([{ ...pushedAt, work: "dropped" }, { ...pushedAt, work: "dropped" }]);
+      const word = ',\\"work\\":\\"dropped\\"';
+      const rows = dump(w.db);
+      expect(rows.split(word)).toHaveLength(3); // in the event and in the job's row
+      expect(rows.replaceAll(word, "")).toBe(dump(without.w.db));
+
+      expect(await sent(g.job, g.token, { ...pushedAt, work: bad })).toEqual({ status: 200, body: { accepted: true } });
+      expect(dump(w.db)).toBe(rows);
+    });
+
+    test("a review's that does not pass is dropped, and the review taken", async () => {
+      const { w, g } = await reviewing();
+      const review = reviewed(g.head_at_lease!, "approve", []);
+      expect(await sent(g.job, g.token, { ...review, work: told("npx vitest run core/work.test.ts") }, 2)).toEqual({ status: 200, body: { accepted: true } });
+      expect(w.state.jobs[g.job]).toMatchObject({ state: "succeeded", outcome: "approve" });
+      expect(stored(w, g.job)).toEqual([{ ...review, work: "dropped" }, { ...review, work: "dropped" }]);
+    });
+
+    test("a report without one gets no word", async () => {
+      const { w, g } = await building();
+      expect(await report(g.job, g.token, stopped)).toEqual({ accepted: true });
+      expect(stored(w, g.job)).toEqual([stopped, stopped]);
+      for (const r of stored(w, g.job)) expect(Object.hasOwn(r, "work")).toBe(false);
+    });
+
+    test.each<[string, (head: string) => unknown, number]>([
+      ["a build's note too long", () => ({ ...stopped, note: "x".repeat(NOTE_LIMIT + 1) }), 1],
+      ["a build without leak", () => ({ pushed: null, pr_number: null, failed_step: "model", note: null, usage: null }), 1],
+      ["a review with a base", (head) => ({ ...reviewed(head, "approve", []), base: sha("m1") }), 2],
+    ])("with one that does not pass, %s is still a 400, and the lease stays live", async (_, result, runner) => {
+      const { w, g } = runner === 1 ? await building() : await reviewing();
+      const reported = w.events("JobReported").length;
+      for (const [, bad] of BAD) {
+        expect((await sent(g.job, g.token, { ...(result(g.head_at_lease!) as object), work: bad }, runner)).status).toBe(400);
+      }
+      expect(w.events("JobReported")).toHaveLength(reported);
+      expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", token: g.token, outcome: null, result: null });
+      expect(await heartbeat(g.job, g.token, runner)).toMatchObject({ live: true });
     });
   });
 
