@@ -75,14 +75,30 @@ describe("the Devin job's own limit", () => {
     expect(r).toMatchObject({ pushed: null, failed_step: "push", note: `push: step error (JOB_TIME_OVER)\n\n${NOTE}` });
   }, T);
 
-  test("cleanup that never answers does not keep a ready push from being reported", async () => {
+  test("a session's end that never answers: nothing handed in, the account's failure, in time", async () => {
     const { w, devin, d } = await stand(FINISHED, 1);
     devin.end = never;
     const { r, ms } = await timedJob(d);
     expect(ms).toBeLessThan(bound(d));
-    const head = w.head(BRANCH);
-    expect(head).not.toBeNull();
-    expect(r).toMatchObject({ pushed: head, pr_number: 57, failed_step: null });
+    expect(w.head(BRANCH)).toBeNull();
+    expect(r).toMatchObject({ pushed: null, failed_step: "account", note: `account: step error (JOB_TIME_OVER)\n\n${NOTE}` });
+  }, T);
+
+  test("a session ended only after the job's limit: nothing handed in, the environment's failure", async () => {
+    const { w, fake, devin, d } = await stand(FINISHED, 1, { teardownMs: 2_000 });
+    const limit = d.grant.inputs.limits.wall_s * 1000 + d.endMs!;
+    const end = devin.end.bind(devin);
+    let t0 = 0;
+    devin.end = async (id) => {
+      await wait(t0 + limit + 300 - performance.now());
+      return end(id);
+    };
+    t0 = performance.now();
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(w.head(BRANCH)).toBeNull();
+    expect(r).toMatchObject({ pushed: null, failed_step: "clone", note: `clone: step error (JOB_TIME_OVER)\n\n${NOTE}` });
+    expect(fake.deleted).toEqual(["devin-1"]);
   }, T);
 
   test("a pull request answered after the limit, inside the teardown, is reported", async () => {
@@ -103,7 +119,7 @@ describe("the Devin job's own limit", () => {
     expect(fake.deleted).toEqual(["devin-1"]);
   }, T);
 
-  test("a lease lost during the cleanup does not replace the result", async () => {
+  test("a lease lost during the session's end gives no result and hands nothing in", async () => {
     const lost = new AbortController();
     const { w, fake, devin, d } = await stand(FINISHED, 1, { signal: lost.signal });
     const end = devin.end.bind(devin);
@@ -111,8 +127,8 @@ describe("the Devin job's own limit", () => {
       lost.abort();
       return end(id);
     };
-    const r = await runDevinJob(d);
-    expect(r).toMatchObject({ pushed: w.head(BRANCH), pr_number: 57, failed_step: null });
+    await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
+    expect(w.head(BRANCH)).toBeNull();
     expect(fake.deleted).toEqual(["devin-1"]);
   }, T);
 
