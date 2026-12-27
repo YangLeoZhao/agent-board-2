@@ -6,14 +6,15 @@
 // A private key (PEM, OpenSSH, PGP): its block to its end; with no end, its lines, each a run of base64 or
 // one of an encrypted key's two headers, also when they are quoted (`>`, `"`, `'`, `+`, `,`) or joined by a
 // written `\n`. A run shorter than a key's line, or a header, counts only when a line break or the text's end
-// follows it: a text that only names the first line keeps the words after it. No group captures, so
-// nothing of it is kept as a prefix.
+// follows it, or, for a run right after a written `\n`, a quote, comma or brace (a key's last line in JSON): a
+// text that only names the first line keeps the words after it. No group captures, so nothing of it is kept
+// as a prefix.
 const KEY_BEGIN = String.raw`-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----`;
 const KEY_END = String.raw`-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----`;
 const BREAK = String.raw`(?:\\r)?\\n|\r?\n`;
 const GAP = String.raw`(?:[ \t"'+,>]*(?:${BREAK}))+[ \t"'>]*`;
 const LINE_END = String.raw`(?=[ \t]*(?:["'][ \t]*[+,]?[ \t]*)?(?:${BREAK}|$))`;
-const KEY_LINE = String.raw`(?:[A-Za-z0-9+/=]{16,}|(?:(?:Proc-Type|DEK-Info):[ \t]*[A-Za-z0-9,-]+|[A-Za-z0-9+/=]+)${LINE_END})`;
+const KEY_LINE = String.raw`(?:[A-Za-z0-9+/=]{16,}|(?:(?:Proc-Type|DEK-Info):[ \t]*[A-Za-z0-9,-]+|[A-Za-z0-9+/=]+)${LINE_END}|(?<=\\n)[A-Za-z0-9+/=]+(?=["',{}]))`;
 const PRIVATE_KEY = new RegExp(
   String.raw`${KEY_BEGIN}(?:(?:(?!-----(?:BEGIN|END) )[\s\S])*?${KEY_END}|(?:${GAP}${KEY_LINE})*(?:${GAP}${KEY_END})?)`,
   "g",
