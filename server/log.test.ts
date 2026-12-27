@@ -1,6 +1,5 @@
 // What server/log.ts prints for an exception: one entry per error, its first line and its frames,
 // never a query, a credential or the text a parser quoted.
-import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import { logError, logged, scrubText } from "./log.ts";
 
@@ -161,32 +160,72 @@ test.each([
   expect(scrubText(line)).toBe(cleaned);
 });
 
-test("a private key goes: whole, with no end, quoted, joined by a written \\n, encrypted; only named, the words after it stay", () => {
-  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 1024 });
-  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString().trim();
-  const encrypted = privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-128-cbc", passphrase: "p" }).toString().trim();
-  const lines = pem.split("\n");
-  const body = lines.filter((l) => !l.startsWith("-----"));
-  expect(body.length).toBeGreaterThan(4);
-  expect(encrypted.split("\n").slice(1, 3).map((l) => l.split(":")[0])).toEqual(["Proc-Type", "DEK-Info"]);
-  const noEnd = lines.slice(0, -1); // its last line is the key's end
-  const cases: [string, string][] = [
-    [`key: ${pem} rotated`, "key: [redacted] rotated"],
-    [`key:\n${noEnd.join("\n")}`, "key:\n[redacted]"],
-    [`key:\n${noEnd.join("\n")}\nthe rest was cut`, "key:\n[redacted]\nthe rest was cut"],
-    [`key:\n${noEnd.slice(0, -1).join("\n")} and more words`, "key:\n[redacted] and more words"],
-    [`${noEnd.map((l) => `> ${l}`).join("\n")}\n>\n> please rotate it`, "> [redacted]\n>\n> please rotate it"],
-    [`const k = ${noEnd.map((l) => `"${l}\\n"`).join(" +\n  ")};`, `const k = "[redacted]\\n";`],
-    [`{"k": "${noEnd.join("\\n")}"} sent`, `{"k": "[redacted]"} sent`],
-    [`in ${pem.replaceAll("\n", "\\n")} out`, "in [redacted] out"],
-    [`was: ${encrypted.split("\n").slice(0, -1).join("\n")}`, "was: [redacted]"],
-    ["look for -----BEGIN RSA PRIVATE KEY----- in the file", "look for [redacted] in the file"],
-    ["-----BEGIN OPENSSH PRIVATE KEY-----\nwas found in the log", "[redacted]\nwas found in the log"],
-  ];
-  for (const [text, cleaned] of cases) {
-    const out = scrubText(text);
-    expect(out).toBe(cleaned);
-    for (const l of [...body, ...encrypted.split("\n").slice(1)]) if (l.length >= 8) expect(out).not.toContain(l);
+// Made-up keys, the same on every run: a first line, full lines of `width`, and a last line of `last`.
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const keyLine = (i: number, width: number) => (ALPHABET.slice((5 * i) % 64) + ALPHABET.slice(0, (5 * i) % 64)).slice(0, width);
+const madeUp = (full: number, last: number, width = 64): string[] =>
+  ["-----BEGIN PRIVATE KEY-----", ...Array.from({ length: full }, (_, i) => keyLine(i, width)), keyLine(full, last)];
+type Form = [string, (key: string[]) => string, string];
+
+const GOES: Form[] = [
+  ["whole", (k) => `key: ${[...k, "-----END PRIVATE KEY-----"].join("\n")} rotated`, "key: [redacted] rotated"],
+  ["with no end", (k) => `key:\n${k.join("\n")}`, "key:\n[redacted]"],
+  ["with CRLF", (k) => `key:\r\n${k.join("\r\n")}\r\n`, "key:\r\n[redacted]\r\n"],
+  ["with words after it", (k) => `key:\n${k.join("\n")} and more words`, "key:\n[redacted] and more words"],
+  ["with dots", (k) => `key:\n${k.join("\n")}...`, "key:\n[redacted]..."],
+  ["after >", (k) => `${k.map((l) => `> ${l}`).join("\n")}\n>\n> please rotate it`, "> [redacted]\n>\n> please rotate it"],
+  ["in strings joined by +", (k) => `const k = "${k.join('\\n" +\n  "')} (cut)";`, 'const k = "[redacted] (cut)";'],
+  ["in a list", (k) => `keys = ['${k.join("',\n  '")}...']`, "keys = ['[redacted]...']"],
+  ["joined by a written \\n", (k) => `got ${k.join("\\n")}, then stopped`, "got [redacted], then stopped"],
+  ["encrypted", (k) => `was: ${["-----BEGIN RSA PRIVATE KEY-----", "Proc-Type: 4,ENCRYPTED",
+    "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF", "", ...k.slice(1)].join("\n")}`, "was: [redacted]"],
+];
+test.each(GOES)("a private key %s goes, with 1, 2 or 3 full lines and a last line of 1 to 64", (_, make, cleaned) => {
+  for (const full of [1, 2, 3]) for (let last = 1; last <= 64; last++) {
+    expect(scrubText(make(madeUp(full, last))), `${full} full, last ${last}`).toBe(cleaned);
+  }
+});
+
+const QUOTED: Form[] = [
+  ["in JSON", (k) => `{"k": "${k.join("\\n")}"} sent`, '{"k": "[redacted]"} sent'],
+  ["in a list", (k) => `keys = ["${k.join('",\n  "')}"]`, 'keys = ["[redacted]"]'],
+  ["in single quotes", (k) => `k = '${k.join("\\n")}'.trim()`, "k = '[redacted]'.trim()"],
+];
+test.each(QUOTED)("a private key %s goes to its closing quote, also with lines of 32", (_, make, cleaned) => {
+  for (const width of [32, 64]) for (const full of [1, 2, 3]) for (let last = 1; last <= width; last++) {
+    expect(scrubText(make(madeUp(full, last, width))), `width ${width}, ${full} full, last ${last}`).toBe(cleaned);
+  }
+});
+
+// The words after a key stay when its last line is under 64 or an empty line follows it.
+const STAYS: [string, (key: string[]) => string, string, number][] = [
+  ["on the next line", (k) => `key:\n${k.join("\n")}\nthe rest was cut`, "key:\n[redacted]\nthe rest was cut", 63],
+  ["after a written \\n", (k) => `got ${k.join("\\n")}\\nthe rest was cut`, "got [redacted]\\nthe rest was cut", 63],
+  ["after an empty line", (k) => `key:\n${k.join("\n")}\n\nthe rest was cut`, "key:\n[redacted]\n\nthe rest was cut", 64],
+  ["after an empty CRLF line", (k) => `key:\r\n${k.join("\r\n")}\r\n\r\nthe rest`, "key:\r\n[redacted]\r\n\r\nthe rest", 64],
+  ["after a written empty line", (k) => `got ${k.join("\\n")}\\n\\nthe rest`, "got [redacted]\\n\\nthe rest", 64],
+  ["after an empty quoted line", (k) => `${k.map((l) => `> ${l}`).join("\n")}\n>\nthe rest`, "> [redacted]\n>\nthe rest", 64],
+];
+test.each(STAYS)("the words %s stay", (_, make, cleaned, max) => {
+  for (const width of [32, 64]) for (const full of [1, 2, 3]) for (let last = 1; last <= Math.min(width, max); last++) {
+    expect(scrubText(make(madeUp(full, last, width))), `width ${width}, ${full} full, last ${last}`).toBe(cleaned);
+  }
+});
+
+test.each([
+  ["look for -----BEGIN RSA PRIVATE KEY----- in the file", "look for [redacted] in the file"],
+  ["-----BEGIN OPENSSH PRIVATE KEY-----\nwas found in the log", "[redacted]\nwas found in the log"],
+  ["-----BEGIN PRIVATE KEY-----\ndon't log it", "[redacted]\ndon't log it"],
+  ['"-----BEGIN PRIVATE KEY-----\\nisn\'t it?"', '"[redacted]\\nisn\'t it?"'],
+])("only a key's first line named: %j keeps the words after it", (text, cleaned) => {
+  expect(scrubText(text)).toBe(cleaned);
+});
+
+test("after a last line of 64, the next line's first word goes: the key may go on there", () => {
+  for (const full of [1, 2, 3]) {
+    const key = madeUp(full, 64);
+    expect(scrubText(`key:\n${key.join("\n")}\nthe rest was cut`)).toBe("key:\n[redacted] rest was cut");
+    expect(scrubText(`got ${key.join("\\n")}\\nthe rest was cut`)).toBe("got [redacted] rest was cut");
   }
 });
 
@@ -204,7 +243,9 @@ test("cleaning takes time in proportion to the length", () => {
   };
   const units = ["ghp_", "github_pat_", "sk-ant-", "Bearer ", "Basic ", "eyJ-", "eyJ.", "x-access-token:", "a@", "x@a.", "a",
     "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----\nA\n", "-----BEGIN PRIVATE KEY-----\\n> \"A\" +\\n",
-    "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,\n", "-----END PRIVATE KEY-----"];
+    "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,\n", "-----END PRIVATE KEY-----",
+    `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\nA'`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}${" ".repeat(1000)}`,
+    `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\\n${" ".repeat(1000)}`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\n${" ".repeat(1000)}`];
   for (const n of [128_000, 1_000_000]) {
     const words = best(filled("word ", n));
     for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);

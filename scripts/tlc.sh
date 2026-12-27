@@ -8,8 +8,28 @@
 # A negative control that stops failing means a safeguard has become vacuous.
 # A cfg with PROPERTY/PROPERTIES must show TLC checked them on the complete state space.
 # Under scripts/keyed-run.sh ($KEYED_FILES), the configs run must be exactly the keyed spec/*.cfg.
+# With names (scripts/tlc.sh Order Queue.nofront), only the configs named run: a name N runs
+# spec/N.cfg and every spec/N.*.cfg. A name with no config, with characters other than letters,
+# digits, '.', '-' and '_', or given in a keyed run, checks nothing and exits 2. CI gives none.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+named() {
+  local want
+  for want in "$@"; do [[ $name == "$want" || $name == "$want".* ]] && return 0; done
+  return 1
+}
+if [[ $# -gt 0 && -n ${KEYED_FILES:-} ]]; then
+  echo "tlc.sh: a keyed run checks every config; no names" >&2; exit 2
+fi
+for want in "$@"; do
+  [[ $want =~ ^[A-Za-z0-9._-]+$ ]] || { echo "tlc.sh: not a config name: '$want'" >&2; exit 2; }
+  found=0
+  for cfg in spec/*.cfg; do
+    name=$(basename "$cfg" .cfg)
+    [[ -e $cfg ]] && named "$want" && found=1
+  done
+  [[ $found -eq 1 ]] || { echo "tlc.sh: no spec/$want.cfg or spec/$want.*.cfg" >&2; exit 2; }
+done
 jar=${TLA2TOOLS:-.tools/tla2tools.jar}
 gha=${GITHUB_ACTIONS:-false}
 mkdir -p .tlc
@@ -20,6 +40,7 @@ printf '| config | expect | result |\n|---|---|---|\n' >> "$summary"
 for cfg in spec/*.cfg; do
   [[ -e $cfg ]] || continue
   name=$(basename "$cfg" .cfg)
+  [[ $# -eq 0 ]] || named "$@" || continue
   module=${name%%.*}
   expect=$(sed -n '1s/^\\\* expect: //p' "$cfg")
   log=.tlc/$name.log
