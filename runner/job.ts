@@ -32,6 +32,7 @@ import { BUILD_BASH, commandWords, LONG_COMMAND_MS, NOTE_MAX, REVIEW_BASH, runAg
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { within } from "./timers.ts";
+import { WorkLog } from "./work.ts";
 import { scrubText } from "../server/log.ts";
 
 // The server takes a lease back at `leased_at + wall_s + 300 s` (HARD_LIMIT_GRACE_MS), whatever the heartbeats say,
@@ -68,6 +69,7 @@ export interface JobDeps {
   teardownMs?: number;
   probeMinMs?: number;
   longCommandMs?: number; // in place of LONG_COMMAND_MS
+  workCommandMs?: number; // in place of WORK_COMMAND_MS (runner/work.ts)
 }
 
 // A job under way: `ending` is aborted by the lost lease and by the job's own limit, `d.signal` by the first alone.
@@ -75,6 +77,7 @@ interface Run extends JobDeps {
   ending: AbortSignal;
   startedAt: number;
   at: At;
+  work: WorkLog;
 }
 
 // The step under way, and the session's outcome once there is one: what a job ended by its time reports.
@@ -291,15 +294,21 @@ const all: Keep = () => true;
 // ---------------------------------------------------------------- the job
 
 // A result, or LeaseLost, at most `wall_s` + END_MS + JOB_TEARDOWN_MS after it began, whatever hangs.
+// Every result but a leak's tells what the job's time went to (runner/work.ts).
 export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   const startedAt = performance.now();
   const at: At = { step: "clone", outcome: null };
+  const work = new WorkLog();
   const say = (l: string) => d.log?.(`runner: J${d.grant.job}: ${l}`);
   const limit = d.grant.inputs.limits.wall_s * 1000 + (d.endMs ?? END_MS);
-  const r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (ending) => steps({ ...d, ending, startedAt, at }));
-  if (r !== null) return r;
+  const r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (ending) => steps({ ...d, ending, startedAt, at, work }));
+  if (r !== null) return withWork(r, work);
   if (d.signal.aborted) throw new LeaseLost();
-  return sealed(d, failedResult(d, new StepFailed(at.step, { caught: timeOver() }, at.outcome)));
+  return withWork(sealed(d, failedResult(d, new StepFailed(at.step, { caught: timeOver() }, at.outcome))), work);
+}
+
+function withWork<R extends BuildResult | ReviewResult>(r: R, work: WorkLog): R {
+  return r.leak ? r : { ...r, work: work.report() };
 }
 
 async function steps(d: Run): Promise<BuildResult | ReviewResult> {
@@ -310,7 +319,7 @@ async function steps(d: Run): Promise<BuildResult | ReviewResult> {
   const kill = () => void sandbox?.destroy().catch(() => {});
   d.ending.addEventListener("abort", kill);
   const sandboxFor = async () => {
-    sandbox = await timed(d, "sandbox-start", () => d.sandboxes.create(d.ending));
+    sandbox = await timed(d, "sandbox-start", () => d.work.part("vm", () => d.sandboxes.create(d.ending)));
     if (d.ending.aborted) kill();
     return sandbox;
   };
@@ -351,7 +360,7 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
   try {
     const { sandbox, fill, before, markers, base } = await step(d, "clone", async () => {
       const fill = await promptFill(d, d.config.models.effort);
-      const first = await timed(d, "clone-git", async () => {
+      const first = await timed(d, "clone-git", () => d.work.part("clone", async () => {
         await git.clone();
         // A new PR starts from the main this clone fetched. An existing one
         // from exactly the head the lease saw.
@@ -360,7 +369,7 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
         else await git.need((start = need(head_at_lease, "head_at_lease")));
         await git.run(["checkout", "-q", "--no-track", "-B", inputs.branch, start]);
         return inputs.pr_number === null ? start : null;
-      });
+      }));
       const merged = inputs.context.cause === "conflict" ? await fetchedMain(d, git, inputs.context.main_sha) : null;
       const markers = merged === null ? null : await mergeMain(git, merged);
       const before = await manifest(git.dir, keepBuild);
@@ -474,8 +483,10 @@ async function review(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<Revie
     const { sandbox, fill, lines } = await step(d, "clone", async () => {
       const fill = await promptFill(d, d.config.models.effort);
       const head = need(d.grant.head_at_lease, "head_at_lease");
-      await git.clone();
-      const { diff } = await reviewDiff(git, main_sha, head);
+      const { diff } = await d.work.part("clone", async () => {
+        await git.clone();
+        return reviewDiff(git, main_sha, head);
+      });
       const sandbox = await sandboxFor();
       await sandbox.copyIn(git.dir, sandbox.work, keepReview);
       await jobFiles(d, sandbox, { "ticket.md": ticketText(inputs), "diff.patch": diff });
@@ -616,16 +627,19 @@ async function session(d: Run, sandbox: Sandbox, template: readonly string[], fi
   const wallMs = d.grant.inputs.limits.wall_s * 1000;
   const limitMs = Math.floor(Math.min(wallMs, wallMs + (d.startMs ?? START_MS) - (performance.now() - d.startedAt)));
   if (limitMs < wallMs / 2) throw new StepFailed("clone", { caught: timeOver() });
-  const outcome = await runAgent(
+  const outcome = await d.work.part("session", () => runAgent(
     sandbox,
     template,
     fill,
     d.modelToken,
     limitMs,
     (name, ms) => timing(d, `command-est-${name}`, ms),
-    (command, ms, ended) => longCommand(d, command, ms, ended),
+    (command, ms, ended, exit) => {
+      longCommand(d, command, ms, ended);
+      d.work.command(command, ms, ended, exit, d.workCommandMs);
+    },
     d.grant.kind === "review" ? REVIEW_BASH : BUILD_BASH,
-  );
+  ));
   d.at.outcome = outcome;
   if (outcome.ok) return outcome;
   if (outcome.failure !== null) d.log?.(`runner: J${d.grant.job}: ${outcome.failure}`);
