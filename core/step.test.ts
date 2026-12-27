@@ -2,7 +2,7 @@
 // the actions each event becomes, and the state it leaves.
 import { describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
-import { abstract, mayTake, mixedCan, needs, orderOf, ownWork, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
+import { MAX_EXPECTS, abstract, expectsOk, mayTake, mixedCan, needs, orderOf, ownWork, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
 import * as T from "./ticket.ts";
 import { Run, fp, initial, sha, withDoctor } from "./test/fixture.ts";
 import { blockers } from "./order.ts";
@@ -149,6 +149,101 @@ describe("tickets that come after others", () => {
     expect(waiting({ ...t, phase: "queued", archived: true })).toEqual([]);
     expect(orderOf({ [t.id]: { ...t, phase: "merged", merged_over: main } }, main).st[t.id]).toBe("work");
     expect(orderOf({}, main)).toEqual({ st: {}, after: {} });
+  });
+});
+
+describe("tickets that expect things of main (T352)", () => {
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+  const one = { path: "core/step.ts", text: "export const MAX_AFTER = 8;" };
+  const there = { path: "server/schema.sql", text: null };
+  const eight = Array.from({ length: MAX_EXPECTS }, (_, i) => ({ path: `dir/f${i}.ts`, text: i % 2 === 0 ? null : `line ${i}` }));
+  const long = "a".repeat(200);
+  const bad: unknown[] = [
+    null, "x", {}, [null], ["core/step.ts"], [[one.path, one.text]], [{ path: "a" }], [{ text: null }], [{ ...one, extra: 1 }],
+    [...eight, one], [{ path: "", text: null }], [{ path: "a/../b", text: null }], [{ path: "..", text: null }], [{ path: "./a", text: null }],
+    [{ path: "/etc/passwd", text: null }], [{ path: "a//b", text: null }], [{ path: "a/", text: null }], [{ path: `${long}a`, text: null }],
+    [{ path: 7, text: null }], [{ path: "a", text: "" }], [{ path: "a", text: "   " }], [{ path: "a", text: "two\nlines" }],
+    [{ path: "a", text: "two\rlines" }], [{ path: "a", text: `${long}a` }], [{ path: "a", text: 1 }], [{ path: "a", text: undefined }],
+  ];
+
+  test("a ticket that expects nothing hashes as today; an expect is hashed with all the rest", () => {
+    expect(specHash("t", "b", "factory", false, [], [])).toBe(hash("t\nb"));
+    expect(specHash("t", "b", "devin", true, [], [])).toBe(hash('["t","b","devin","hard"]'));
+    expect(specHash("t", "b", "factory", false, [1], [])).toBe(hash('["t","b","factory",false,[1]]'));
+    expect(specHash("t", "b", "factory", false, [], [one, there])).toBe(
+      hash('["t","b","factory",false,[],[["core/step.ts","export const MAX_AFTER = 8;"],["server/schema.sql",null]]]'));
+    expect(specHash("t", "b", "devin", true, [2], [there])).toBe(hash('["t","b","devin",true,[2],[["server/schema.sql",null]]]'));
+    expect(specHash("t", "b", "factory", false, [], [{ ...one, text: "other" }])).not.toBe(specHash("t", "b", "factory", false, [], [one]));
+  });
+
+  test("expectsOk takes up to eight plain paths, each with one line or null, and refuses anything else without throwing", () => {
+    for (const ok of [[], [one], [there], eight, [{ path: long, text: long }], [{ text: "x", path: "a.b/.c/d..e" }]]) expect(expectsOk(ok), JSON.stringify(ok)).toBe(true);
+    for (const no of [...bad, undefined, 1, true]) expect(expectsOk(no), String(JSON.stringify(no))).toBe(false);
+  });
+
+  test("a create keeps a good list and refuses a bad one as invalid, whatever its lane", () => {
+    const run = new Run();
+    const lanes = openLanes(Object.values(run.state.runners));
+    for (const expects of bad) {
+      const payload = { title: "t", body: "b", expects: expects as never };
+      expect(run.send("TicketCreated", payload).rejected, JSON.stringify(expects)).toBe("invalid");
+      expect(run.send("TicketCreated", { ...payload, lane: "closed" }).rejected).toBe("invalid");
+      expect(run.send("TicketCreated", { ...payload, after: [99] }).rejected).toBe("invalid");
+      expect(ownerRefusal({ kind: "TicketCreated", payload }, null, lanes)).toBe("after");
+    }
+    expect(run.state.next.ticket).toBe(1);
+    const none = run.create("t", "b");
+    expect(run.ticket(none)).toMatchObject({ expects: [], spec_hash: hash("t\nb") });
+    const id = run.state.next.ticket;
+    expect(run.send("TicketCreated", { title: "t", body: "b", expects: eight }).rejected).toBeNull();
+    expect(run.ticket(id)).toMatchObject({ expects: eight, spec_hash: specHash("t", "b", "factory", false, [], eight) });
+  });
+
+  test("an edit with a list is an edit, one without keeps the ticket's, and one with a bad list is invalid", () => {
+    const run = new Run();
+    const lanes = openLanes(Object.values(run.state.runners));
+    const id = run.create("t", "b");
+    const hash1 = run.ticket(id).spec_hash;
+    run.approve(id);
+    const job = run.jobOf(id);
+    const edit = (version: number, expects?: unknown, body = "b") =>
+      ({ kind: "TicketEdited", payload: { ticket: id, version, title: "t", body, ...(expects === undefined ? {} : { expects: expects as never }) } }) as const;
+
+    for (const expects of bad) {
+      const e = edit(1, expects);
+      expect(run.send(e.kind, e.payload).rejected, JSON.stringify(expects)).toBe("invalid");
+      expect(() => ownerRefusal(e, run.ticket(id), lanes)).not.toThrow();
+      expect(ownerRefusal(e, run.ticket(id), lanes)).toBe("after");
+    }
+    expect(ownerRefusal(edit(1, []), run.ticket(id), lanes)).toBe("unchanged");
+    expect(run.send("TicketEdited", edit(1, []).payload).rejected).toBe("not-enabled");
+
+    expect(run.send("TicketEdited", edit(1, [one]).payload).actions).toEqual(["Edit", "Cancel"]);
+    expect(run.ticket(id)).toMatchObject({ expects: [one], phase: "hold", approved_hash: null, version: 2, spec_hash: specHash("t", "b", "factory", false, [], [one]) });
+    expect(run.job(job.id).state).toBe("parked");
+    expect(run.send("Approved", { ticket: id, spec_hash: hash1 }).rejected).toBe("not-enabled");
+    expect(ownerRefusal(edit(2), run.ticket(id), lanes)).toBe("unchanged");
+    expect(ownerRefusal(edit(2, [one]), run.ticket(id), lanes)).toBe("unchanged");
+    expect(ownerRefusal(edit(2, [there]), run.ticket(id), lanes)).toBe("after");
+    expect(run.send("TicketEdited", edit(2).payload).rejected).toBe("not-enabled");
+
+    expect(run.send("TicketEdited", edit(2, undefined, "new").payload).rejected).toBeNull();
+    expect(run.ticket(id)).toMatchObject({ expects: [one], version: 3, spec_hash: specHash("t", "new", "factory", false, [], [one]) });
+    expect(run.send("TicketEdited", edit(3, [], "new").payload).rejected).toBeNull();
+    expect(run.ticket(id)).toMatchObject({ expects: [], version: 4, spec_hash: specHash("t", "new") });
+  });
+
+  test("a stop that names what is missing holds the ticket and calls off its job, and uses no attempt", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    const j = run.jobOf(t).id;
+    const used = [run.ticket(t).work_used, run.ticket(t).env_used];
+    expect(run.send("Stopped", { ticket: t, missing: [one, there] }).actions).toEqual(["Stop", "Cancel"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "hold", approved: false, job_id: null });
+    expect([run.ticket(t).work_used, run.ticket(t).env_used]).toEqual(used);
+    expect(run.job(j)).toMatchObject({ state: "parked", park_reason: "cancelled", token: null, runner_id: null });
   });
 });
 

@@ -19,7 +19,7 @@ import type {
   Actor, BuildResult, ChangedFile, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventPayloads, EventRejection, FactoryRow,
   FaultClass, FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Json, Observation,
   ProposalId, ProposalReason, ProposalRow,
-  Capability, Lane, ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, Verdict, WaitingOn,
+  Capability, Expect, Lane, ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, Verdict, WaitingOn,
 } from "./types.ts";
 
 // ---------------------------------------------------------------- shapes
@@ -96,14 +96,31 @@ export type DoorArg = string | boolean | number;
 // ---------------------------------------------------------------- abstraction
 
 // A factory ticket hashes as it always has; another lane is hashed with it (#337), and a hard
-// ticket with its mark (#368). The forms cannot meet: the first has a raw newline, JSON text has none.
-export function specHash(title: string, body: string, lane: Lane = DEFAULT_LANE, hard = false, after: readonly TicketId[] = []): Hash {
-  const text = after.length > 0 ? JSON.stringify([title, body, lane, hard, after])
+// ticket with its mark (#368), and its after and expects. The forms cannot meet: the first has a raw newline, JSON text has none.
+export function specHash(title: string, body: string, lane: Lane = DEFAULT_LANE, hard = false, after: readonly TicketId[] = [], expects: readonly Expect[] = []): Hash {
+  const text = expects.length > 0 ? JSON.stringify([title, body, lane, hard, after, expects.map((x) => [x.path, x.text])])
+    : after.length > 0 ? JSON.stringify([title, body, lane, hard, after])
     : hard ? JSON.stringify([title, body, lane, "hard"]) : lane === DEFAULT_LANE ? `${title}\n${body}` : JSON.stringify([title, body, lane]);
   return createHash("sha256").update(text).digest("hex");
 }
 
 export const MAX_AFTER = 8;
+export const MAX_EXPECTS = 8;
+
+// A plain path inside the repository, and one line that is not blank: each of 1 to 200 characters.
+const pathOk = (p: unknown): boolean =>
+  typeof p === "string" && p.length >= 1 && p.length <= 200 && p.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+const textOk = (t: unknown): boolean =>
+  t === null || (typeof t === "string" && t.length >= 1 && t.length <= 200 && !/[\r\n]/.test(t) && t.trim() !== "");
+
+// Whether `value` is a list of expects a ticket may carry. Takes anything, and never throws.
+export function expectsOk(value: unknown): value is readonly Expect[] {
+  return Array.isArray(value) && value.length <= MAX_EXPECTS && value.every((x: unknown) => {
+    if (typeof x !== "object" || x === null || Array.isArray(x)) return false;
+    const keys = Object.keys(x);
+    return keys.length === 2 && keys.includes("path") && keys.includes("text") && pathOk((x as Expect).path) && textOk((x as Expect).text);
+  });
+}
 
 export function orderOf(tickets: State["tickets"], main: Sha | null): Names {
   const st: Record<TicketId, St> = {};
@@ -159,9 +176,9 @@ export function ownerRefusal(e: Event, t: TicketRow | null, lanes: ReadonlySet<L
     case "TicketEdited": {
       const { version, title, body } = e.payload;
       const lane = e.payload.lane ?? t.lane;
-      const { after = t.after } = e.payload;
+      const { after = t.after, expects = t.expects } = e.payload;
       if (version !== t.version) return "version";
-      if ((after === undefined || Array.isArray(after)) && specHash(title, body, lane, e.payload.hard ?? t.hard, after) === t.spec_hash) return "unchanged";
+      if ((after === undefined || Array.isArray(after)) && expectsOk(expects) && specHash(title, body, lane, e.payload.hard ?? t.hard, after, expects) === t.spec_hash) return "unchanged";
       if (!lanes.has(lane)) return "lane";
       return t.phase === "merging" ? "merging" : t.phase === "merged" ? "phase" : "after";
     }
@@ -497,7 +514,7 @@ interface Extra {
   readonly merge_sha?: Sha;
   readonly runs?: readonly number[];
   readonly review?: { readonly job: JobId; readonly findings: readonly Finding[] };
-  readonly edit?: { readonly title: string; readonly body: string; readonly lane: Lane; readonly hard: boolean; readonly after: readonly TicketId[] };
+  readonly edit?: { readonly title: string; readonly body: string; readonly lane: Lane; readonly hard: boolean; readonly after: readonly TicketId[]; readonly expects: readonly Expect[] };
 }
 
 class Ctx {
@@ -715,8 +732,8 @@ class Ctx {
         break;
       }
       case "Edit": {
-        const { title, body, lane, hard, after } = x.edit!;
-        t = { ...t, title, body, lane, hard, after, spec_hash: specHash(title, body, lane, hard, after), version: t.version + 1, ci_red: false };
+        const { title, body, lane, hard, after, expects } = x.edit!;
+        t = { ...t, title, body, lane, hard, after, expects, spec_hash: specHash(title, body, lane, hard, after, expects), version: t.version + 1, ci_red: false };
         break;
       }
       // The record outlives a revoke and a new head: the reviews it names count again only for its diff (#180).
@@ -1111,9 +1128,9 @@ function verdictFollows(c: Ctx, t: TicketId, j: JobRow, verdict: Verdict, findin
 }
 
 // A ticket as it is first written.
-function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: boolean, seq: Seq, after: readonly TicketId[] = []): TicketRow {
+function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: boolean, seq: Seq, after: readonly TicketId[] = [], expects: readonly Expect[] = []): TicketRow {
   return {
-    id, title, body, lane, hard, after, spec_hash: specHash(title, body, lane, hard, after), version: 1, created_seq: seq, archived: false,
+    id, title, body, lane, hard, after, expects, spec_hash: specHash(title, body, lane, hard, after, expects), version: 1, created_seq: seq, archived: false,
     phase: "idle", phase_seq: seq, park_reason: null, job_id: null, job_fresh: false, slot: false, slot_seq: null,
     queued_seq: null, effect_id: null,
     approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
@@ -1181,21 +1198,21 @@ function apply(c: Ctx): void {
     // ------------------------------------------------ the owner
     case "TicketCreated": {
       const id = c.next.ticket++;
-      const { title, body, lane = DEFAULT_LANE, hard = false, after = [] } = e.payload;
-      need(typeof lane === "string" && LANE.test(lane) && typeof hard === "boolean", "invalid");
+      const { title, body, lane = DEFAULT_LANE, hard = false, after = [], expects = [] } = e.payload;
+      need(typeof lane === "string" && LANE.test(lane) && typeof hard === "boolean" && expectsOk(expects), "invalid");
       const named = checkAfter(c.tickets, id, after);
       need(openLanes(Object.values(c.runners)).has(lane));
-      c.tickets[id] = newTicket(id, title, body, lane, hard, e.seq, named);
+      c.tickets[id] = newTicket(id, title, body, lane, hard, e.seq, named, expects);
       return;
     }
     case "TicketEdited": {
       const t = c.ticket(e.payload.ticket);
-      const { version, title, body, lane = t.lane, hard = t.hard } = e.payload;
-      need(typeof lane === "string" && LANE.test(lane) && typeof hard === "boolean", "invalid");
+      const { version, title, body, lane = t.lane, hard = t.hard, expects = t.expects } = e.payload;
+      need(typeof lane === "string" && LANE.test(lane) && typeof hard === "boolean" && expectsOk(expects), "invalid");
       const after = e.payload.after === undefined ? t.after : checkAfter(c.tickets, t.id, e.payload.after);
-      need(version === t.version && specHash(title, body, lane, hard, after) !== t.spec_hash);
+      need(version === t.version && specHash(title, body, lane, hard, after, expects) !== t.spec_hash);
       need(openLanes(Object.values(c.runners)).has(lane));
-      need(c.ticketAction(t.id, "Edit", [], { edit: { title, body, lane, hard, after } }));
+      need(c.ticketAction(t.id, "Edit", [], { edit: { title, body, lane, hard, after, expects } }));
       break;
     }
     case "Approved": {
