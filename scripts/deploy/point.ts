@@ -53,7 +53,13 @@ export async function call(method: string, path: string, body?: unknown): Promis
   const url = (process.env.FACTORY_URL ?? "").replace(/\/$/, "");
   const file = process.env.FACTORY_TOKEN_FILE;
   if (url === "" || file === undefined || file === "") throw new Unsent("set FACTORY_URL and FACTORY_TOKEN_FILE");
-  const token = readFileSync(file, "utf8").trim();
+  let token: string;
+  try {
+    token = readFileSync(file, "utf8").trim();
+  } catch (err) {
+    // Not a Worker that answers nothing: no request went out.
+    throw new Unsent(`FACTORY_TOKEN_FILE: ${(err as Error).message}`);
+  }
   if (!BEARER.test(token)) throw new Unsent("FACTORY_TOKEN_FILE: not a bearer token (printable ASCII, no spaces)");
   const res = await fetch(`${url}${path}`, {
     method,
@@ -105,6 +111,11 @@ export async function recovery(seq?: Seq): Promise<RecoveryStatus | string> {
     && (s.point === null || isPoint(s.point));
   return shaped ? s : `GET ${RECOVERY} answered without the fields of its status`;
 }
+
+// Whether a text of `recovery` is silence: no answer, or a 5xx. Any other answer (a 401, a 404, a redirect, a 200
+// without its fields) is a Worker's or a proxy's word, and a request not sent says nothing of the Worker.
+const SILENT = new RegExp(`^GET ${RECOVERY} (?:did not answer|answered HTTP 5\\d\\d\\b)`);
+export const silent = (why: string): boolean => SILENT.test(why);
 
 // The point of this status to go on to `to`, or why there is none: it needs the status's `point`, of its `last_seq`,
 // with its proof, the factory halted on a database the code knows, and nothing against going back. What it would save

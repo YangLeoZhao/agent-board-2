@@ -7,7 +7,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { FactoryRow, RunnerRow } from "../../core/types.ts";
 import type { RecoveryStatus } from "../../server/recovery.ts";
-import { call, COMMIT, points, pointsDir, readPoint, recovery, type Point } from "./point.ts";
+import { call, COMMIT, points, pointsDir, readPoint, recovery, silent, type Point } from "./point.ts";
 
 const USAGE = "scripts/deploy/deploy.sh rollback [--point <file>] [--install-by-hand]";
 
@@ -16,7 +16,8 @@ export class Stop extends Error {}
 export interface Hands {
   confirm(phrase: string, current: string | null, older: string): Promise<boolean>;
   deploy(commit: string): Promise<void>;
-  runners(commit: string, behind: readonly string[]): Promise<void>;
+  // `idle`: halts the factory if it runs, and throws if a job is leased (an install would end it); asked before each install.
+  runners(commit: string, behind: readonly string[], idle: () => Promise<void>): Promise<void>;
 }
 
 function time(name: string, seconds: number): number {
@@ -57,6 +58,24 @@ async function reread<T extends object>(ms: number, read: () => Promise<T>): Pro
 async function status(): Promise<RecoveryStatus> {
   const s = await recovery();
   if (typeof s === "string") throw new Stop(`${s}; check FACTORY_URL, the owner token and that the Worker answers`);
+  return s;
+}
+
+// The status, or null: the Worker is dead. A read with no answer, or a 5xx, is made again for `ms`, and at least twice;
+// any other answer stops, as `status` does.
+async function alive(ms: number): Promise<RecoveryStatus | null> {
+  let reads = 0;
+  let last = "";
+  const read = async (): Promise<RecoveryStatus | null> => {
+    const s = await recovery();
+    reads++;
+    if (typeof s !== "string") return s;
+    if (!silent(s)) throw new Stop(`${s}; check FACTORY_URL, the owner token and that the Worker answers`);
+    last = s;
+    return null;
+  };
+  const s = await until(ms, read) ?? (reads < 2 ? await read() : null);
+  if (s === null) console.log(`The Worker answered none of ${reads} reads in ${ms / 1000} s (the last: ${last}): nobody can say whether the factory is halted.`);
   return s;
 }
 
@@ -107,9 +126,10 @@ async function refused(): Promise<Set<string>> {
   return new Set(r.faults.filter((f) => f.class === "config-mismatch").map((f) => f.subject));
 }
 
+// On a database too new nothing runs, and the older Worker would refuse the halt: none is sent.
 async function stillHalted(): Promise<RecoveryStatus> {
   let s = await status();
-  if (!s.halted) {
+  if (!s.halted && !s.too_new) {
     await request("POST", "/factory/halt", { note: "rollback: the factory was resumed during rollback" });
     s = await status();
     if (!s.halted) throw new Stop("the factory did not stay halted; halt it yourself");
@@ -138,17 +158,27 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
   const deployMs = time("DEPLOY_WAIT_S", 600);
   const runnerMs = time("ROLLOUT_RUNNER_WAIT_S", 600);
   const readMs = Math.min(60_000, deployMs);
-  const before = await status();
-  ready(point, before);
-  if (!await hands.confirm(`go back to commit ${commit.slice(0, 7)}`, before.commit, commit)) {
+  const before = await alive(time("ROLLBACK_DEAD_S", 60));
+  if (before !== null) ready(point, before);
+  const phrase = `${before === null ? "the Worker is dead, " : ""}go back to commit ${commit.slice(0, 7)}`;
+  if (!await hands.confirm(phrase, before?.commit ?? null, commit)) {
     throw new Stop("confirmation did not match; nothing changed");
   }
-  let live = await status();
-  ready(point, live);
-  if (live.commit !== before.commit) throw new Stop("the Worker changed during confirmation; check its commit before trying again");
+  let live: RecoveryStatus | null = null;
+  if (before === null) {
+    const s = await recovery();
+    if (typeof s !== "string" || !silent(s)) {
+      throw new Stop(`the Worker answers again (${typeof s === "string" ? s : `commit ${s.commit ?? "unknown"}`}): nothing changed; run rollback again to read it`);
+    }
+  } else {
+    live = await status();
+    ready(point, live);
+    if (live.commit !== before.commit) throw new Stop("the Worker changed during confirmation; check its commit before trying again");
+  }
 
   try {
-    if (live.commit !== commit) {
+    // A dead Worker's commit is not known: the older one is deployed.
+    if (live === null || live.commit !== commit) {
       await hands.deploy(commit);
       let last = "not yet seen";
       const arrived = await until(deployMs, async () => {
@@ -169,7 +199,8 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
     const f = await reread(readMs, factory);
     if (typeof f === "string") throw new Stop(`${f}; no runner was installed`);
     const behind = f.runners.filter((r) => takesJobs(r) && r.version !== commit);
-    if (behind.length) await hands.runners(commit, names(behind));
+    // Someone may resume it during an install, which ends the job of its runner: it is looked at before each.
+    if (behind.length) await hands.runners(commit, names(behind), async () => ready(point, await stillHalted()));
     // A new observation is also safe on a retry: it cannot count a heartbeat from before this Worker.
     const since = live.now;
     let waiting = "unknown";
@@ -278,10 +309,15 @@ async function main(args: readonly string[]): Promise<void> {
       async deploy(older) {
         run("npx", ["--yes", "wrangler@4.116.0", "deploy", "--var", `BUILD_COMMIT:${older}`], worktree(older));
       },
-      async runners(older, behind) {
+      async runners(older, behind, idle) {
         const commands = services().map((flags) => ["sudo", INSTALL, ...flags]);
         if (!manual && commands.length) {
-          for (const [, ...args] of commands) run("sudo", args, worktree(older));
+          // The password first, so that no install waits for it after the factory was looked at.
+          run("sudo", ["-v"]);
+          for (const [, ...args] of commands) {
+            await idle();
+            run("sudo", args, worktree(older));
+          }
           return;
         }
         console.log([

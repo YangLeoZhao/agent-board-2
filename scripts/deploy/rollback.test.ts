@@ -4,7 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import { afterEach, describe, expect, test } from "vitest";
 import { LATEST_MIGRATION } from "../../server/migrations.ts";
 import { RECOVERY } from "../../server/recovery.ts";
-import { Back, INSTALL, NEW, OLD, PHRASE, WRANGLER } from "./test/back.ts";
+import { Back, DEAD, INSTALL, NEW, OLD, PHRASE, WRANGLER } from "./test/back.ts";
 
 const OTHER = "c".repeat(40);
 const opened: Back[] = [];
@@ -22,6 +22,27 @@ async function rollout(newer = false): Promise<Back> {
 const effects = (b: Back) => b.commands.filter((c) => c.tool !== "git" || c.args[0] === "worktree");
 const installs = (b: Back) => b.commands.filter((c) => c.tool === "sudo").map((c) => c.args);
 const deploys = (b: Back) => b.commands.filter((c) => c.tool === "npx");
+const leasedText = (job: number, ticket: number) => `job ${job} of ticket ${ticket} is leased to runner`;
+
+type Ticket = { id: number; spec_hash: string; head_sha: string };
+async function ticket(b: Back): Promise<Ticket> {
+  await b.post("/tickets", { title: "a ticket", body: "spec" });
+  return b.platform.rows("SELECT id, spec_hash, head_sha FROM tickets")[0] as unknown as Ticket;
+}
+
+// The factory resumed, the ticket approved and its job leased to `runner`: what an install would end.
+async function lease(b: Back, t: Ticket, runner: string): Promise<number> {
+  await b.post("/factory/resume");
+  await b.post(`/tickets/${t.id}/approve`, { spec_hash: t.spec_hash });
+  const job = b.platform.rows("SELECT id FROM jobs WHERE state = 'queued'")[0]!.id as number;
+  const id = b.platform.rows("SELECT id FROM runners WHERE name = ?", runner)[0]!.id as number;
+  const factory = b.platform.rows("SELECT next_token, main_sha FROM factory")[0]!;
+  await b.platform.running()!.submit({
+    ts: b.platform.clock.now(), actor: `runner:${id}`, ticket_id: null, dedup: null, kind: "LeaseGranted",
+    payload: { job, runner: id, token: factory.next_token, head_at_lease: t.head_sha, main_sha: factory.main_sha },
+  } as never);
+  return job;
+}
 
 describe("deploy.sh rollback", () => {
   test.skipIf(process.platform !== "linux")("at a terminal", async () => {
@@ -365,5 +386,197 @@ describe("deploy.sh rollback", () => {
     expect(effects(b)).toEqual([]);
     expect(b.requests).toEqual(["GET /factory/recovery"]);
     expect(await b.status()).toMatchObject({ commit: NEW, halted: true, migration: LATEST_MIGRATION + 1 });
+  });
+
+  describe("a Worker that answers nothing", () => {
+    test("dead: the usual phrase changes nothing; the other one goes back, halted, with one deploy", async () => {
+      const b = await rollout();
+      b.dead = true;
+      const usual = await b.run();
+      expect(usual.status, usual.out + usual.err).toBe(1);
+      expect(b.requests.length).toBeGreaterThanOrEqual(2);
+      expect(b.requests.every((r) => r === `GET ${RECOVERY}`)).toBe(true);
+      expect(usual.out).toContain(`The Worker answered none of ${b.requests.length} reads in 0.1 s (the last: GET ${RECOVERY} answered HTTP 500): nobody can say whether the factory is halted.`);
+      expect(usual.out).toContain(`Current Worker: unknown\nOlder commit: ${OLD}\nType "${DEAD}" to confirm:`);
+      expect(usual.err).toContain("confirmation did not match; nothing changed");
+      expect(effects(b)).toEqual([]);
+
+      const dead = await b.run({ input: DEAD });
+      expect(dead.status, dead.out + dead.err).toBe(0);
+      expect(dead.out).toContain("Rollback complete");
+      expect(deploys(b)).toHaveLength(1);
+      expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+    });
+
+    test("only slow: one answer after a silent read, halted, and then running, which is refused", async () => {
+      for (const running of [false, true]) {
+        const b = await rollout();
+        if (running) await b.post("/factory/resume");
+        b.dead = true;
+        b.after = (_req, answer) => {
+          if (answer.status === 500) b.dead = false;
+        };
+        const r = await b.run();
+        expect(r.out).not.toContain("nobody can say");
+        expect(b.requests.slice(0, 2)).toEqual([`GET ${RECOVERY}`, `GET ${RECOVERY}`]);
+        if (running) {
+          expect(r.status, r.out + r.err).toBe(1);
+          expect(r.err).toContain("the factory is not halted");
+          expect(r.out).not.toContain("to confirm");
+          expect(effects(b)).toEqual([]);
+          expect(await b.status()).toMatchObject({ commit: NEW, halted: false });
+        } else {
+          expect(r.status, r.out + r.err).toBe(0);
+          expect(r.out).toContain(`Type "${PHRASE}"`);
+          expect(deploys(b)).toHaveLength(1);
+          expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+        }
+      }
+    });
+
+    test("it answers again while the phrase is typed", async () => {
+      const b = await rollout();
+      b.dead = true;
+      const r = await b.run({
+        typed: (out) => {
+          if (!out.includes("to confirm:")) return null;
+          b.dead = false;
+          return DEAD;
+        },
+      });
+      expect(r.status, r.out + r.err).toBe(1);
+      expect(r.out).toContain("nobody can say whether the factory is halted");
+      expect(r.err).toContain(`the Worker answers again (commit ${NEW}): nothing changed; run rollback again`);
+      expect(effects(b)).toEqual([]);
+      expect(b.requests.every((r) => r.startsWith("GET "))).toBe(true);
+      expect(await b.status()).toMatchObject({ commit: NEW, halted: true });
+    });
+
+    test.skipIf(process.platform !== "linux")("it was slow, the factory ran and a runner has a job: halted, the job named, nothing installed; then again", async () => {
+      const b = await rollout();
+      await b.runner("mac", { flags: [] });
+      const t = await ticket(b);
+      const job = await lease(b, t, "mac");
+      b.dead = true;
+      const r = await b.run({ terminal: true, input: DEAD });
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toContain(`Type "${DEAD}"`);
+      expect(r.out).toContain(leasedText(job, t.id));
+      expect(installs(b)).toEqual([]);
+      expect(b.passwords).toBe(0);
+      expect(deploys(b)).toHaveLength(1);
+      expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+
+      await b.post(`/tickets/${t.id}/stop`);
+      const again = await b.run({ terminal: true });
+      expect(again.status, again.out).toBe(0);
+      expect(again.out).toContain("Rollback complete");
+      expect(installs(b)).toEqual([[INSTALL]]);
+      expect(deploys(b)).toHaveLength(1);
+      expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+    });
+
+    test("an answer that refuses: a 401, and a token file that is not there", async () => {
+      const b = await rollout();
+      const wrong = join(b.dir, "wrong-token");
+      writeFileSync(wrong, "wrong");
+      const refused = await b.run({ env: { FACTORY_TOKEN_FILE: wrong } });
+      expect(refused.err).toContain(`GET ${RECOVERY} answered HTTP 401`);
+      expect(b.requests).toEqual([`GET ${RECOVERY}`]);
+      const unsent = await b.run({ env: { FACTORY_TOKEN_FILE: join(b.dir, "no-token") } });
+      expect(unsent.err).toContain(`GET ${RECOVERY} not sent: FACTORY_TOKEN_FILE: ENOENT`);
+      expect(b.requests).toHaveLength(1);
+      for (const r of [refused, unsent]) {
+        expect(r.status, r.out + r.err).toBe(1);
+        expect(r.out).not.toContain("to confirm");
+        expect(r.out).not.toContain("nobody can say");
+      }
+      expect(effects(b)).toEqual([]);
+    });
+
+    test("dead, on a database the rollout changed", async () => {
+      const b = await rollout(true);
+      await b.post("/factory/resume"); // the newer Worker ran it: the older one would refuse a halt
+      b.dead = true;
+      const r = await b.run({ input: DEAD });
+      expect(r.status, r.out + r.err).toBe(1);
+      expect(r.err).toContain(`the database changed (point migration ${LATEST_MIGRATION}, live migration ${LATEST_MIGRATION + 1}`);
+      expect(r.err).not.toContain("Could not verify");
+      expect(b.requests).not.toContain("POST /factory/halt");
+      expect(deploys(b)).toHaveLength(1);
+      expect(await b.status()).toMatchObject({ commit: OLD, too_new: true, halted: false });
+    });
+  });
+
+  test.skipIf(process.platform !== "linux")("resumed while sudo waits for the password, or during an install", async () => {
+    for (const during of ["password", "install"]) {
+      const b = await rollout();
+      await b.runner("mac", { flags: [] });
+      await b.runner("devin", { flags: ["--devin"] });
+      const t = await ticket(b);
+      b.sudoMs = 300;
+      let done = false;
+      const running = b.run({ terminal: true }).finally(() => { done = true; });
+      while (!done && (during === "password" ? b.passwords === 0 : installs(b).length === 0)) await setTimeout(5);
+      const job = await lease(b, t, "mac");
+      const r = await running;
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toContain(leasedText(job, t.id));
+      expect(b.passwords).toBe(1);
+      expect(installs(b)).toEqual(during === "password" ? [] : [[INSTALL]]);
+      expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+    }
+  });
+
+  test("the runners' read is made again when it is missed", async () => {
+    const b = await rollout();
+    let reads = 0;
+    let missed = false;
+    b.after = (req) => {
+      // The first read of the older Worker is the one that sees it arrive; the second says that it is halted.
+      if (!b.arrivals.length || new URL(req.url).pathname !== RECOVERY || ++reads !== 2) return;
+      missed = true;
+      b.served!.dead = true;
+      void setTimeout(60).then(() => { b.served!.dead = false; });
+    };
+    const r = await b.run();
+    expect(r.status, r.out + r.err).toBe(0);
+    expect(missed).toBe(true);
+    expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+  });
+
+  test("a job leased just before the end is named", async () => {
+    const b = await rollout();
+    await b.runner("mac");
+    const t = await ticket(b);
+    let job: number | undefined;
+    b.after = async (req) => {
+      const path = new URL(req.url).pathname;
+      if (path === "/factory") b.report("mac");
+      if (path === "/factory/sql" && job === undefined) job = await lease(b, t, "mac");
+    };
+    const r = await b.run();
+    expect(r.status, r.out + r.err).toBe(1);
+    expect(job).toBeDefined();
+    expect(r.err).toContain(leasedText(job!, t.id));
+    expect(r.out).not.toContain("Rollback complete");
+    expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+  });
+
+  test("another runner's config-mismatch alarm holds nobody up", async () => {
+    const b = await rollout();
+    await b.runner("mac");
+    await b.runner("old", { disabled: true });
+    const id = b.platform.rows("SELECT id FROM runners WHERE name = 'old'")[0]!.id as number;
+    await b.platform.running()!.submit({
+      ts: b.platform.clock.now(), actor: `runner:${id}`, ticket_id: null, dedup: null, kind: "FaultRaised",
+      payload: { class: "config-mismatch", subject: `R${id}`, detail: { runner: id, runner_config_hash: "d".repeat(64), server_config_hash: "e".repeat(64) } },
+    } as never);
+    b.after = (req) => {
+      if (new URL(req.url).pathname === "/factory") b.report("mac");
+    };
+    const r = await b.run();
+    expect(r.status, r.out + r.err).toBe(0);
+    expect(b.platform.rows("SELECT id FROM faults WHERE class = 'config-mismatch' AND resolved_seq IS NULL")).toHaveLength(1);
   });
 });
