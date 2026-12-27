@@ -7,7 +7,7 @@ import { parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
 import { Factory } from "./do.ts";
 import { faultAction } from "./faults.ts";
 import { prObserved } from "./observer.ts";
-import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
+import { LEASE_ANSWER_MS, LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
 import { rebuild } from "./store.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
 import { ENV, World, credential, credentialHash, gate } from "./test/world.ts";
@@ -469,5 +469,89 @@ describe("a job goes to another runner than the ticket's last lease's only after
     expect(await s.lease(1)).toMatchObject({ kind: "build", head_at_lease: sha("h2") });
     expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
     expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 2 });
+  });
+});
+
+describe("a build report names a later push, and a late reading grants no lease (T368)", () => {
+  const result = (s: Story) => ({ pushed: sha("h2"), pr_number: s.pr, failed_step: null, note: null, usage: null, leak: false });
+
+  async function rework(s: Story) {
+    expect(await s.reviewed("changes")).toEqual({ accepted: true });
+    const b = await s.lease(1);
+    expect(b).toMatchObject({ kind: "build", head_at_lease: sha("h1") });
+    return b;
+  }
+
+  test("runner 1 reports h2 but reads h3: only runner 2 reviews h3, and the log rebuilds", async () => {
+    const s = await Story.start(2);
+    const b = await rework(s);
+    s.push(sha("h3"));
+    expect(await s.report(b.job, b.token, result(s), 1)).toEqual({ accepted: true });
+    expect(s.w.events("JobReported").at(-1)).toMatchObject({ actions: expect.arrayContaining(["OtherPush"]), payload: { observation: { head_sha: sha("h3"), reviewer: 1 } } });
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h3"), built_by: 1 });
+    await s.w.ciPass(s.t);
+    await s.refused(1);
+    expect(await s.lease(2)).toMatchObject({ kind: "review", head_at_lease: sha("h3") });
+    expect(await s.rebuilt()).toBe(dump(s.w.db));
+  });
+
+  test.each(["h1", "h2"])("runner 1 reports h2 and reads %s: the reading names nobody", async (head) => {
+    const s = await Story.start(2);
+    const b = await rework(s);
+    if (head === "h2") s.push();
+    expect(await s.report(b.job, b.token, result(s), 1)).toEqual({ accepted: true });
+    const report = s.w.events("JobReported").at(-1);
+    expect(report).toMatchObject({ payload: { observation: { head_sha: sha(head) } } });
+    expect(report!.payload).not.toHaveProperty("observation.reviewer");
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 1 });
+  });
+
+  test("an older build report that reads h3 without a name still rebuilds to the same tables", async () => {
+    const s = await Story.start(2);
+    const b = await rework(s);
+    const observation = s.push(sha("h3"));
+    await s.w.send("JobReported", { job: b.job, token: b.token, runner: 1, result: result(s), observation, diff: null }, "runner:1");
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h3"), built_by: null });
+    await s.w.ciPass(s.t);
+    expect(await s.lease(1)).toMatchObject({ kind: "review", head_at_lease: sha("h3") });
+    expect(await s.rebuilt()).toBe(dump(s.w.db));
+  });
+
+  test("a reading that ends after the answer deadline leaves the same job queued for the next lease", async () => {
+    const s = await Story.start();
+    const { w } = s;
+    await silent(s);
+    const job = s.job;
+    const { work_used, env_used } = w.ticket(s.t);
+    const grants = w.events("LeaseGranted").length;
+    const reads = w.github.count("observePr");
+    const held = gate();
+    w.github.gates.observePr = held.promise;
+    const reply = post(s.api, "/runner/lease", { limited: false, config_hash: w.factory.config_hash, protocol: RUNNER_PROTOCOL }, 3);
+    await vi.waitFor(() => expect(w.github.count("observePr")).toBe(reads + 1));
+    w.clock.advance(LEASE_ANSWER_MS + 1);
+    held.open();
+    expect(await reply).toEqual({ status: 204, body: null });
+    expect(w.events("LeaseGranted")).toHaveLength(grants);
+    expect(s.job).toEqual(job);
+    expect(s.job.state).toBe("queued");
+    expect(w.ticket(s.t)).toMatchObject({ work_used, env_used });
+    expect(await s.lease(3)).toMatchObject({ job: job.id, kind: "review", head_at_lease: sha("h1") });
+  });
+
+  test("a reading of another ticket's PR after the lease ended does not clear this ticket's reading", async () => {
+    const s = await Story.start();
+    const { w } = s;
+    const u = await w.create();
+    await w.approve(u);
+    await w.lease(u, 1);
+    await w.push(u);
+    w.github.failures.observePr = 1;
+    expect(await s.reviewed("changes")).toEqual({ accepted: true });
+    await w.send("PrObserved", w.sync(u), "github");
+    expect(w.events("PrObserved").at(-1)).toMatchObject({ ticket_id: u, rejected: null });
+    const calls = w.github.calls.length;
+    expect(await s.lease(1)).toMatchObject({ job: s.job.id, kind: "build", head_at_lease: sha("h1") });
+    expect(w.github.calls.slice(calls).filter((c) => c.method === "observePr")).toEqual([{ method: "observePr", arg: s.pr }]);
   });
 });

@@ -2,6 +2,7 @@
 // never a query, a credential or the text a parser quoted.
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import { logError, logged, scrubText } from "./log.ts";
+import { ADDRESS, BASIC_VALUE, BEARER_VALUE, KEY_LINES, TOKEN, UNSEEN } from "./test/disguised.ts";
 
 let spy: MockInstance<typeof console.error>;
 beforeEach(() => {
@@ -245,7 +246,8 @@ test("cleaning takes time in proportion to the length", () => {
     "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----\nA\n", "-----BEGIN PRIVATE KEY-----\\n> \"A\" +\\n",
     "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,\n", "-----END PRIVATE KEY-----",
     `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\nA'`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}${" ".repeat(1000)}`,
-    `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\\n${" ".repeat(1000)}`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\n${" ".repeat(1000)}`];
+    `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\\n${" ".repeat(1000)}`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\n${" ".repeat(1000)}`,
+    "\u{200B}", "a\u{200B}", "\x1b[31m", "\x1b[0", "Bearer\u{200B}", "ghp_a\u{200B}", "x@a.co\u{AD}", "-----BEGIN PRIVATE KEY-----\rA\r"];
   for (const n of [128_000, 1_000_000]) {
     const words = best(filled("word ", n));
     for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);
@@ -297,4 +299,61 @@ test("a frame naming a private method keeps its #", () => {
   err.stack = "Error: boom\n    at Foo.#bar (file:///w.js:1:2)";
   logError("here", err);
   expect(printed()[0]).toBe("here: Error: boom\n    at Foo.#bar (file:///w.js:1:2)");
+});
+
+// Characters nobody sees (server/test/disguised.ts) in a credential or before it, and those that are seen.
+const SEEN: readonly (readonly [name: string, char: string])[] = [["a tab", "\t"], ["CR LF", "\r\n"], ["a no-break space", "\u{A0}"]];
+
+test.each([...UNSEEN, ...SEEN])("after %s: a bearer value, a basic value, a token and an address go, and what is before them stays", (_, c) => {
+  expect(scrubText(`auth Bearer${c}${BEARER_VALUE} ok`)).toBe(`auth Bearer${c}[redacted] ok`);
+  expect(scrubText(`auth${c}Bearer ${BEARER_VALUE} ok`)).toBe(`auth${c}Bearer [redacted] ok`);
+  expect(scrubText(`auth Basic${c}${BASIC_VALUE} ok`)).toBe(`auth Basic${c}[redacted] ok`);
+  expect(scrubText(`token${c}${TOKEN} ok`)).toBe(`token${c}[redacted] ok`);
+  // A word joined to an address by an unseen character goes with it.
+  const seen = SEEN.some(([, s]) => s === c);
+  expect(scrubText(`from${c}${ADDRESS} ok`)).toBe(seen ? `from${c}[redacted] ok` : "[redacted] ok");
+});
+
+test.each(UNSEEN)("%s at every place inside a token or a bearer value: all of it goes, the character too", (_, c) => {
+  for (let i = 1; i < TOKEN.length; i++) {
+    expect(scrubText(`token ${TOKEN.slice(0, i)}${c}${TOKEN.slice(i)} ok`), `at ${i}`).toBe("token [redacted] ok");
+  }
+  for (let i = 1; i < BEARER_VALUE.length; i++) {
+    expect(scrubText(`auth Bearer ${BEARER_VALUE.slice(0, i)}${c}${BEARER_VALUE.slice(i)} ok`), `at ${i}`).toBe("auth Bearer [redacted] ok");
+  }
+});
+
+test.each(UNSEEN)("%s inside a private key with no end, in its first line, a full line or the last: the whole key goes", (_, c) => {
+  const key = KEY_LINES.join("\n");
+  const starts = KEY_LINES.map((_, n) => KEY_LINES.slice(0, n).join("\n").length + (n === 0 ? 0 : 1));
+  const places = starts.flatMap((at, n) => [1, 12, KEY_LINES[n]!.length - 1].map((d) => at + d));
+  for (const at of places) {
+    expect(scrubText(`key:\n${key.slice(0, at)}${c}${key.slice(at)}`), `at ${at}`).toBe("key:\n[redacted]");
+  }
+});
+
+test("a private key whose lines end in a carriage return alone goes, with 1, 2 or 3 full lines and a last line of 1 to 64", () => {
+  for (const full of [1, 2, 3]) for (let last = 1; last <= 64; last++) {
+    expect(scrubText(`key:\r${madeUp(full, last).join("\r")}\r`), `${full} full, last ${last}`).toBe("key:\r[redacted]\r");
+  }
+});
+
+test("several in one text, disguised or not, each go, and every other character stays", () => {
+  const text = [
+    `\x1b[32mBearer\u{200B} ${BEARER_VALUE}\x1b[0m\tfrom ${ADDRESS.slice(0, 5)}\u{AD}${ADDRESS.slice(5)},`,
+    `${TOKEN.slice(0, 10)}\u{200D}${TOKEN.slice(10)} and Basic\x85${BASIC_VALUE}\r\n\u{1F469}\u{200D}\u{1F4BB}\u{200F} ${TOKEN}`,
+  ].join(" ");
+  expect(scrubText(text)).toBe(
+    "\x1b[32mBearer\u{200B} [redacted]\x1b[0m\tfrom [redacted], [redacted] and Basic\x85[redacted]\r\n\u{1F469}\u{200D}\u{1F4BB}\u{200F} [redacted]",
+  );
+});
+
+test.each([
+  ["tabs, CR LF and colours", "a\tb\r\n\x1b[1;31mred\x1b[0m done\r\n"],
+  ["a joined emoji and right-to-left marks", "\u{1F469}\u{200D}\u{1F4BB} \u{200F}\u{5E9}\u{5DC}\u{5D5}\u{5DD}\u{200F} ok"],
+  ["each unseen character", UNSEEN.map(([, c]) => `w${c}w`).join(" ")],
+  ["what only looks like the start of one", "Bearer\u{200B}short, basic\u{200B}validation\rand -----BEGIN\u{200B}PRIVATE"],
+  ["half an emoji at the end", "half \u{D83D}"],
+])("a text with no credential, with %s, comes back the same", (_, text) => {
+  expect(scrubText(text)).toBe(text);
 });

@@ -7,11 +7,12 @@
 //      1..seq: a chunk lost or changed refuses. The history's own export is left where it is;
 //   3. one transaction (store.ts `startAfresh`): every table made again, stamped at the
 //      latest migration, its first event HistoryStarted naming the archive. The new history
-//      exports under `history/<when>/`.
+//      exports under `history/<when>/`, under the place of the backups (export.ts `place`): the
+//      event keeps the prefix without the place, the answer gives the whole path.
 // A failure before 3 changes no row; 3 is all or nothing.
 import type { AlertPort } from "../core/ports.ts";
 import type { Actor, Ts } from "../core/types.ts";
-import { exportSnapshot, under, verifySnapshot, type ObjectBucket } from "./export.ts";
+import { exportSnapshot, place, under, verifySnapshot, type ObjectBucket } from "./export.ts";
 import type { Migration } from "./migrations.ts";
 import type { Sql } from "./sql.ts";
 import { historyCount, startAfresh, type Env, type FreshPoint, type HistoryCount } from "./store.ts";
@@ -27,7 +28,7 @@ export interface FreshDone {
   readonly seq: 1;
   readonly discarded: HistoryCount;
   readonly archive: string;
-  readonly export_prefix: string;
+  readonly export_prefix: string; // the whole path of the new backups: the place's, then the history's
 }
 
 export interface FreshCtx {
@@ -109,9 +110,15 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
   const count: HistoryCount = { last_seq: p.last_seq, events: p.events, tickets: p.tickets };
   const archive = `archive/${stamp(now)}-seq${count.last_seq}/`;
   const export_prefix = `history/${stamp(now)}/`;
+  let at: string;
+  try {
+    at = await place(bucket);
+  } catch (err) {
+    throw new Refused([`the place of the backups cannot be read: ${(err as Error).message}`]);
+  }
 
   // 1. The archive: a whole export, into a place that holds nothing yet.
-  for (const prefix of [archive, export_prefix]) {
+  for (const prefix of [archive, at + export_prefix]) {
     if ((await bucket.list(prefix)).length > 0) throw new Refused([`${prefix} already holds objects: wait a second and run it again`]);
   }
   const done = await exportSnapshot(c.db, under(bucket, archive), now, undefined, false, c.commit ?? null);
@@ -138,5 +145,5 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
     if (err instanceof Error && err.message.startsWith("fresh start: the history moved")) throw new Refused([`${err.message}: run it again`]);
     throw err;
   }
-  return { seq: 1, discarded: count, archive, export_prefix };
+  return { seq: 1, discarded: count, archive, export_prefix: at + export_prefix };
 }
