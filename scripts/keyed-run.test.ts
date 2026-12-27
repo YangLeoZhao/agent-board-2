@@ -3,6 +3,7 @@
 // server/ (outside the key) of a scratch repository that holds the conformance key: run in place
 // it passes, which shows the read works; run through keyed-run.sh it must fail.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -12,7 +13,11 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
 const STRICT = (process.env.KEYED_STRICT ?? process.env.GITHUB_ACTIONS ?? "false") === "true";
 const SQL = "CREATE TABLE plant(x)";
-const ENV = { ...process.env, KEYED_PLANT: SQL, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+// Without the caller's TLA2TOOLS: the sandbox sets it (runner/sandbox-lima.ts), and keyed-run.sh
+// copies the jar it names into the model checker's trees, which must otherwise hold exactly the
+// key's files. The case on TLA2TOOLS sets it itself.
+const { TLA2TOOLS: _jar, ...CALLER } = process.env;
+const ENV = { ...CALLER, KEYED_PLANT: SQL, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
 let dir = "";
 let repo = "";
 
@@ -149,6 +154,35 @@ describe("scripts/keyed-run.sh conformance", () => {
     const deleted = spawnSync("bash", ["scripts/keyed-run.sh", "model-check", "test", "!", "-e", last], { cwd: repo, encoding: "utf8", env: ENV });
     execFileSync("git", ["checkout", "--", last], { cwd: repo });
     expect(deleted.status, deleted.stderr).toBe(0);
+  }, 120_000);
+
+  test("the jar TLA2TOOLS names is copied into the model checker's trees alone, and refused unless it is the lock's", () => {
+    const jar = join(dir, "tla2tools.jar");
+    writeFileSync(jar, "a stand-in jar\n");
+    const sha = createHash("sha256").update(readFileSync(jar)).digest("hex");
+    writeFileSync(join(repo, "scripts/tla2tools.lock"), `https://example.com/tla2tools.jar ${sha}\n`);
+    // Without --head, so that the edited lock is read. The run moves .tools back to the checkout.
+    const run = (mode: string) => {
+      const r = spawnSync("bash", ["scripts/keyed-run.sh", mode, "sh", "-c", "echo @@ran@@; ls .tools 2>/dev/null; true"], { cwd: repo, encoding: "utf8", env: { ...ENV, TLA2TOOLS: jar } });
+      rmSync(join(repo, ".tools"), { recursive: true, force: true });
+      return r;
+    };
+    try {
+      for (const mode of ["model-check", "graph", "conformance"]) {
+        const r = run(mode);
+        expect(r.status, `${mode}: ${r.stderr}`).toBe(0);
+        expect(r.stdout.split("@@ran@@\n")[1], mode).toBe(mode === "conformance" ? "" : "tla2tools.jar\n");
+      }
+      writeFileSync(jar, "another content\n");
+      for (const mode of ["model-check", "graph"]) {
+        const r = run(mode);
+        expect(r.status, mode).not.toBe(0);
+        expect(r.stderr, mode).toMatch(/checksum did NOT match/);
+        expect(r.stdout, mode).not.toContain("@@ran@@");
+      }
+    } finally {
+      execFileSync("git", ["checkout", "--", "scripts/tla2tools.lock"], { cwd: repo });
+    }
   }, 120_000);
 
   test("every keyed symlink is refused, a chained pair and one pointing inside included, from HEAD and from the working tree", () => {

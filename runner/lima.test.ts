@@ -3,7 +3,7 @@
 // standing in for every command. What a real VM does with them is
 // scripts/lima-check, on the Mac.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -96,7 +96,12 @@ describe("the image's sshd and the agent user", () => {
     const script = directives(lima("provision-image.sh"));
     const [url, sha] = readFileSync(new URL("../scripts/tla2tools.lock", import.meta.url), "utf8").trim().split(/\s+/);
     expect(script).toContain("apt-get install -y --no-install-recommends \\");
-    expect(script[script.indexOf("apt-get install -y --no-install-recommends \\") + 1]?.split(" ")).toContain("default-jre-headless");
+    // The Java CI checks the specs with, by name: never the distribution's default.
+    const java = /^JAVA="(\d+)"$/m.exec(readFileSync(new URL("../scripts/ci-key.sh", import.meta.url), "utf8"))?.[1];
+    expect(java).toBe("21");
+    const packages = script[script.indexOf("apt-get install -y --no-install-recommends \\") + 1]?.split(" ");
+    expect(packages).toContain(`openjdk-${java}-jre-headless`);
+    expect(packages?.filter((p) => /jre|jdk/.test(p))).toEqual([`openjdk-${java}-jre-headless`]);
     expect(script).toContain(`TLA_URL=${url}`);
     expect(script).toContain(`TLA_SHA256=${sha}`);
     expect(script).toContain('if ! echo "$TLA_SHA256  /tmp/tla2tools.jar" | sha256sum -c --quiet -; then');
@@ -104,6 +109,64 @@ describe("the image's sshd and the agent user", () => {
     expect(script.indexOf("install -m 644 -o root -g root /tmp/tla2tools.jar /opt/tla/tla2tools.jar")).toBeLessThan(script.indexOf("apt-get clean"));
     // Fetched at build time only: a job never reaches the jar's host.
     expect(allowedHosts(lima("allowed-hosts.txt")).some((h) => h.includes("github"))).toBe(false);
+  });
+
+  // The build's proof that TLC runs for the agent, run with stand-ins for su, java and chown.
+  describe("provision-image.sh: TLC checks a model as the agent", () => {
+    const text = lima("provision-image.sh");
+    const lines = text.split("\n");
+    const from = lines.findIndex((l) => l.startsWith("probe="));
+    const to = lines.findIndex((l) => l.startsWith("manager="));
+    const probe = lines.slice(from, to).join("\n");
+    const RAN = "java -XX:+UseParallelGC -cp /opt/tla/tla2tools.jar tlc2.TLC Probe.tla";
+
+    function run(javaSays: string, javaCode: number) {
+      const dir = tempDir("tlc-probe-");
+      const bin = join(dir, "bin");
+      const tmp = join(dir, "tmp");
+      mkdirSync(bin);
+      mkdirSync(tmp);
+      const log = (name: string) => join(dir, name);
+      // su runs the command as sh -c would, after recording what it was asked.
+      writeFileSync(join(bin, "su"), `#!/bin/sh\nprintf '%s\\0' "$@" > '${log("su")}'\n[ "$1 $2 $3 $4" = "-s /bin/sh agent -c" ] || exit 99\nexec /bin/sh -c "$5"\n`, { mode: 0o755 });
+      writeFileSync(join(bin, "chown"), `#!/bin/sh\nprintf '%s\\0' "$@" > '${log("chown")}'\n`, { mode: 0o755 });
+      writeFileSync(join(bin, "java"), `#!/bin/sh\nprintf '%s\\0' "$@" > '${log("java")}'\nls > '${log("java-cwd")}'\n[ -n '${javaSays}' ] && printf '%s\\n' '${javaSays}'\nexit ${javaCode}\n`, { mode: 0o755 });
+      const r = spawnSync("bash", ["-c", `set -euo pipefail\n${probe}\n`], {
+        encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, TMPDIR: tmp },
+      });
+      const read = (name: string) => existsSync(log(name)) ? readFileSync(log(name), "utf8").split("\0").slice(0, -1) : undefined;
+      const cwd = existsSync(log("java-cwd")) ? readFileSync(log("java-cwd"), "utf8").trim().split("\n") : undefined;
+      return { code: r.status, stderr: r.stderr, su: read("su"), chown: read("chown"), java: read("java"), cwd, left: readdirSync(tmp) };
+    }
+
+    test("the lines exist, between the other proofs and the user manager's", () => {
+      expect(from).toBeGreaterThan(lines.indexOf("rm -rf /var/lib/apt/lists/*"));
+      expect(to).toBeGreaterThan(from);
+    });
+
+    test("provision-image goes on when TLC, run as the agent with the jar's path, finds no error", () => {
+      const r = run("Model checking completed. No error has been found.", 0);
+      expect(r).toMatchObject({ code: 0, stderr: "", left: [] });
+      expect(r.su?.slice(0, 4)).toEqual(["-s", "/bin/sh", "agent", "-c"]);
+      expect(r.su?.[4]).toMatch(new RegExp(`^cd '[^']+' && ${RAN.replace(/[.+]/g, "\\$&")}$`));
+      expect(r.java).toEqual(["-XX:+UseParallelGC", "-cp", "/opt/tla/tla2tools.jar", "tlc2.TLC", "Probe.tla"]);
+      // In the agent's scratch directory, with the model and its config beside it.
+      expect(r.cwd).toEqual(["Probe.cfg", "Probe.tla"]);
+      expect(r.chown?.slice(0, 2)).toEqual(["-R", "agent"]);
+      expect(r.su?.[4]).toContain(`cd '${r.chown?.[2]}' && `);
+    });
+
+    test.each([
+      ["cannot find its class", "Error: Could not find or load main class tlc2.TLC", 1],
+      ["reports a violation", "Error: Invariant Inv is violated.", 12],
+      ["says nothing", "", 0],
+    ])("provision-image stops when java %s, and leaves no scratch directory", (_, says, code) => {
+      const r = run(says, code);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toBe(`provision-image: TLC does not run for the agent: ${says}\n`);
+      expect(r.su?.slice(0, 3)).toEqual(["-s", "/bin/sh", "agent"]);
+      expect(r.left).toEqual([]);
+    });
   });
 
   test("a session in the VM has TLA2TOOLS, the path provision-image.sh installs the jar at, and the scripts read it", () => {
