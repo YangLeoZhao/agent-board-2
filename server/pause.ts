@@ -28,9 +28,8 @@ export interface Pauses {
 
 type Taker = Pick<RunnerRow, "id" | "can" | "enabled" | "paused_since">;
 
-// What holds a runner back from a lease: the owner's pause, a pausing fault (core/step.ts isRunnerPaused), both, or
-// nothing. A new way to hold a runner belongs here, or every reading below is wrong.
-export type Hold = "paused" | "fault";
+// What holds a runner back from a lease. A new way to hold a runner belongs here, or every reading below is wrong.
+export type Hold = "paused" | "fault" | "limited";
 export type Holds = (r: RunnerRow) => readonly Hold[];
 
 // The holds of each runner under these open faults: the fault is asked of the runner with its pause set aside.
@@ -39,12 +38,14 @@ export function holdsBy(faults: readonly FaultRow[]): Holds {
   return (r) => {
     const out: Hold[] = r.paused_since === null ? [] : ["paused"];
     if (isRunnerPaused({ runners: { [r.id]: { ...r, paused_since: null } }, faults: byFault }, r.id)) out.push("fault");
+    if (r.limited) out.push("limited");
     return out;
   };
 }
 
 // Whether the owner's unpause frees the runner: a fault's hold outlasts it.
 const freeable = (by: readonly Hold[]): boolean => by.includes("paused") && !by.includes("fault");
+const returns = (by: readonly Hold[]): boolean => by.includes("limited") && by.length === 1;
 
 // The enabled runners that may take the job: none disabled, none without the capability, none that built the change.
 const takers = (job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane" | "built_by">, runners: readonly RunnerRow[]): RunnerRow[] =>
@@ -57,12 +58,16 @@ export function waitsOn(holds: Holds, job: Pick<JobRow, "kind" | "seat">, t: Pic
   return able.some((r) => holds(r).length === 0) ? [] : able.filter((r) => freeable(holds(r)));
 }
 
-// The detail of a ticket's `runner:paused` wait: the runners it waits on, or, when faults hold every taker, those with
-// "by an open alarm". Null when it waits on neither.
+// The detail of a ticket's `runner:paused` wait: the paused takers it waits on and those that can return on their own,
+// or, when faults hold every taker, those with "by an open alarm". Null when it waits on neither.
 export function pausedDetail(holds: Holds, job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane" | "built_by">, runners: readonly RunnerRow[]): string | null {
   const on = waitsOn(holds, job, t, runners);
-  if (on.length > 0) return on.map((r) => r.name).join(", ");
   const able = takers(job, t, runners);
+  if (on.length > 0) {
+    const limited = able.filter((r) => returns(holds(r)));
+    const paused = on.map((r) => r.name).join(", ");
+    return limited.length === 0 ? paused : `${paused}; at the usage limit: ${limited.map((r) => r.name).join(", ")}`;
+  }
   return able.length > 0 && able.every((r) => holds(r).includes("fault")) ? `${able.map((r) => r.name).join(", ")}, by an open alarm` : null;
 }
 
@@ -92,8 +97,14 @@ export function ticketsWaiting(v: Waits, ids: readonly RunnerId[]): number {
     waitsOn(holds, j, t, v.runners).some((r) => ids.includes(r.id)))).length;
 }
 
-const names = (rs: readonly Pick<RunnerRow, "name">[]): string =>
-  rs.length === 1 ? rs[0]!.name : `${rs.slice(0, -1).map((r) => r.name).join(", ")} or ${rs.at(-1)!.name}`;
+const names = (rs: readonly Pick<RunnerRow, "name">[], last = "or"): string =>
+  rs.length === 1 ? rs[0]!.name : `${rs.slice(0, -1).map((r) => r.name).join(", ")} ${last} ${rs.at(-1)!.name}`;
+const are = (rs: readonly RunnerRow[]): string => rs.length === 1 ? "is" : "are";
+const atLimit = (rs: readonly RunnerRow[]): string => `${names(rs, "and")} ${are(rs)} at ${rs.length === 1 ? "its" : "their"} usage limit`;
+const both = (paused: readonly RunnerRow[], limited: readonly RunnerRow[]): string =>
+  `${names(paused, "and")} ${are(paused)} paused and ${atLimit(limited)}`;
+const until = (paused: readonly RunnerRow[], limited: readonly RunnerRow[]): string =>
+  `${names(paused)} is unpaused${limited.length === 0 ? "" : ` or the usage limit of ${names(limited)} ends`}`;
 const ticketsOn = (n: number, rs: readonly Pick<RunnerRow, "name">[]): string =>
   `${n} ${n === 1 ? "ticket waits" : "tickets wait"} on ${names(rs)}.`;
 
@@ -108,24 +119,28 @@ function told(v: Waits): Told[] {
   const enabled = v.runners.filter((r) => r.enabled);
   const left = enabled.filter((r) => holds(r).length === 0);
   const unpausable = enabled.filter((r) => freeable(holds(r)));
+  const returning = enabled.filter((r) => returns(holds(r)));
   const reviews = (r: RunnerRow) => r.can.includes("review");
   const builds = (lane?: Lane) => (r: RunnerRow) => r.can.some((c) => (lane === undefined ? c.startsWith("build:") : c === `build:${lane}`));
   const out: Told[] = [];
 
   const reviewers = left.filter(reviews);
   const pausedReviewers = unpausable.filter(reviews);
+  const limitedReviewers = returning.filter(reviews);
+  const reviewForNow = limitedReviewers.length > 0;
   if (v.factory.seats.includes("claude") && pausedReviewers.length > 0) {
     if (reviewers.length === 0) {
       out.push({
-        what: "The factory stands still.",
-        why: `No reviewer is left: no change that still needs a review can merge until ${names(pausedReviewers)} is unpaused.`,
+        what: reviewForNow ? "The factory stands still for now." : "The factory stands still.",
+        why: `${reviewForNow ? both(pausedReviewers, limitedReviewers) : "No reviewer is left"}: no change that still needs a review can merge until ${until(pausedReviewers, limitedReviewers)}.`,
         helps: pausedReviewers,
       });
     } else if (reviewers.length === 1 && builds()(reviewers[0]!)) {
       const last = reviewers[0]!.name;
       out.push({
-        what: `Every change ${last} builds will wait.`,
-        why: `${last} is now the only reviewer and cannot review its own builds.`,
+        what: `Every change ${last} builds will wait${reviewForNow ? " for now" : ""}.`,
+        why: reviewForNow ? `${last} cannot review its own builds, ${both(pausedReviewers, limitedReviewers)}.`
+          : `${last} is now the only reviewer and cannot review its own builds.`,
         helps: pausedReviewers,
       });
     }
@@ -135,14 +150,20 @@ function told(v: Waits): Told[] {
   for (const lane of lanes) {
     if (left.some(builds(lane))) continue;
     const helps = unpausable.filter(builds(lane));
-    out.push({ what: `Nothing is built in the lane ${lane}.`, why: `No runner is left for it until ${names(helps)} is unpaused.`, helps });
+    const limited = returning.filter(builds(lane));
+    out.push({
+      what: `Nothing is built in the lane ${lane}${limited.length > 0 ? " for now" : ""}.`,
+      why: `${limited.length > 0 ? `${both(helps, limited)}: its tickets wait` : "No runner is left for it"} until ${until(helps, limited)}.`,
+      helps,
+    });
   }
 
-  if (v.factory.door === "open" && reviewers.length < PASSES && pausedReviewers.length > 0 && reviewers.length + pausedReviewers.length >= PASSES) {
+  if (v.factory.door === "open" && reviewers.length < PASSES && pausedReviewers.length > 0 &&
+    reviewers.length + pausedReviewers.length + limitedReviewers.length >= PASSES) {
     const hours = LIMIT_MS / 3_600_000;
     out.push({
-      what: "The doctor's fixes will be dropped.",
-      why: `Each needs ${PASSES} runners to check it within ${hours} ${hours === 1 ? "hour" : "hours"}, and ${reviewers.length === 0 ? "none is" : `only ${reviewers.length} is`} left.`,
+      what: reviewForNow ? "The doctor's fixes may be dropped." : "The doctor's fixes will be dropped.",
+      why: `Each needs ${PASSES} runners to check it within ${hours} ${hours === 1 ? "hour" : "hours"}, and ${reviewers.length === 0 ? "none is" : `only ${reviewers.length} is`} left${reviewForNow ? ` while ${atLimit(limitedReviewers)}` : ""}.`,
       helps: pausedReviewers,
     });
   }
