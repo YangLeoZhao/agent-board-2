@@ -219,11 +219,24 @@ describe("the runtime invariants", () => {
 
   test("are the list of design §13.4, and all hold on a legal transition", () => {
     expect(INVARIANTS.map(([n]) => n)).toEqual([
-      "OneJob", "WorkNeedsApproval", "SlotShape", "FrontTested", "MergeRecorded", "MainGreen", "ReviewedMerge", "OwnerMerge",
+      "OneJob", "Ordered", "WorkNeedsApproval", "SlotShape", "FrontTested", "MergeRecorded", "MainGreen", "ReviewedMerge", "OwnerMerge",
       "ApprovedMerge", "NoHaltBreach", "LeaseShape", "OneLiveHolder", "MergedStays", "DoorApproval", "MachineRetryOnce",
     ]);
     const legal = x([A, B], [JB]);
     for (const [, check] of INVARIANTS) expect(check(legal)).toBeNull();
+  });
+
+  test("Ordered checks a build newly leased, not a build queued or already leased", () => {
+    const waiting = { ...B, after: [a] };
+    const queued: JobRow = { ...JB, state: "queued", token: null, runner_id: null };
+    const before = { ...S, tickets: { [a]: A, [b]: waiting }, jobs: { ...S.jobs, [JB.id]: queued } };
+    expect(breach("Ordered", x([waiting], [JB], { before }))).toBe(b);
+    expect(breach("Ordered", x([waiting, { ...merged, merged_over: S.factory.main_sha }], [JB], { before }))).toBe(b);
+    expect(breach("Ordered", x([waiting, merged], [JB], { before }))).toBeNull();
+    expect(breach("Ordered", x([waiting], [queued], { before }))).toBeNull();
+    const already = x([waiting], [JB]);
+    const bounded = { ...already.after, tickets: { [b]: waiting } };
+    expect(breach("Ordered", { ...already, before: bounded, after: bounded })).toBeNull();
   });
 
   test.each([
@@ -428,6 +441,44 @@ test("loadForEvent omits tickets at rest it is not given (archived parked, archi
   run.rebuilt();
 });
 
+test("loadForEvent loads rest tickets named by create and edit, and merged tickets named by a build lease", () => {
+  const run = new StoreRun();
+  const earlier = run.create();
+  const unnamed = run.create();
+  const replacement = run.create();
+  const id = run.state.next.ticket;
+  const base = { ts: 999, actor: "owner:leo", ticket_id: null, dedup: null } as const;
+  const loaded = (e: Incoming) => Object.keys(loadForEvent(run.db, envOf(run.state), e).tickets).map(Number);
+  const create = { kind: "TicketCreated", payload: { title: "dependent", body: "b", after: [earlier] } } as const;
+  expect(loaded({ ...base, ...create })).toEqual([earlier]);
+  expect(run.send(create.kind, create.payload).rejected).toBeNull();
+  const edit = { kind: "TicketEdited", payload: { ticket: id, version: 1, title: "dependent", body: "b", after: [replacement] } } as const;
+  expect(loaded({ ...base, ...edit })).toEqual([replacement, id]);
+  expect(run.send(edit.kind, edit.payload).rejected).toBeNull();
+  expect(loaded({ ...base, kind: "TicketEdited", payload: { ticket: id, version: 2, title: "dependent", body: "b" } })).toEqual([id]);
+  expect(run.approve(id).rejected).toBeNull();
+  const offer = () => ({
+    ...base, kind: "LeaseGranted" as const,
+    payload: { job: run.jobOf(id).id, runner: 1, token: run.state.factory.next_token, head_at_lease: null, main_sha: run.state.factory.main_sha },
+  });
+  expect(loaded(offer())).toEqual([replacement, id]);
+  run.lease(id);
+  expect(run.last!.rejected).toBe("not-enabled");
+  run.toReview(replacement);
+  merge(run, replacement, false);
+  expect(loaded(offer())).toEqual([replacement, id]);
+  run.lease(id);
+  expect(run.last!.rejected).toBe("not-enabled");
+  run.send("MainObserved", { main_sha: run.ticket(replacement).merge_sha!, ci: "pass" });
+  run.lease(id);
+  expect(run.last!.rejected).toBeNull();
+  const following = { kind: "MainObserved", payload: { main_sha: run.state.factory.main_sha!, ci: "pass" } } as const;
+  expect(loaded({ ...base, ...following })).toEqual([id]);
+  expect(run.send(following.kind, following.payload).rejected).toBeNull();
+  expect(run.ticket(unnamed).phase).toBe("idle");
+  run.rebuilt();
+});
+
 // A finished history for the differential test below: merged tickets (their PR read closed, or
 // left open), idle ones, held and parked ones on an open PR, some of each archived, and faults.
 function history(run: Run, g: Rng, n: number): void {
@@ -591,7 +642,7 @@ test("loadForEvent matches full load() for step and invariants on every random e
     for (let i = 0; i < 500; i++) {
       if (past.length > 0 && g.chance(0.2)) oldEvent(run, g, past, fresh);
       else if (g.chance(0.1) && lag(run, g)) lagged++;
-      else for (const send of events(view, g, effectKinds, fresh)) send();
+      else for (const send of events(view, g, effectKinds, fresh, seed % 2 === 0)) send();
     }
   }
   expect(partial).toBeGreaterThan(0);

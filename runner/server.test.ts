@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vit
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { parseAnswerReply, parseHeartbeatReply, parseLeaseGrant, parseProposals, parseReportReply } from "./replies.ts";
 import { HttpServer, REASON_MAX, SERVER_TIMEOUTS_MS } from "./server.ts";
+import { stalling } from "./test/stalling.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
@@ -336,9 +337,17 @@ test("a checker's call follows no redirect: neither the key nor an answer goes e
   await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
   onTestFinished(() => void [http, elsewhere].map((s) => (s.closeAllConnections(), s.close())));
   const s = new HttpServer(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "credential", CONFIG);
-  await expect(s.proposals()).rejects.toThrow("fetch failed");
-  await expect(s.answer(12, "k", { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "" })).rejects.toThrow("fetch failed");
+  await expect(s.proposals()).rejects.toMatchObject({ name: "ServerHttpError", status: 307 });
+  await expect(s.answer(12, "k", { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "" }))
+    .rejects.toMatchObject({ name: "ServerHttpError", status: 307 });
   expect(reached).toEqual([]);
+});
+
+// On Node 22, redirect "error" lost the limit's signal to the collector, and a half answer hung for ever (T374).
+test.each(["never", "half"] as const)("a checker's call ends at its time limit, against a server whose answer stalls: %s", async (how) => {
+  const s = new HttpServer(await stalling(how), "credential", CONFIG, { lease: 1_000, heartbeat: 1_000, report: 1_000 });
+  await expect(s.proposals()).rejects.toThrow(/timeout/);
+  await expect(s.answer(12, "k", { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "" })).rejects.toThrow(/timeout/);
 });
 
 test.each([401, 403, 404, 409, 429, 500, 503])("a %i to the question of what to check is no answer", async (status) => {

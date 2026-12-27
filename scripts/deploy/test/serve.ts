@@ -16,7 +16,11 @@ async function bodyOf(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(parts);
 }
 
-export async function serve(platform: Platform): Promise<Served> {
+export async function serve(
+  platform: Platform,
+  after?: (request: Request, answer: Response) => void | Promise<void>,
+  control?: (request: Request) => Response | void | Promise<Response | void>,
+): Promise<Served> {
   const served = { dead: false } as { dead: boolean; url: string; close(): Promise<void> };
   const server = createServer(async (req, res) => {
     try {
@@ -28,9 +32,11 @@ export async function serve(platform: Platform): Promise<Served> {
       }
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
-      const answer = await platform.fetch(new Request(`http://factory${req.url ?? "/"}`, {
+      const request = new Request(`http://factory${req.url ?? "/"}`, {
         method: req.method ?? "GET", headers, ...(req.method === "GET" || req.method === "HEAD" ? {} : { body }),
-      }));
+      });
+      const answer = await control?.(request) ?? await platform.fetch(request);
+      await after?.(request, answer);
       res.writeHead(answer.status, Object.fromEntries(answer.headers));
       res.end(Buffer.from(await answer.arrayBuffer()));
     } catch (err) {
