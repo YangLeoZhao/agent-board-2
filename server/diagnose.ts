@@ -9,7 +9,7 @@
 import { LEAK_NOTE, type BuildResult, type Json, type ReviewResult, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
 import { DURATION_UNIT, readSessionLine, readStepLine, REASON_MAX, SENTENCES, sessionLine, type StepReasonId } from "../core/reasons.ts";
 import { CHECK_NAME, FAILED_IN_MAX, FAILED_MAX, SOURCE_FILE } from "./github/ci.ts";
-import { scrubText } from "./log.ts";
+import { scrubText, shown } from "./log.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
 
@@ -47,16 +47,8 @@ export type Diagnosis =
       readonly text: string;
     };
 
-function safeSlice(s: string, max: number): string {
-  if (s.length <= max) return s;
-  const end = s.charCodeAt(max - 1) >= 0xd800 && s.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
-  return s.slice(0, end);
-}
-
-function cleanOneLine(s: string, max: number): string {
-  const cleaned = scrubText(s).replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
-  return safeSlice(cleaned, max);
-}
+// A reason or a duration as it is shown: one line (`shown`), with no space at either end.
+const oneLine = (s: string, max: number): string => shown(s, max, " ").text.trim();
 
 // Known first-line shapes written by the runner itself (`runner/agent.ts` and `runner/job.ts`).
 // Any other first line (e.g. model-written text) is rejected and rendered as `no reason recorded`.
@@ -92,14 +84,14 @@ export function parseNote(
   const f = readSessionLine(firstLine);
   if (f !== null) {
     return {
-      reason: cleanOneLine(sessionLine({ ...f, results: null }), REASON_MAX),
+      reason: oneLine(sessionLine({ ...f, results: null }), REASON_MAX),
       duration: `${f.durationS}${DURATION_UNIT}`,
       turns: f.turns ?? usageTurns,
     };
   }
 
   if (isStepReason(firstLine) || EXACT_RUNNER_NOTES.has(firstLine)) {
-    return { reason: cleanOneLine(firstLine, REASON_MAX), duration: null, turns: usageTurns };
+    return { reason: oneLine(firstLine, REASON_MAX), duration: null, turns: usageTurns };
   }
 
   return { reason: null, duration: null, turns: usageTurns };
@@ -379,12 +371,12 @@ export function attemptsFromJson(raw: unknown): FailedAttempt[] {
     const o = item as Record<string, unknown>;
     if (typeof o.job !== "number" || typeof o.failed_step !== "string") continue;
     const rawReason = typeof o.reason === "string" ? scrubText(o.reason).trim() : null;
-    const reason = rawReason !== null && isAcceptedReason(rawReason) ? cleanOneLine(rawReason, REASON_MAX) : null;
+    const reason = rawReason !== null && isAcceptedReason(rawReason) ? oneLine(rawReason, REASON_MAX) : null;
     out.push({
       job: o.job,
       failed_step: o.failed_step,
       reason,
-      duration: typeof o.duration === "string" ? cleanOneLine(o.duration, 32) : null,
+      duration: typeof o.duration === "string" ? oneLine(o.duration, 32) : null,
       turns: typeof o.turns === "number" && Number.isSafeInteger(o.turns) && o.turns >= 0 ? o.turns : null,
     });
   }
