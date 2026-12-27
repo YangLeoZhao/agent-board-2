@@ -55,9 +55,11 @@ const LIST_PAGES = 10;
 export class DevinApi {
   private readonly base: string;
   private readonly key: string;
-  constructor(api: string, org: string, key: string) {
+  private readonly timeoutMs: number;
+  constructor(api: string, org: string, key: string, timeoutMs = DEVIN_TIMEOUT_MS) {
     this.base = `${api}/v3/organizations/${encodeURIComponent(org)}/sessions`;
     this.key = key;
+    this.timeoutMs = timeoutMs;
   }
 
   create(body: object): Promise<DevinSession> {
@@ -122,8 +124,10 @@ export class DevinApi {
       method,
       headers: { authorization: `Bearer ${this.key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      redirect: "error", // the key goes nowhere else
-      signal: AbortSignal.timeout(DEVIN_TIMEOUT_MS),
+      // The key goes nowhere else: a redirect is a 3xx, refused below. Not "error": on Node 22
+      // an answer that stalls after its headers then outlives the signal and hangs for ever (T374).
+      redirect: "manual",
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
