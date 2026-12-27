@@ -48,16 +48,16 @@ async function halt(p: Platform): Promise<void> {
 }
 
 // `node scripts/deploy/point.ts save <to>`, as the owner, into a directory of its own (or `dir`). `script`: the path
-// it is started by; `fileBlocks`: the most it may write, as `ulimit -f`.
+// it is started by; `fileBlocks`: the most it may write, as `ulimit -f`; `nodeArgs`: node's own, before the script.
 async function save(
   s: { readonly url: string },
   to = NEW,
-  opts: { dir?: string; token?: string; script?: string; fileBlocks?: number } = {},
+  opts: { dir?: string; token?: string; script?: string; fileBlocks?: number; nodeArgs?: readonly string[] } = {},
 ): Promise<{ status: number | null; stdout: string; stderr: string; dir: string }> {
   const dir = opts.dir ?? join(temp(), "recovery");
   const token = join(temp(), "owner-token");
   writeFileSync(token, `${opts.token ?? OWNER_TOKEN}\n`, { mode: 0o600 });
-  const node = ["node", "--experimental-strip-types", "--no-warnings", opts.script ?? POINT, "save", to];
+  const node = ["node", "--experimental-strip-types", "--no-warnings", ...(opts.nodeArgs ?? []), opts.script ?? POINT, "save", to];
   const env = { ...process.env, FACTORY_URL: s.url, FACTORY_TOKEN_FILE: token, FACTORY_RECOVERY_DIR: dir };
   const child = opts.fileBlocks === undefined ? spawn(node[0]!, node.slice(1), { env })
     : spawn("bash", ["-c", `ulimit -f ${opts.fileBlocks} && exec "$@"`, "bash", ...node], { env });
@@ -197,7 +197,7 @@ describe("node scripts/deploy/point.ts save, against fixed answers", () => {
     ["a point of another seq", (_q, res) => send(res, 200, status({ seq: 11 })), "recovery point not saved: the point is of seq 11, not of the log's end (12)"],
     ["a 404 with another body", (_q, res) => send(res, 404, { error: "not found" }), `recovery point not saved: GET ${RECOVERY} answered HTTP 404: not found`],
     ["a redirect to a no such read", (req, res) => (req.url === "/elsewhere" ? send(res, 404, { error: "no such read" }) : send(res, 302, {}, { location: "/elsewhere" })),
-      `recovery point not saved: GET ${RECOVERY} did not answer (`],
+      `recovery point not saved: GET ${RECOVERY} answered HTTP 302`],
   ];
   test.each(refused)("%s: exit 1, says why, no file", async (_name, answer, why) => {
     const w = await fixed(answer);
@@ -207,6 +207,27 @@ describe("node scripts/deploy/point.ts save, against fixed answers", () => {
     expect(r.stderr).toContain(why);
     expect(files(r.dir)).toEqual([]);
   });
+
+  // The time limit of 2 s and not 15, and the garbage collector run while the answer is awaited: with it, Node 22 once
+  // let an answer that stalls half way wait for ever (redirect: "error").
+  const SHORT = `const timeout = AbortSignal.timeout.bind(AbortSignal);
+AbortSignal.timeout = () => timeout(2000);
+setTimeout(() => globalThis.gc(), 700);`;
+  const stalled: [string, (req: IncomingMessage, res: ServerResponse) => void][] = [
+    ["an answer that never comes", () => undefined],
+    ["an answer that stalls half way", (_q, res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": "999" });
+      res.write("{");
+    }],
+  ];
+  test.each(stalled)("%s ends at the time limit: exit 1, says why, no file", async (_name, answer) => {
+    const w = await fixed(answer);
+    const r = await save(w, NEW, { nodeArgs: ["--expose-gc", "--import", `data:text/javascript,${encodeURIComponent(SHORT)}`] });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toBe(`recovery point not saved: GET ${RECOVERY} did not answer (The operation was aborted due to timeout)\n`);
+    expect(files(r.dir)).toEqual([]);
+  }, 10_000);
 
   test("the 404 of a Worker older than recovery points, in its own words: no point, exit 0", async () => {
     const w = await fixed((_q, res) => send(res, 404, { error: "no such read" }));

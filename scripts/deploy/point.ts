@@ -47,7 +47,8 @@ class Unsent extends Error {}
 // As scripts/factory: fetch puts a header it refuses into its error, so a token that is not one is stopped here, unprinted.
 const BEARER = /^[\x21-\x7e]+$/;
 
-// One request to the Worker, as the owner. Throws when it does not answer, or when it answers from elsewhere (a redirect).
+// One request to the Worker, as the owner. Throws when it does not answer within 15 s. A redirect is not followed: it
+// is its own answer (a 3xx), which no caller takes for a 200.
 export async function call(method: string, path: string, body?: unknown): Promise<{ readonly status: number; readonly body: unknown }> {
   const url = (process.env.FACTORY_URL ?? "").replace(/\/$/, "");
   const file = process.env.FACTORY_TOKEN_FILE;
@@ -61,7 +62,9 @@ export async function call(method: string, path: string, body?: unknown): Promis
       ...(body === undefined ? {} : { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    redirect: "error",
+    // "manual", not "error": with "error", Node 22 no longer ends an answer that stalls half way once the garbage
+    // collector has run, and the time limit does nothing (the rollout would wait for ever, the factory halted).
+    redirect: "manual",
     signal: AbortSignal.timeout(15_000),
   });
   const text = await res.text();
