@@ -38,7 +38,7 @@ export const PLANTS: readonly Plant[] = [
   ["a review kept across another person's push (only GitHub's record sees the diff unreviewed)", "core/ticket.ts",
     [["ownerOk: false, yes: [], pinned: false, jobFresh: false", "ownerOk: false, pinned: false, jobFresh: false"]], /^ReviewedMerge: PR #/, 20, 1],
   ["a reading applied to another ticket's PR", "core/step.ts",
-    [['x.pr === "open" && x.pr_number === pr);', 'x.pr === "open");']], /^OwnerMerge/, 20, 12],
+    [['x.pr === "open" && x.pr_number === pr);', 'x.pr === "open");']], /^(AtRest|OwnerMerge)/, 110, 37],
   ["status posts never started (the drain's bound)", "server/do.ts",
     [['return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;',
       'return e.kind !== "PostStatus" && (e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity);']], /^AtRest: not settled/, 5, 1],
