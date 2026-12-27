@@ -32,13 +32,20 @@ export type Rng = ReturnType<typeof prng>;
 
 // ---------------------------------------------------------------- the event generator
 
-// `seats`: the owner also sets the seats required (T204). A run without it draws what it drew before.
+// `seats`: the owner also sets the seats required (T204) and names earlier tickets (T341).
 export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, fresh: () => string, seats = false): (() => void)[] {
   const s = run.state;
   const out: [number, () => void][] = [];
   const tickets = Object.values(s.tickets);
   const active = tickets.filter((t) => !["merged", "parked", "hold", "idle"].includes(t.phase));
-  if (active.length < 3 && tickets.length < 12) out.push([1, () => run.create(`t${fresh()}`, "body")]);
+  const names = (id: number): { after?: readonly number[] } => {
+    if (!seats || !g.chance(0.35)) return {};
+    if (g.chance(0.15)) return { after: [id] };
+    const earlier = tickets.filter((t) => t.id < id).map((t) => t.id);
+    if (earlier.length === 0) return { after: [] };
+    return { after: [...new Set(Array.from({ length: g.int(3) }, () => g.pick(earlier)))].sort((a, b) => a - b) };
+  };
+  if (active.length < 3 && tickets.length < 12) out.push([1, () => run.send("TicketCreated", { title: `t${fresh()}`, body: "body", ...names(s.next.ticket) })]);
   const ci = () => g.weighted<"pending" | "pass" | "fail" | "error">([[2, "pending"], [5, "pass"], [2, "fail"], [0.5, "error"]]);
 
   // The doctor and the checkers, where the run has their keys (withDoctor). Time jumps while a proposal waits.
@@ -88,7 +95,7 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
     out.push([claimed.has(t.id) ? 0.03 : ["idle", "hold", "parked"].includes(t.phase) ? 3 : 0.1, () => run.approve(t.id)]);
     out.push([0.05, () => run.send("Approved", { ticket: t.id, spec_hash: "stale" })]);
     const rare = calm.has(t.id) ? 0.1 : 1;
-    out.push([0.2 * rare, () => run.send("TicketEdited", { ticket: t.id, version: g.chance(0.9) ? t.version : t.version - 1, title: t.title, body: `b${fresh()}` })]);
+    out.push([0.2 * rare, () => run.send("TicketEdited", { ticket: t.id, version: g.chance(0.9) ? t.version : t.version - 1, title: t.title, body: `b${fresh()}`, ...names(t.id) })]);
     out.push([0.2 * rare, () => run.send("Stopped", { ticket: t.id })]);
     out.push([calm.has(t.id) && t.phase === "merged" ? 0.5 : 0.03, () => run.send("TicketArchived", { ticket: t.id })]);
     if (job?.state === "queued") {

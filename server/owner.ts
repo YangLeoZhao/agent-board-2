@@ -396,9 +396,9 @@ function faultsSince(db: Sql, first: Seq | null): MetricsFault[] {
   return faults.map((f) => ({ class: f.class, raised_at: at(f.raised_seq)!, acked_at: at(f.acked_seq), resolved_at: at(f.resolved_seq) }));
 }
 
-// The limits the factory runs with, for the settings page: the config's, and two of the code's, the wait before the
-// instinct alarm (server/faults.ts), and the factory's, the doctor's proposals a day (the owner's number). Times are in seconds.
-export function limitsOf(config: Config, proposals_a_day: number) {
+// The limits the factory runs with, for the settings page: the config's, and the code's wait before the instinct alarm
+// (server/faults.ts). Times are in seconds. The doctor's proposals a day, the owner's number, is the door's (`doorNow`).
+export function limitsOf(config: Config) {
   return {
     build_s: config.limits.build.wall_s,
     review_s: config.limits.review.wall_s,
@@ -409,7 +409,6 @@ export function limitsOf(config: Config, proposals_a_day: number) {
     stuck_s: config.timers.stuck_s,
     no_runner_s: config.timers.no_runner_s,
     outside_s: OUTSIDE_WAIT_MS / 1000,
-    proposals_a_day,
   };
 }
 
@@ -473,15 +472,14 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       version: r.version,
       can: r.can,
     }));
-    const fr = factoryRow(db);
     return json(200, {
-      factory: fr,
+      factory: factoryRow(db),
       repo: f.x.env.config.repo.name,
       commit: f.commit,
       runners,
       db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
       door: doorNow(f, now), // the doctor's door as the doctor reads it (/doctor/parked)
-      limits: limitsOf(f.x.env.config, fr.proposals_a_day),
+      limits: limitsOf(f.x.env.config),
       switched: switchedAt(db),
       ...(exp === null ? {} : { export: exp }),
     });

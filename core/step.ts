@@ -11,6 +11,7 @@ import * as D from "./door.ts";
 import * as L from "./lease.ts";
 import { gone, reviewOk, seatReviewOk } from "./outside.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
+import { nameable, ready, type Names, type St } from "./order.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
 import { DEFAULT_CAN, DEFAULT_LANE, CAPABILITY, LANE, LEAK_NOTE, QUESTIONS } from "./types.ts";
@@ -96,9 +97,30 @@ export type DoorArg = string | boolean | number;
 
 // A factory ticket hashes as it always has; another lane is hashed with it (#337), and a hard
 // ticket with its mark (#368). The forms cannot meet: the first has a raw newline, JSON text has none.
-export function specHash(title: string, body: string, lane: Lane = DEFAULT_LANE, hard = false): Hash {
-  const text = hard ? JSON.stringify([title, body, lane, "hard"]) : lane === DEFAULT_LANE ? `${title}\n${body}` : JSON.stringify([title, body, lane]);
+export function specHash(title: string, body: string, lane: Lane = DEFAULT_LANE, hard = false, after: readonly TicketId[] = []): Hash {
+  const text = after.length > 0 ? JSON.stringify([title, body, lane, hard, after])
+    : hard ? JSON.stringify([title, body, lane, "hard"]) : lane === DEFAULT_LANE ? `${title}\n${body}` : JSON.stringify([title, body, lane]);
   return createHash("sha256").update(text).digest("hex");
+}
+
+export const MAX_AFTER = 8;
+
+export function orderOf(tickets: State["tickets"], main: Sha | null): Names {
+  const st: Record<TicketId, St> = {};
+  const after: Record<TicketId, readonly TicketId[]> = {};
+  for (const t of Object.values(tickets)) {
+    switch (t.phase) {
+      case "merged": st[t.id] = main === t.merged_over ? "work" : "merged"; break;
+      case "build": st[t.id] = "wait"; break;
+      case "idle":
+      case "hold":
+      case "parked": st[t.id] = t.archived ? "archived" : t.phase; break;
+      case "owner": st[t.id] = t.archived ? "archived" : "work"; break; // nothing asks its owner any more: only the owner moves it
+      default: st[t.id] = "work";
+    }
+    after[t.id] = t.after;
+  }
+  return { st, after };
 }
 
 // A review needs `review`; a build needs `build:<the ticket's lane>` (#337).
@@ -127,20 +149,21 @@ export function openLanes(runners: Iterable<RunnerRow>): Set<Lane> {
 
 // Why `step` refused an owner command about a ticket, in the words of the owner's answer,
 // from the command and the ticket as it stood. It names a refusal; it decides none.
-// `lanes` are the open lanes as they stand (openLanes); a create is refused only for its lane.
-export type OwnerRefusal = "version" | "unchanged" | "lane" | "hash" | "merging" | "phase" | "archived" | "already";
+// `lanes` are the open lanes as they stand (openLanes).
+export type OwnerRefusal = "version" | "unchanged" | "lane" | "hash" | "merging" | "phase" | "archived" | "already" | "after";
 export function ownerRefusal(e: Event, t: TicketRow | null, lanes: ReadonlySet<Lane>): OwnerRefusal | null {
-  if (e.kind === "TicketCreated") return "lane";
+  if (e.kind === "TicketCreated") return lanes.has(e.payload.lane ?? DEFAULT_LANE) ? "after" : "lane";
   if (e.kind === "DoorSet") return "already"; // open, or shut by the owner, or the number of proposals it has
   if (t === null) return null;
   switch (e.kind) {
     case "TicketEdited": {
       const { version, title, body } = e.payload;
       const lane = e.payload.lane ?? t.lane;
+      const { after = t.after } = e.payload;
       if (version !== t.version) return "version";
-      if (specHash(title, body, lane, e.payload.hard ?? t.hard) === t.spec_hash) return "unchanged";
+      if ((after === undefined || Array.isArray(after)) && specHash(title, body, lane, e.payload.hard ?? t.hard, after) === t.spec_hash) return "unchanged";
       if (!lanes.has(lane)) return "lane";
-      return t.phase === "merging" ? "merging" : "phase";
+      return t.phase === "merging" ? "merging" : t.phase === "merged" ? "phase" : "after";
     }
     case "Approved":
       if (e.payload.spec_hash !== t.spec_hash) return "hash";
@@ -474,7 +497,7 @@ interface Extra {
   readonly merge_sha?: Sha;
   readonly runs?: readonly number[];
   readonly review?: { readonly job: JobId; readonly findings: readonly Finding[] };
-  readonly edit?: { readonly title: string; readonly body: string; readonly lane: Lane; readonly hard: boolean };
+  readonly edit?: { readonly title: string; readonly body: string; readonly lane: Lane; readonly hard: boolean; readonly after: readonly TicketId[] };
 }
 
 class Ctx {
@@ -692,8 +715,8 @@ class Ctx {
         break;
       }
       case "Edit": {
-        const { title, body, lane, hard } = x.edit!;
-        t = { ...t, title, body, lane, hard, spec_hash: specHash(title, body, lane, hard), version: t.version + 1, ci_red: false };
+        const { title, body, lane, hard, after } = x.edit!;
+        t = { ...t, title, body, lane, hard, after, spec_hash: specHash(title, body, lane, hard, after), version: t.version + 1, ci_red: false };
         break;
       }
       // The record outlives a revoke and a new head: the reviews it names count again only for its diff (#180).
@@ -733,7 +756,7 @@ class Ctx {
         }
         break;
       case "RequestMerge":
-        t = { ...t, effect_id: this.emit("MergePr", t.id, { ticket: t.id, pr: t.pr_number!, sha: t.head_sha!, method: this.cfg.repo.merge_method }) };
+        t = { ...t, merged_over: this.factory.main_sha, effect_id: this.emit("MergePr", t.id, { ticket: t.id, pr: t.pr_number!, sha: t.head_sha!, method: this.cfg.repo.merge_method }) };
         break;
       case "MergeOk":
         t = { ...t, merge_sha: x.merge_sha! };
@@ -1088,9 +1111,9 @@ function verdictFollows(c: Ctx, t: TicketId, j: JobRow, verdict: Verdict, findin
 }
 
 // A ticket as it is first written.
-function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: boolean, seq: Seq): TicketRow {
+function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: boolean, seq: Seq, after: readonly TicketId[] = []): TicketRow {
   return {
-    id, title, body, lane, hard, spec_hash: specHash(title, body, lane, hard), version: 1, created_seq: seq, archived: false,
+    id, title, body, lane, hard, after, spec_hash: specHash(title, body, lane, hard, after), version: 1, created_seq: seq, archived: false,
     phase: "idle", phase_seq: seq, park_reason: null, job_id: null, job_fresh: false, slot: false, slot_seq: null,
     queued_seq: null, effect_id: null,
     approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
@@ -1098,7 +1121,7 @@ function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: 
     pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
     owner_lane: false, owner_ok: false, owner_reviews: null, observed_at: null, observed_seq: null, observe_due: null,
     ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_open: [], rev_fresh: [], rev_yes: [], rev_at: 0,
-    pinned: false, merge_sha: null, merge_rec: null, built_by: null,
+    pinned: false, merge_sha: null, merged_over: null, merge_rec: null, built_by: null,
   };
 }
 
@@ -1143,6 +1166,14 @@ function fixStep(c: Ctx, x: ProposalRow): void {
   }
 }
 
+function checkAfter(tickets: State["tickets"], id: TicketId, after: readonly TicketId[]): readonly TicketId[] {
+  need(Array.isArray(after), "invalid");
+  need(after.length <= MAX_AFTER);
+  const named = [...after];
+  need(nameable(id, named) && named.every((d) => tickets[d] !== undefined));
+  return named;
+}
+
 function apply(c: Ctx): void {
   const e = c.e;
   const settled: TicketId[] = [];
@@ -1150,19 +1181,21 @@ function apply(c: Ctx): void {
     // ------------------------------------------------ the owner
     case "TicketCreated": {
       const id = c.next.ticket++;
-      const { title, body, lane = DEFAULT_LANE, hard = false } = e.payload;
+      const { title, body, lane = DEFAULT_LANE, hard = false, after = [] } = e.payload;
       need(typeof lane === "string" && LANE.test(lane) && typeof hard === "boolean", "invalid");
+      const named = checkAfter(c.tickets, id, after);
       need(openLanes(Object.values(c.runners)).has(lane));
-      c.tickets[id] = newTicket(id, title, body, lane, hard, e.seq);
+      c.tickets[id] = newTicket(id, title, body, lane, hard, e.seq, named);
       return;
     }
     case "TicketEdited": {
       const t = c.ticket(e.payload.ticket);
       const { version, title, body, lane = t.lane, hard = t.hard } = e.payload;
       need(typeof lane === "string" && LANE.test(lane) && typeof hard === "boolean", "invalid");
-      need(version === t.version && specHash(title, body, lane, hard) !== t.spec_hash);
+      const after = e.payload.after === undefined ? t.after : checkAfter(c.tickets, t.id, e.payload.after);
+      need(version === t.version && specHash(title, body, lane, hard, after) !== t.spec_hash);
       need(openLanes(Object.values(c.runners)).has(lane));
-      need(c.ticketAction(t.id, "Edit", [], { edit: { title, body, lane, hard } }));
+      need(c.ticketAction(t.id, "Edit", [], { edit: { title, body, lane, hard, after } }));
       break;
     }
     case "Approved": {
@@ -1389,6 +1422,7 @@ function apply(c: Ctx): void {
       need(r !== undefined, "invalid");
       need(token === c.factory.next_token && head_at_lease === c.ticket(j.ticket_id).head_sha && main_sha === c.factory.main_sha, "invalid");
       need(r!.enabled && !r!.limited && !c.factory.halted);
+      if (j.kind === "build") need(ready(orderOf(c.tickets, main_sha), j.ticket_id));
       need(c.leaseAction(jid, "Lease", rid));
       return;
     }
