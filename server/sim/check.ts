@@ -4,7 +4,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { PASSES, WINDOW_MS } from "../../core/door.ts";
 import type { Applied } from "../../core/step.ts";
 import type {
-  FactoryRow, FaultRow, Phase, Seat, Sha, TicketId, TicketRow,
+  EventPayloads, FactoryRow, FaultRow, Phase, Seat, Sha, TicketId, TicketRow,
 } from "../../core/types.ts";
 import { ANSWER_BACKOFF_S, BACKOFF_S } from "../effects.ts";
 import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot, type Manifest } from "../export.ts";
@@ -15,7 +15,7 @@ import {
 } from "../store.ts";
 import { MemoryBucket } from "../test/bucket.ts";
 import type { SimDoor } from "./door.ts";
-import type { SimGitHub } from "./github.ts";
+import type { MergedTreeRecord, SimGitHub } from "./github.ts";
 import { Rng } from "./rng.ts";
 
 // Statement-caching Sql adapter over node:sqlite for fast in-process simulation.
@@ -66,6 +66,8 @@ export const TICKET_ACTIONS = [
 
 // The door's own steps (#406), counted as they are logged: the runs with a doctor must reach each.
 export const DOOR_ACTIONS = ["Propose", "CheckPass", "CheckFail", "ApproveFix", "Drop", "AfterFix", "Park", "Merge"].map((a) => `Door.${a}`);
+// The reviewer outside's answers (T322), in the plain runs that have it. `gone` is rare, and sim.test.ts asks for it.
+export const OUTSIDE_ACTIONS = ["approve", "changes", "refused", "again"].map((a) => `Outside.${a}`);
 
 export type TicketAction = (typeof TICKET_ACTIONS)[number];
 
@@ -92,6 +94,7 @@ export class InvariantTracker {
   readonly interruptedEffects = new Map<number, number>();
   readonly attemptsSeen = new Map<number, { attempts: number; cut: number }>(); // effect -> as last checked
   readonly answeredCalls = new Map<number, number>(); // MergePr/UpdateBranch effect -> attempts as last checked
+  readonly seatsJudged = new Set<number>(); // the merged PRs SeatsMerge has judged
   lastCheckedEventSeq = 0;
   halted = false; // as the log's actions left it
 }
@@ -357,6 +360,10 @@ export function checkStep(
     if (t === undefined || t.approved !== 1 || t.approved_hash === null) {
       fail(seed, step, "ApprovedMerge", `ticket ${m.ticket_id} merged without approval`);
     }
+    if (!tracker.seatsJudged.has(m.pr_number)) {
+      tracker.seatsJudged.add(m.pr_number);
+      checkSeats(seed, step, db, github, m);
+    }
   }
 
   // Event-log checks on newly appended events since last step:
@@ -451,6 +458,30 @@ export function checkStep(
     if ((fl.notify_count as number) > got) {
       fail(seed, step, "AlertSent", `fault ${fl.id} (${fl.class} ${fl.subject}) counts ${fl.notify_count} alerts, the channel got ${got}`);
     }
+  }
+}
+
+// SeatsMerge (T324): a merged diff has, for each seat required when its merge was called, a review of that seat that
+// approved this very diff under the ticket's approval then. By the log and the jobs, not the ticket's rev_yes; and by
+// GitHub's record of each head's diff, as a clean branch update keeps the diff and moves the head.
+function checkSeats(seed: number, step: number, db: Sql, github: SimGitHub, m: MergedTreeRecord): void {
+  const called = db.exec(
+    `SELECT seq, json_extract(ticket_after, '$.approval_no') AS approval_no FROM events
+      WHERE ticket_id = ? AND rejected IS NULL AND EXISTS (SELECT 1 FROM json_each(actions) WHERE value = 'RequestMerge')
+      ORDER BY seq DESC LIMIT 1`,
+    [m.ticket_id],
+  )[0];
+  if (called === undefined) fail(seed, step, "SeatsMerge", `PR #${m.pr_number} (T${m.ticket_id}) merged with no RequestMerge in its log`);
+  const set = db.exec("SELECT payload FROM events WHERE kind = 'SeatsSet' AND rejected IS NULL AND seq < ? ORDER BY seq DESC LIMIT 1", [called.seq!])[0];
+  const seats = set === undefined ? ["claude"] : (JSON.parse(set.payload as string) as EventPayloads["SeatsSet"]).seats;
+  const approved = db.exec(
+    `SELECT seat, json_extract(result, '$.sha') AS sha FROM jobs
+      WHERE ticket_id = ? AND kind = 'review' AND approval_no = ? AND outcome = 'approve'`,
+    [m.ticket_id, called.approval_no!],
+  ).filter((j) => github.fpOfHead.get(j.sha as Sha) === m.diff_fp).map((j) => j.seat as string);
+  const missing = seats.filter((s) => !approved.includes(s));
+  if (missing.length > 0) {
+    fail(seed, step, "SeatsMerge", `PR #${m.pr_number} (T${m.ticket_id}) merged a diff no review of ${missing.join(", ")} approved under approval ${called.approval_no}, of seats ${seats.join(", ")} (event ${called.seq})`);
   }
 }
 

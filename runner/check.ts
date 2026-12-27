@@ -1,6 +1,6 @@
 // The factory's own check of a doctor's proposal (#406; the server's side is server/door-api.ts). A runner that
-// has just asked for work and got none asks which proposals are open, judges one in a sandbox and answers four
-// yes-or-no questions. It takes no lease. No answer counts as no: whatever goes wrong here, nothing is sent and the runner goes on to its next job.
+// has just asked for work and got none, or has just had a job's report taken, asks which proposals are open, judges
+// one in a sandbox and answers four yes-or-no questions. It takes no lease. No answer counts as no: whatever goes wrong here, nothing is sent and the runner goes on to its next job.
 //
 // The sandbox gets three files, all from the server's reply, and the model token: no clone, no GitHub token. What
 // the files say is material to judge. The session's answer counts only as a form with exactly the right fields.
@@ -21,7 +21,8 @@ import { every, sleep, within } from "./timers.ts";
 
 // A checking runner asks for no work, so the server does not see it, and after `no_runner_s` (600 s) unseen a waiting job
 // raises an alert. So everything between two lease requests has a limit (check.test.ts pins the sum):
-//   the lease request that found no work, 40 s, and the question of what to check, 20 s (SERVER_TIMEOUTS_MS)
+//   the lease request that found no work, 40 s, and the question of what to check, 20 s (SERVER_TIMEOUTS_MS);
+//   after a job, instead of the lease request, up to 30 s since its last heartbeat and 30 s for its report (530 s in all)
 //   the check, 300 s, and the end of its machine, 30 s
 //   then either the account's probe, 90 s, and the end of its machine, 30 s; or three sendings of 30 s and waits of 5 and 10 s
 export const CHECK_WALL_MS = 300_000; // from the start of the machine to the form

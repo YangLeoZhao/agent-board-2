@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DOOR_ACTIONS, TICKET_ACTIONS } from "./check.ts";
+import { DOOR_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
 import { checkAggregate, parseExpectedChunkSeeds } from "./check-aggregate.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
@@ -21,8 +21,8 @@ describe("simulation harness", () => {
     expect(() => parseArgs(["--start", "typo"])).toThrow(/--start/);
     expect(() => parseArgs(["--start", "-1"])).toThrow(/--start/);
     expect(() => parseArgs(["--seed", "-1"])).toThrow(/--seed/);
-    expect(parseArgs(["--seeds", "10", "--steps", "50"])).toEqual({ seeds: 10, start: 1, seed: null, steps: 50, outside: false });
-    expect(parseArgs(["--seeds", "250", "--start", "251"])).toEqual({ seeds: 250, start: 251, seed: null, steps: undefined, outside: false });
+    expect(parseArgs(["--seeds", "10", "--steps", "50"])).toEqual({ seeds: 10, start: 1, seed: null, steps: 50, outside: undefined });
+    expect(parseArgs(["--seeds", "250", "--start", "251"])).toEqual({ seeds: 250, start: 251, seed: null, steps: undefined, outside: undefined });
     expect(parseArgs(["--seed", "4", "--outside"])).toEqual({ seeds: 1000, start: 1, seed: 4, steps: undefined, outside: true });
   });
 
@@ -49,8 +49,11 @@ describe("simulation harness", () => {
     }
     expect(OUTSIDE.filter((k) => counts[k] === 0)).toEqual([]);
     expect(merged).toBeGreaterThan(0);
-    const plain = await runSeed(1);
-    expect(Object.keys(plain.actions).filter((k) => k.startsWith("Outside."))).toEqual([]);
+    // T340: a plain run has the reviewer in one seed of eight, and only there.
+    const outsideKeys = async (seed: number): Promise<string[]> => Object.keys((await runSeed(seed)).actions).filter((k) => k.startsWith("Outside."));
+    expect(await outsideKeys(1)).toEqual([]);
+    expect(await outsideKeys(2)).toEqual([]);
+    expect(await outsideKeys(8)).not.toEqual([]);
   }, 300_000);
 
   it("deterministic Rng uses no Math.random() or Date.now() in server/sim/", () => {
@@ -121,7 +124,7 @@ describe("checkAggregate", () => {
   };
   const validChunk = () => {
     const actions: Record<string, number> = {};
-    for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS]) actions[a] = 1;
+    for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS]) actions[a] = 1;
     return {
       seeds: 250,
       webhookReads: 1,
@@ -170,6 +173,21 @@ describe("checkAggregate", () => {
     expect(() => parseExpectedChunkSeeds("0")).toThrow(/SIM_CHUNK_SEEDS/);
     expect(() => parseExpectedChunkSeeds("251")).toThrow(/SIM_CHUNK_SEEDS/);
     expect(() => parseExpectedChunkSeeds("abc")).toThrow(/SIM_CHUNK_SEEDS/);
+  });
+
+  it("rejects chunks where an answer of the reviewer outside never fired", () => {
+    const dir = makeDir();
+    writeAll(dir, (_start, chunk) => {
+      const actions = chunk.actions as Record<string, number>;
+      actions["Outside.changes"] = 0;
+      delete actions["Outside.refused"];
+    });
+    const res = checkAggregate(dir, 250);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.failures).toContain("Outside.changes fired 0 times");
+      expect(res.failures).toContain("Outside.refused fired 0 times");
+    }
   });
 
   it("rejects missing shard summary files", () => {

@@ -191,7 +191,7 @@ function reviewReason(e: Record<string, unknown>): string {
   return r === "" ? "" : ` (${r})`;
 }
 
-function attemptStart(db: Sql, ticket: TicketId): number {
+export function attemptStart(db: Sql, ticket: TicketId): number {
   const approved = db.exec(
     "SELECT seq FROM events WHERE ticket_id = ? AND (kind = 'Approved' OR (kind = 'FixStep' AND instr(actions, '\"MachineRetry\"') > 0)) AND rejected IS NULL ORDER BY seq DESC LIMIT 1",
     [ticket],
