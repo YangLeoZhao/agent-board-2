@@ -22,6 +22,7 @@ import type {
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
 import { isSealedLeak, mayTake, takesJobs } from "../core/step.ts";
 import { WORK_DROPPED, isWork, workOr } from "../core/work.ts";
+import { readOrder, waitsFor } from "./after.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -250,8 +251,12 @@ export class RunnerApi {
     const { db, env, github } = this.f.x;
     if (factoryRow(db).main_sha === null) return null; // a grant names main's head: none before main is first read
     const me = row<RunnerRow>(db, "runners", runner)!;
+    // The queued jobs' tickets by one read, and the tickets that name others with those they name by `readOrder`, once for
+    // the whole request: a build that waits for other tickets is passed over unpreviewed, as `step` refuses it (T375).
+    const tickets = byId<TicketRow>(db, "tickets", "id IN (SELECT ticket_id FROM jobs WHERE state = 'queued')");
+    const order = readOrder(db);
     const queued = Object.values(byId<JobRow>(db, "jobs", "state = 'queued'"))
-      .filter((j) => mayTake(me, j, row<TicketRow>(db, "tickets", j.ticket_id)!));
+      .filter((j) => mayTake(me, j, tickets[j.ticket_id]!) && waitsFor(order, j.ticket_id).length === 0);
     queued.sort((a, b) => (a.kind === b.kind ? a.created_seq - b.created_seq : a.kind === "review" ? -1 : 1));
     let job: JobRow | undefined;
     for (const j of queued) {
