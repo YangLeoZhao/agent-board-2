@@ -11,6 +11,7 @@ import { r2Bucket } from "../export.ts";
 import { GitHubAlerts } from "../github/alerts.ts";
 import { AppAuth } from "../github/auth.ts";
 import { GitHubAdapter } from "../github/calls.ts";
+import { fileTexts } from "../github/files.ts";
 import type { Sql } from "../sql.ts";
 import { reviewOf, row } from "../store.ts";
 import { BindingError, type App, type Bindings } from "./bindings.ts";
@@ -65,6 +66,7 @@ export function wiring(b: Bindings, db: Sql, t: Texts): Wiring {
   const alerts = new GitHubAlerts({ auth: reviewerAuth, repo: c.alerts.repo, mention: c.alerts.mention, botLogin: b.botLogin });
   return {
     github,
+    files: (sha, paths) => fileTexts(reviewerAuth, c.repo.name, sha, paths),
     alerts,
     recovery: { factoryRefs: () => github.factoryRefs(), openAlerts: () => alerts.openAlerts() },
     clock: wallClock,
