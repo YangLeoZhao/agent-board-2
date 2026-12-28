@@ -21,10 +21,11 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.ts";
 
-// The schemas as migrations 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V19_SCHEMA = SCHEMA
+const V20_SCHEMA = SCHEMA.replace("  expects       TEXT NOT NULL DEFAULT '[]',\n", "");
+const V19_SCHEMA = V20_SCHEMA
   .replace("  after         TEXT NOT NULL DEFAULT '[]',\n  merged_over   TEXT,\n", "")
   .replaceAll("'no-review', 'after')", "'no-review')");
 const CAP_COLUMN = "  proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER)),\n";
@@ -704,7 +705,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     await makeFactory(db, V10_SCHEMA, MIGRATIONS.filter((m) => m.version <= 10)).start();
     db.exec("DELETE FROM factory");
     for (const table of TABLES) {
-      for (const { main_red: _, seats: _s, proposals_a_day: _p, after: _after, merged_over: _over, ...row } of now.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+      for (const { main_red: _, seats: _s, proposals_a_day: _p, after: _after, merged_over: _over, expects: _expects, ...row } of now.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
         db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
       }
     }
@@ -786,7 +787,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, built_by: _____, proposals_a_day: ______, after: _after, merged_over: _over, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, built_by: _____, proposals_a_day: ______, after: _after, merged_over: _over, expects: _expects, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           const row = table === "tickets" ? { ...now, rev_ok: rev_yes === "[]" ? 0 : 1, job_fresh: rev_fresh === "[]" ? now.job_fresh! : 1 } : now;
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
@@ -795,7 +796,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     migrate(db, V13_SCHEMA, 2_000, MIGRATIONS.filter((m) => m.version <= 13));
     expect(currentVersion(db)).toBe(13);
     for (const table of ["factory", "tickets", "jobs"]) {
-      expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`).map(({ built_by: _, proposals_a_day: __, after: _after, merged_over: _over, ...row }) => row));
+      expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`).map(({ built_by: _, proposals_a_day: __, after: _after, merged_over: _over, expects: _expects, ...row }) => row));
     }
   });
 
@@ -961,7 +962,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { built_by: _, proposals_a_day: __, after: _after, merged_over: _over, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { built_by: _, proposals_a_day: __, after: _after, merged_over: _over, expects: _expects, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
       }
@@ -1006,10 +1007,9 @@ describe("schema migrations (#136, #165, #166)", () => {
     const fault = "INSERT INTO faults (class, subject, raised_seq, detail) VALUES ('after', 'T2', 1, '{}')";
     expect(() => db.exec(fault)).toThrow(ConstraintError);
 
-    await makeFactory(db).start();
+    await makeFactory(db, V20_SCHEMA, MIGRATIONS.filter((m) => m.version <= 20)).start();
     expect(currentVersion(db)).toBe(20);
-    expect(LATEST_MIGRATION).toBe(20);
-    verifySchema(db, SCHEMA);
+    verifySchema(db, V20_SCHEMA);
     expect(db.exec("SELECT * FROM tickets ORDER BY id")).toEqual(was.map((r) => ({ ...r, after: "[]", merged_over: null })));
     expect(() => db.exec(fault)).not.toThrow();
     expect(db.exec("SELECT class, subject FROM faults")).toEqual([{ class: "after", subject: "T2" }]);
@@ -1034,7 +1034,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { after: _after, merged_over: _over, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { after: _after, merged_over: _over, expects: _expects, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
       }
@@ -1053,6 +1053,52 @@ describe("schema migrations (#136, #165, #166)", () => {
     await rebuilt();
 
     await merge(up);
+    await rebuilt();
+  });
+
+  test("migration 21 upgrades a v20 database: no ticket expects anything, its log rebuilds, and an expect is kept as a list (T352)", async () => {
+    expect(V20_SCHEMA).not.toBe(SCHEMA);
+    expect(V20_SCHEMA).not.toMatch(/expects/);
+    const w = await new World().start(1);
+    const [built, idle] = [await w.create(), await w.create()];
+    await w.approve(built);
+    const db = memory();
+    await makeFactory(db, V20_SCHEMA, MIGRATIONS.filter((m) => m.version <= 20)).start();
+    expect(currentVersion(db)).toBe(20);
+    verifySchema(db, V20_SCHEMA);
+    db.exec("DELETE FROM factory");
+    db.transaction(() => {
+      db.exec("PRAGMA defer_foreign_keys = ON");
+      for (const table of TABLES) {
+        for (const { expects: _expects, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+          db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
+        }
+      }
+    });
+    const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
+
+    const up = new World(db);
+    up.clock.t = w.clock.now() + 60_000;
+    await up.start(0);
+    expect(currentVersion(db)).toBe(21);
+    expect(LATEST_MIGRATION).toBe(21);
+    verifySchema(db, SCHEMA);
+    for (const t of TABLES) {
+      expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "tickets" ? was[t]!.map((r) => ({ ...r, expects: "[]" })) : was[t]);
+    }
+    expect([built, idle].map((t) => up.ticket(t).expects)).toEqual([[], []]);
+    const rebuilt = async () => {
+      const fresh = memory();
+      await makeFactory(fresh).start();
+      rebuild(db, fresh, ENV);
+      for (const table of ["tickets", "jobs"]) expect(fresh.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(db.exec(`SELECT * FROM ${table} ORDER BY id`));
+    };
+    await rebuilt();
+
+    const expects = [{ path: "core/step.ts", text: "export const MAX_AFTER = 8;" }, { path: "server/schema.sql", text: null }];
+    expect(await up.send("TicketEdited", { ticket: idle, version: 1, title: up.ticket(idle).title, body: "b", expects })).toMatchObject({ actions: ["Edit"], rejected: null });
+    expect(up.ticket(idle).expects).toEqual(expects);
+    expect(db.exec("SELECT expects FROM tickets WHERE id = ?", [idle])).toEqual([{ expects: JSON.stringify(expects) }]);
     await rebuilt();
   });
 });

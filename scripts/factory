@@ -7,7 +7,7 @@
 //   FACTORY_TOKEN_FILE  a file holding the owner's bearer token
 //   FACTORY_KEY         an Idempotency-Key to send again; otherwise each run makes one
 //   FACTORY_WAIT_MS     fresh-start and import, after a lost answer: how long to wait for it to end (10 minutes)
-//   FACTORY_TIMEOUT_MS  the other commands: give up on an answer after this long (no limit)
+//   FACTORY_TIMEOUT_MS  the other commands: give up on an answer after this long (no limit); door's read back (10 seconds)
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
@@ -17,7 +17,8 @@ const USAGE = `usage: scripts/factory <command>
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
   halt [note]                         resume      (a note may not start with --)
-  door <open|close|number>            lets the doctor propose fixes for parked tickets, or not, or so many in any 24 hours; get proposals
+  door open | door close | door <n>   lets the doctor propose fixes for parked tickets, or not; <n>, 1 to 12, opens nothing:
+                                      it is the most proposals the doctor may make in any 24 hours. Then it says what is so now
   seats <seat,...>                    the reviews every change needs: claude, claude,instinct or instinct
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256; [--can review,build:<lane>] (repeatable),
@@ -92,6 +93,27 @@ async function waitFor(check) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(5000, wait / 10, left())));
   }
 }
+
+// After a door command the server took: what is so now, from one read of GET /factory alone, never from the
+// command's own argument, so that `door 1` meant as "open" shows the door as it is. null if the read fails,
+// is late or makes no sense.
+async function doorNow(base, token) {
+  try {
+    const res = await fetch(`${base}/factory`, { signal: AbortSignal.timeout(Number(process.env.FACTORY_TIMEOUT_MS ?? 10_000)), headers: { authorization: `Bearer ${token}` } });
+    const { factory, door } = JSON.parse(await res.text());
+    const n = door?.proposals_a_day;
+    if (!res.ok || !Number.isInteger(n) || n < 1 || typeof door.open !== "boolean") return null;
+    const may = `the doctor may make ${n} proposal${n === 1 ? "" : "s"} in any 24 hours.`;
+    if (factory?.door === "open") return door.open ? `The door is open; ${may}` : `The door is open, but held while the factory is halted, main is red or builds keep failing; ${may}`;
+    if (door.open) return null;
+    if (factory?.door === "owner") return `The door is shut; once it is open, ${may}`;
+    if (factory?.door === "breaker") return `The door is shut by its breaker; once it is open, ${may}`;
+    return null;
+  } catch {
+    return null;
+  }
+}
+const DOOR_UNREAD = "The change was made, but what is so now could not be read. To read it: scripts/factory get factory";
 
 async function typed() {
   const { createInterface } = await import("node:readline/promises");
@@ -281,6 +303,7 @@ if (Object.hasOwn(own, name)) {
     process.exit(1);
   }
   console.log(answer);
+  if (name === "door" && res.ok) console.error((await doorNow(url.replace(/\/+$/, ""), token)) ?? DOOR_UNREAD); // stderr: stdout stays the answer
   if (res.status >= 500) console.error(`the server failed.${again}`);
   if (made !== null && res.status >= 400 && res.status < 500) unlinkSync(made);
   process.exitCode = res.ok ? 0 : 1; // not process.exit: that can cut off output still going to a pipe

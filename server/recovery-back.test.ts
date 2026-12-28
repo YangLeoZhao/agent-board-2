@@ -285,11 +285,30 @@ describe("a point", () => {
   test("a new secret voids the points given before it", async () => {
     const p = platform({ commit: OLD });
     const { point } = await halted(p);
+    const old = p.secret;
     p.secret = "another secret";
-    expect(await back(p, point)).toEqual({ status: 409, body: { refused: [NOT_PROVEN] } });
+    const r = await back(p, point);
+    expect(r).toEqual({ status: 409, body: { refused: [NOT_PROVEN] } });
+    expect(r.body.refused[0]).toContain("given before the webhook secret was changed (the old secret makes it valid again)");
     const now = (await get(p)).body.point;
     expect(now).toEqual(pointOf("another secret", point.seq, now.bookmark));
-    expect((await back(p, now)).status).toBe(200);
+    p.secret = old; // the old secret back: the point given under it is taken
+    expect((await back(p, point)).status).toBe(200);
+    await restarted(p);
+    expect(p.aborts).toHaveLength(1);
+  });
+
+  test("two at once: one goes back", async () => {
+    const p = platform({ commit: OLD });
+    const { point, confirm } = await halted(p);
+    const f = p.running()!;
+    const settle = (x: Promise<unknown>) => x.then((taken) => ({ taken }), (refused: unknown) => ({ refused }));
+    const [first, second] = await Promise.all([settle(f.goBack(point, confirm)), settle(f.goBack(point, confirm))]);
+    expect(first).toEqual({ taken: { undo: expect.objectContaining({ seq: point.seq, proof: expect.any(String) }), backups_to: null } });
+    expect(second).toEqual({ refused: new Refused([RESTORING]) });
+    await restarted(p);
+    await new Promise((res) => setTimeout(res, RESTART_MS * 1.5));
+    expect(p.aborts).toHaveLength(1);
   });
 
   test("the proof of one fixed point, digit by digit", () => {
