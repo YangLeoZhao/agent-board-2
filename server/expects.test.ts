@@ -317,6 +317,36 @@ describe("the reading runs beside the lease requests", () => {
     expect(w.read()).toEqual([M0, M0]);
   });
 
+  test("failures in a row wait 1, 2, 4, 8 and then always 8 minutes, none read a moment too early and none a stop", async () => {
+    const w = await Line.open();
+    w.files.failures = 6;
+    const x = await w.expecting();
+    let failed = w.clock.now();
+    await w.refused(w.ask(1));
+    expect(w.files.calls).toHaveLength(1);
+    for (const [i, minutes] of [1, 2, 4, 8, 8, 8].entries()) {
+      const at = failed + minutes * EXPECTS_RETRY_MS;
+      w.clock.t = at - 1;
+      const r = w.ask(1);
+      await w.factory.settled();
+      await flush();
+      expect(w.files.calls).toHaveLength(i + 1);
+      w.clock.t = at;
+      await w.alarm();
+      if (i === 5) {
+        expect(await soon(r)).toMatchObject({ status: 200, body: { job: w.ticket(x).job_id } });
+        break;
+      }
+      await vi.waitFor(() => expect(w.files.calls).toHaveLength(i + 2));
+      await w.refused(r);
+      expect(w.stops()).toEqual([]);
+      expect(w.job(x).state).toBe("queued");
+      failed = at;
+    }
+    expect(w.files.calls).toHaveLength(7);
+    expect(w.stops()).toEqual([]);
+  });
+
   test("one that fails for long: `stuck` tells of it as of any build", async () => {
     const w = await Line.open();
     w.files.failures = 1_000;
