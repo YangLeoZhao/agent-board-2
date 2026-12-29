@@ -359,6 +359,10 @@ export class GitHubAdapter implements GitHubPort {
       return { outcome: "updated", sha, observation };
     }
     if (res.status === 204) {
+      // Nothing to merge, yet the reading is still the old head behind main: the reading is old (T400).
+      if (observation.head_sha === effect.head_sha && observation.behind_by > 0) {
+        throw new GitHubApiError("GET", this.repoPath(`/pulls/${prNum}`), 200, "lagging PR head after branch update");
+      }
       return { outcome: "updated", sha: observation.head_sha, observation };
     }
     if (res.status === 409) {
