@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import type { Clock, GitHubPort } from "../../core/ports.ts";
 import type {
   ChangedFile, EffectPayloads, EventPayloads, GitHubGrant, Hash, JobKind,
-  Observation, ObservedCiState, Sha, TicketId, Ts,
+  Observation, ObservedCiState, RunnerId, Sha, TicketId, Ts,
 } from "../../core/types.ts";
 import { updateMade } from "../github/calls.ts";
 import { EMPTY_DIFF_FP, EMPTY_SETTLE_MS, EmptyCompares, listUnverified } from "../github/fingerprint.ts";
@@ -121,6 +121,8 @@ export class SimGitHub implements GitHubPort {
   // Approving reviews the factory accepted, by job, with the diff each reviewed (its lease's head).
   readonly acceptedApprovals: { job: number; diff_fp: Hash }[] = [];
   readonly fpOfHead = new Map<Sha, Hash>();
+  // Who built each head, by the runners' accepted builds (runner.ts); a branch update hands it on to its new head (OwnWork).
+  readonly builtBy = new Map<Sha, RunnerId>();
   readonly haltedWriteCalls: HaltedWriteCall[] = [];
   readonly postedReviews = new Set<number>();
 
@@ -221,7 +223,9 @@ export class SimGitHub implements GitHubPort {
 
   readonly rules: "github" | "spec";
   private readonly isMerging: (ticket: TicketId) => boolean;
-  private readonly mergingPushRate: number; // once per PR, in the drain too
+  mergingPushRate: number; // once per PR, in the drain too
+  // A branch update is made, and each call for it fails, also a retry that finds it made: its answer is lost (T399).
+  loseUpdates = false;
   private readonly raced = new Set<number>();
   private readonly once = new Set<string>();
 
@@ -465,6 +469,7 @@ export class SimGitHub implements GitHubPort {
     if (pr.state === "open" && !pr.merged && done?.head === effect.head_sha && done.main === effect.main_sha) {
       // A retry finds the update made: the adapter's own decision (calls.ts updateMade), on a reading that a
       // compare lag past the window leaves unverified.
+      this.loseUpdate(key);
       const reading = this.reading(pr);
       if (updateMade(effect, reading, { githubCreated: true, parents: [done.head, done.main] })) {
         if (reading.diff_fp === null) this.compareCounts.updateKeptUnverified++;
@@ -489,6 +494,8 @@ export class SimGitHub implements GitHubPort {
 
     const newHead = simSha(`upd-${++this.headSeq}-T${pr.ticket_id}`);
     this.updatedFrom.set(newHead, { head: pr.head_sha, main: this.mainSha });
+    const builder = this.builtBy.get(pr.head_sha);
+    if (builder !== undefined) this.builtBy.set(newHead, builder);
     pr.head_sha = newHead;
     // Main's edit near the change shows in the patch's context: the update is clean, but its diff moves (probe 10).
     const near = pr.files.length > 0 && this.rng.bool(0.5);
@@ -506,7 +513,14 @@ export class SimGitHub implements GitHubPort {
       else if (fate === "moved") pr.owner_review = { ...pr.owner_review, sha: newHead };
     }
     this.diffs.set(`${this.mainSha}..${newHead}`, DEFAULT_FILES);
+    this.loseUpdate(key);
     return { outcome: "updated", sha: newHead, observation: this.reading(pr) };
+  }
+
+  private loseUpdate(key: string): void {
+    if (!this.loseUpdates) return;
+    this.injectedKeys.add(key);
+    throw new SimFailure(`sim github: ${key} made, its answer lost`);
   }
 
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {

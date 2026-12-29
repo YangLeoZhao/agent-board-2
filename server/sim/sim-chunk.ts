@@ -6,7 +6,8 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
-import type { runSeeds } from "./world.ts";
+import { STORIES, type StoryName } from "./stories.ts";
+import { runSeed, type runSeeds } from "./world.ts";
 
 export interface Summary {
   readonly seeds: number;
@@ -82,6 +83,18 @@ function mergeTwo(a: Summary, b: Summary): Summary {
   };
 }
 
+// The stories (stories.ts), each told once on seed 1: what they fired is added to the chunk's actions, with
+// `Story.<name>: 1` for each, which check-aggregate.ts asks of the first chunk. Nothing else of the chunk changes.
+export async function addStories(summary: Summary): Promise<Summary> {
+  const actions: Record<string, number> = { ...summary.actions };
+  for (const name of Object.keys(STORIES) as StoryName[]) {
+    const r = await runSeed(1, { story: name });
+    for (const [k, v] of Object.entries(r.actions)) actions[k] = (actions[k] ?? 0) + v;
+    actions[`Story.${name}`] = (actions[`Story.${name}`] ?? 0) + 1;
+  }
+  return { ...summary, actions };
+}
+
 export function registerSimChunk(start: number): void {
   const chunk = chunkSeeds();
   const first = Math.ceil(chunk / 2);
@@ -96,6 +109,7 @@ export function registerSimChunk(start: number): void {
         : [await runWorker(first, start), await runWorker(second, start + first)];
       summary = mergeTwo(a, b);
     }
+    if (start === 1) summary = await addStories(summary);
     expect(summary.seeds).toBe(chunk);
     const dir = process.env["SIM_SUMMARY_DIR"];
     if (dir !== undefined && dir !== "") {

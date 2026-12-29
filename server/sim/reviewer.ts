@@ -6,6 +6,7 @@
 import type { JobId, RunnerId, Sha, Ts } from "../../core/types.ts";
 import type { DoorApi } from "../door-api.ts";
 import { Rng } from "./rng.ts";
+import type { Act } from "./stories.ts";
 
 export interface ReviewerKey {
   readonly id: RunnerId;
@@ -26,11 +27,19 @@ interface Sent {
   readonly body: object;
   readonly idempotency: string;
   readonly answer: string; // status and body
+  readonly played: Played;
 }
 interface Finding {
   readonly path: string;
   readonly line: number | null;
   readonly text: string;
+}
+// An answer it sent, whatever it was told.
+export interface Played {
+  readonly job: JobId;
+  readonly head: Sha;
+  readonly verdict: "approve" | "changes";
+  readonly findings: readonly Finding[];
 }
 
 const QUIET_MS = 2 * 3_600_000;
@@ -82,7 +91,7 @@ export class SimReviewer {
   }
 
   // One answer to `job`, and what the contract allows it to be told.
-  private async answer(api: DoorApi, job: JobId, head: Sha, verdict: "approve" | "changes", findings: readonly Finding[], want: readonly number[]): Promise<void> {
+  private async answer(api: DoorApi, job: JobId, head: Sha, verdict: "approve" | "changes", findings: readonly Finding[], want: readonly number[]): Promise<Played> {
     const path = `/checker/reviews/${job}/answer`;
     const body = { head, verdict, findings };
     const idempotency = `o${++this.n}`;
@@ -93,16 +102,18 @@ export class SimReviewer {
     if (r.status === 410) this.counts.gone++;
     else if (r.status === 400) this.counts.refused++;
     if (r.status === 410 && this.shown.get(job)?.head === head) this.shown.delete(job); // called off or moved: never again
-    if (r.status !== 200) return;
-    this.last = { path, body, idempotency, answer: JSON.stringify(r) };
+    const played = { job, head, verdict, findings };
+    if (r.status !== 200) return played;
+    this.last = { path, body, idempotency, answer: JSON.stringify(r), played };
     this.answered.set(job, head);
     this.shown.delete(job);
     this.counts[verdict]++;
     if (verdict === "approve") this.approved(job, head);
+    return played;
   }
 
   // An answer as it should be, to a review it is shown now: the review may have moved since, and a finding needs the diff read.
-  private good(api: DoorApi, l: Listed, approve: boolean): Promise<void> {
+  private good(api: DoorApi, l: Listed, approve: boolean): Promise<Played> {
     const findings = approve ? (this.rng.bool(0.2) ? [ON_DIFF] : []) : [ON_DIFF];
     return this.answer(api, l.job, l.head, approve ? "approve" : "changes", findings, findings.length > 0 ? [200, 410, 503] : [200, 410]);
   }
@@ -159,6 +170,27 @@ export class SimReviewer {
         this.counts.again++;
       }
     }
+  }
+
+  // One act of a story (stories.ts), on the first review it is shown, and the one answer allowed for it: an approval or a
+  // request for changes taken, a finding off the diff refused, an answer about another head it was shown gone, and its
+  // last request sent again answered as before. It draws nothing. Null if there was nothing to act on.
+  async play(api: DoorApi, act: Act): Promise<Played | null> {
+    if (act === "again") {
+      if (this.last === null) return null;
+      const { path, body, idempotency, answer } = this.last;
+      const again = JSON.stringify(await this.call(api, path, body, idempotency));
+      if (again !== answer) this.violations.push(`${path} sent again was answered ${again}, first ${answer}`);
+      this.counts.again++;
+      return this.last.played;
+    }
+    const l = (await this.list(api))[0];
+    if (l === undefined) return null;
+    if (act === "approve") return this.answer(api, l.job, l.head, "approve", [], [200]);
+    if (act === "changes") return this.answer(api, l.job, l.head, "changes", [ON_DIFF], [200]);
+    if (act === "refused") return this.answer(api, l.job, l.head, "changes", [OFF_DIFF], [400]);
+    const other = [...this.heads].find((h) => h !== l.head);
+    return other === undefined ? null : this.answer(api, l.job, other, "approve", [], [410]);
   }
 
   // A draw of the reviewer's own, for what its owner does (world.ts).
