@@ -43,8 +43,9 @@ cleanup() { limactl delete --force "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 cleanup # a leftover from an earlier, failed build
 
-limactl create --name "$NAME" "$HERE/build-template.yaml"
-limactl start "$NAME"
+# --tty=false: Lima asks nothing, even at a terminal; the template is this script's own.
+limactl create --tty=false --name "$NAME" "$HERE/build-template.yaml"
+limactl start --tty=false "$NAME"
 
 for f in provision-image.sh allowed-hosts.txt factory-net.sh factory-net.service sshd-agent.conf; do
   limactl copy "$HERE/$f" "$NAME:/tmp/$f"
