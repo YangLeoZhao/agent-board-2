@@ -44,7 +44,7 @@ export class Back {
   private seenDeploys = 0;
   private pendingReads = 0;
   private commit = OLD;
-  private newer = false;
+  private readonly newer = new Set<string>();
   private readonly installed = new Map<string, string>();
   arrive = true;
   arrivalDelay = 0;
@@ -57,7 +57,6 @@ export class Back {
   after?: ((request: Request, response: Response) => void | Promise<void>) | undefined;
 
   async start(newer = false, before?: (b: Back) => void | Promise<void>): Promise<void> {
-    this.newer = newer;
     writeFileSync(this.token, OWNER_TOKEN, { mode: 0o600 });
     mkdirSync(this.launchd);
     writeFileSync(this.stub, `#!/usr/bin/env node
@@ -65,6 +64,17 @@ const { appendFileSync, mkdirSync, rmSync } = require("node:fs");
 const { basename } = require("node:path");
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
+const version = "00000000-0000-0000-0000-000000000001";
+if (tool === "npx" && args.slice(2).join(" ") === "deployments status --json") {
+  console.log(JSON.stringify({ versions: [{ version_id: version, percentage: 100 }] }));
+  process.exit(0);
+}
+if (tool === "npx" && args.slice(2).join(" ") === "versions view " + version + " --json") {
+  const commit = process.env.BACK_DEPLOYED_COMMIT;
+  const bindings = commit ? [{ type: "plain_text", name: "BUILD_COMMIT", text: commit }] : [];
+  console.log(JSON.stringify({ resources: { bindings } }));
+  process.exit(0);
+}
 const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.BACK_SUDO_MS));
 if (tool === "sudo" && args.join(" ") === "-v") {
   appendFileSync(process.env.BACK_PASSWORDS, "-v\\n");
@@ -86,11 +96,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
     for (const name of ["git", "npx", "sudo"]) symlinkSync(this.stub, join(this.dir, name));
     await this.post("/factory/halt");
     await before?.(this);
-    const point = pointOf(await this.status(), NEW);
-    if (typeof point === "string") throw new Error(point);
-    writePoint(this.file, point);
-    this.deploy(NEW, newer);
-    await this.status();
+    await this.rolloutTo(NEW, newer, this.file);
     this.served = await serve(this.platform, async (request, answer) => {
       if (new URL(request.url).pathname === "/factory" && answer.ok) {
         const commands = this.commands;
@@ -114,15 +120,24 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
       if ((path === RECOVERY || this.arrivalDelay === 0) && this.pendingReads > 0 && --this.pendingReads === 0) {
         this.arrivals.push(commands);
         const commit = deploys.at(-1)!.args.find((a) => a.startsWith("BUILD_COMMIT:"))!.slice("BUILD_COMMIT:".length);
-        this.deploy(commit, commit === NEW && this.newer);
+        this.deploy(commit);
       }
       if (this.dead && this.commit !== OLD) return new Response("internal error", { status: 500 });
     });
   }
 
-  private deploy(commit: string, newer = false): void {
+  async rolloutTo(commit: string, newer: boolean, file: string): Promise<void> {
+    const point = pointOf(await this.status(), commit);
+    if (typeof point === "string") throw new Error(point);
+    writePoint(file, point);
+    if (newer) this.newer.add(commit);
+    this.deploy(commit);
+    await this.status();
+  }
+
+  private deploy(commit: string): void {
     this.commit = commit;
-    this.platform.deploy({ commit, newer });
+    this.platform.deploy({ commit, newer: this.newer.has(commit) });
   }
 
   get commands(): Command[] {
@@ -189,6 +204,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
       env: {
         ...process.env, PATH: `${this.dir}:${process.env.PATH}`, HOME: this.dir, TMPDIR: this.dir,
         BACK_LOG: this.log, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
+        BACK_DEPLOYED_COMMIT: this.commit,
         BACK_KEEP: String(Number(this.keep)), BACK_NO_INSTALL: this.noInstall ?? "",
         BACK_PASSWORDS: this.sudoV, BACK_SUDO_MS: String(this.sudoMs),
         FACTORY_URL: this.served!.url, FACTORY_TOKEN_FILE: this.token, FACTORY_RECOVERY_DIR: this.points,

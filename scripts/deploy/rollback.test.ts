@@ -408,6 +408,41 @@ describe("deploy.sh rollback", () => {
     expect(deploys(b)).toHaveLength(2);
   });
 
+  test.each([false, true])("a code-only undo refuses a migrated database (migrated during confirmation: %s)", async (during) => {
+    const b = await rollout();
+    const back = await b.run();
+    expect(back.status, back.out + back.err).toBe(0);
+    const deployNewer = () => b.platform.deploy({ commit: OTHER, newer: true });
+    if (!during) deployNewer();
+    const undo = await b.run({
+      args: ["--undo"],
+      ...(during ? { typed: (out: string) => {
+        if (!out.includes("to confirm:")) return null;
+        deployNewer();
+        return "go back to commit bbbbbbb";
+      } } : { input: "go back to commit bbbbbbb" }),
+    });
+    expect(undo.status, undo.out + undo.err).toBe(1);
+    expect(undo.err).toContain(`the database is at migration ${LATEST_MIGRATION + 1}`);
+    if (!during) expect(undo.out).not.toContain("to confirm:");
+    expect(deploys(b)).toHaveLength(1);
+    expect(existsSync(undoFile(b.file))).toBe(true);
+    expect(await b.status()).toMatchObject({ commit: OTHER, migration: LATEST_MIGRATION + 1 });
+  });
+
+  test("a code-only undo needs an answer before it can confirm", async () => {
+    const b = await rollout();
+    const back = await b.run();
+    expect(back.status, back.out + back.err).toBe(0);
+    b.served!.dead = true;
+    const undo = await b.run({ args: ["--undo"], input: "the Worker is dead, go back to commit bbbbbbb" });
+    expect(undo.status, undo.out + undo.err).toBe(1);
+    expect(undo.err).toContain("cannot check the database for this code-only undo");
+    expect(undo.out).not.toContain("to confirm:");
+    expect(deploys(b)).toHaveLength(1);
+    expect(existsSync(undoFile(b.file))).toBe(true);
+  });
+
   describe("a Worker that answers nothing", () => {
     test("dead: the usual phrase changes nothing; the other one goes back, halted, with one deploy", async () => {
       const b = await rollout();

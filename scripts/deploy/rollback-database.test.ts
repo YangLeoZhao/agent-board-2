@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { LATEST_MIGRATION } from "../../server/migrations.ts";
 import { RECOVERY } from "../../server/recovery.ts";
@@ -208,6 +209,37 @@ test("a dead Worker whose database stays still has an undo", async () => {
   expect(posts(b)).toEqual([]);
 });
 
+test.each([false, true])("an older point undoes back to the Worker actually replaced (changed database: %s)", async (changed) => {
+  const { b, phrase } = await rollout(false);
+  const latest = "c".repeat(40);
+  await b.rolloutTo(latest, changed, join(b.points, "2026-07-20T00-00-01Z-bbbbbbb.json"));
+  await ticket(b, "on the latest Worker");
+  const live = await b.status();
+  b.dead = true;
+
+  const back = await b.run({ args: ["--point", b.file], input: changed ? `${DEAD}\n${phrase}` : DEAD });
+  expect(back.status, back.out + back.err).toBe(0);
+  expect(readUndo(undoFile(b.file))).toMatchObject({ commit: latest, database: changed, seq: live.last_seq });
+  expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+
+  b.dead = false;
+  const undo = await b.run({ args: ["--undo"], input: changed ? `go back to seq ${live.last_seq}` : "go back to commit ccccccc" });
+  expect(undo.status, undo.out + undo.err).toBe(0);
+  expect(deploys(b)).toEqual([`BUILD_COMMIT:${OLD}`, `BUILD_COMMIT:${latest}`]);
+  expect(await b.status()).toMatchObject({ commit: latest, halted: true, migration: live.migration, last_seq: live.last_seq });
+  expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "on the latest Worker" }]);
+});
+
+test("a dead Worker with no deployed commit is not replaced", async () => {
+  const { b } = await rollout(false);
+  b.dead = true;
+  const back = await b.run({ input: DEAD, env: { BACK_DEPLOYED_COMMIT: "" } });
+  expect(back.status, back.out + back.err).toBe(1);
+  expect(back.err).toContain("could not identify the deployed Worker commit with Wrangler; nothing changed");
+  expect(deploys(b)).toEqual([]);
+  expect(existsSync(undoFile(b.file))).toBe(false);
+});
+
 test("and the factory ran: nothing is forgotten without --without-undo", async () => {
   const { b, point, phrase } = await rollout();
   await b.post("/factory/resume");
@@ -280,6 +312,30 @@ test("past a fresh start, and its undo", async () => {
   const undo = await b.run({ args: ["--undo"], input: `go back to seq ${newer.last_seq}` });
   expect(undo.status, undo.out + undo.err).toBe(0);
   expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "after fresh start" }]);
+}, 20_000);
+
+test("--database past a fresh start saves a new undo after a code-only rollback", async () => {
+  const { b, point, phrase } = await rollout(false, async (b) => ticket(b, "before the rollout"));
+  await ticket(b, "before the fresh start");
+  const code = await b.run();
+  expect(code.status, code.out + code.err).toBe(0);
+  const path = undoFile(b.file);
+  expect(readUndo(path)).toMatchObject({ database: false, base: point.seq, point: expect.any(Object) });
+
+  b.platform.clock.advance(10_000);
+  const response = await b.platform.fetch(new Request("http://factory/factory/fresh-start", { headers: HEADERS }));
+  const { confirm } = await response.json() as { confirm: string };
+  await b.post("/factory/fresh-start", { confirm });
+  await ticket(b, "after the fresh start");
+  const live = await b.status();
+
+  const back = await b.run({ args: ["--database"], input: phrase });
+  expect(back.status, back.out + back.err).toBe(0);
+  expect(back.out).not.toContain("The undo saved before stays");
+  expect(readUndo(path)).toMatchObject({ database: true, base: 0, seq: live.last_seq, ts: live.after.ts });
+  const undo = await b.run({ args: ["--undo"], input: `go back to seq ${live.last_seq}` });
+  expect(undo.status, undo.out + undo.err).toBe(0);
+  expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "after the fresh start" }]);
 }, 20_000);
 
 test.each([true, false])("an undo that stopped, then the way back: its undo stays (changed database: %s)", async (changed) => {

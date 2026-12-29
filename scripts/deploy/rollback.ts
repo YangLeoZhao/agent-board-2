@@ -11,6 +11,7 @@ import { call, COMMIT, points, pointsDir, readPoint, recovery, silent, type Poin
 
 const USAGE = "scripts/deploy/deploy.sh rollback [--point <file>] [--install-by-hand] [--database] [--without-undo] | rollback --undo [--install-by-hand]";
 const RECOVERY = "/factory/recovery";
+const WRANGLER = ["--yes", "wrangler@4.116.0"];
 
 export interface Undo extends Pick<Point, "commit" | "migration" | "seq" | "ts" | "to"> {
   readonly point: Point["point"] | null;
@@ -40,6 +41,7 @@ export class Stop extends Error {}
 
 export interface Hands {
   confirm(phrase: string, current: string | null, older: string): Promise<boolean>;
+  deployed(): string;
   deploy(commit: string): Promise<void>;
   // `idle`: halts the factory if it runs, and throws if a job is leased (an install would end it); asked before each install.
   runners(commit: string, behind: readonly string[], idle: () => Promise<void>): Promise<void>;
@@ -274,7 +276,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
   };
   let saved = undo ?? readUndo(undoFile(file));
   const kept = async (readAt: (seq: Seq) => Promise<RecoveryStatus>): Promise<Undo | null> =>
-    undo === null && saved !== null && saved.point !== null && (await readAt(saved.seq)).after.ts !== saved.ts ? saved : null;
+    undo === null && saved?.database === true && saved.point !== null && (await readAt(saved.seq)).after.ts !== saved.ts ? saved : null;
   const showKept = async (s: RecoveryStatus, readAt: (seq: Seq) => Promise<RecoveryStatus>): Promise<void> => {
     const keep = await kept(readAt);
     if (keep === null) return;
@@ -298,6 +300,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     }
   };
   const check = (s: RecoveryStatus): void => {
+    if (undo?.database === false) return ready(s, undo);
     if (s.too_new && (s.commit === point.commit || undo !== null)) return;
     ready(s);
   };
@@ -310,6 +313,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     if (before === null) throw new Stop("timed out waiting for the database to finish being put back");
   }
   if (before !== null) check(before);
+  else if (undo?.database === false) throw new Stop("cannot check the database for this code-only undo while the Worker is dead");
   const restored = before !== null && await at(before, status);
   const back = before !== null && database(before) && !restored;
   if (undo?.database && undo.point === null) throw new Stop("this way back could not be undone: the server gave no point");
@@ -323,11 +327,13 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     throw new Stop("confirmation did not match; nothing changed");
   }
   let live: RecoveryStatus | null = null;
+  let replaced = point.to;
   if (before === null) {
     const s = await recovery();
     if (typeof s !== "string" || !silent(s)) {
       throw new Stop(`the Worker answers again (${typeof s === "string" ? s : `commit ${s.commit ?? "unknown"}`}): nothing changed; run rollback again to read it`);
     }
+    if (undo === null) replaced = hands.deployed();
   } else {
     live = await status();
     check(live);
@@ -359,7 +365,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
       const halted = await halt();
       if (undo === null && saved === null) {
         const preview = await loss(to, base, baseTs, read);
-        saved = saveUndo(file, halted, point.to, commit, preview.base, true, before !== null || arrived.halted);
+        saved = saveUndo(file, halted, replaced, commit, preview.base, true, before !== null || arrived.halted);
       }
       if (disclosed === null) {
         disclosed = await loss(to, base, baseTs, read);
@@ -386,7 +392,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
             throw new Stop("the database changed before its undo was saved; run rollback again");
           }
           mayForget(end);
-          saved = saveUndo(file, end, saved === null ? point.to : saved.commit, commit, current.base, true, saved?.point !== null, await kept(read));
+          saved = saveUndo(file, end, saved === null ? replaced : saved.commit, commit, current.base, true, saved?.point !== null, await kept(read));
         }
         return s.now;
       });
@@ -394,7 +400,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     }
     const halted = await halt();
     if (undo === null && saved === null) {
-      saved = saveUndo(file, halted, point.to, commit, base, false);
+      saved = saveUndo(file, halted, replaced, commit, base, false);
     }
     ready(halted, to);
     const fresh = replacing || restored;
@@ -451,6 +457,31 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
   ready(last, to);
   if (last.commit !== commit) throw new Stop(`the Worker changed to ${last.commit ?? "unknown"}; check the Wrangler deployment`);
   if (undo !== null) rmSync(undoFile(file));
+}
+
+function wranglerJSON<T>(...args: string[]): T | null {
+  const child = spawnSync("npx", [...WRANGLER, ...args, "--json"], { encoding: "utf8", timeout: 60_000 });
+  if (child.status !== 0) return null;
+  try {
+    return JSON.parse(child.stdout) as T;
+  } catch {
+    return null;
+  }
+}
+
+function deployed(): string {
+  const deployment = wranglerJSON<{ versions?: { version_id?: string; percentage?: number }[] }>("deployments", "status");
+  const versions = deployment?.versions;
+  if (Array.isArray(versions) && versions.length === 1 && versions[0]?.percentage === 100) {
+    const id = versions[0].version_id;
+    if (typeof id === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) {
+      const version = wranglerJSON<{ resources?: { bindings?: { type?: string; name?: string; text?: string }[] } }>("versions", "view", id);
+      const bindings = version?.resources?.bindings;
+      const commit = Array.isArray(bindings) ? bindings.find((b) => b?.type === "plain_text" && b.name === "BUILD_COMMIT")?.text : null;
+      if (typeof commit === "string" && COMMIT.test(commit)) return commit;
+    }
+  }
+  throw new Stop("could not identify the deployed Worker commit with Wrangler; nothing changed");
 }
 
 function run(command: string, args: readonly string[], cwd?: string): void {
@@ -525,8 +556,9 @@ async function main(args: readonly string[]): Promise<void> {
         console.log(`Recovery point: ${saved.file}\nCurrent Worker: ${current ?? "unknown"}\n${undoing ? "Newer" : "Older"} commit: ${older}\nType "${phrase}" to confirm:`);
         return (await input.next()).value === phrase;
       },
+      deployed,
       async deploy(older) {
-        run("npx", ["--yes", "wrangler@4.116.0", "deploy", "--var", `BUILD_COMMIT:${older}`], worktree(older));
+        run("npx", [...WRANGLER, "deploy", "--var", `BUILD_COMMIT:${older}`], worktree(older));
       },
       async runners(older, behind, idle) {
         const commands = services().map((flags) => ["sudo", INSTALL, ...flags]);
