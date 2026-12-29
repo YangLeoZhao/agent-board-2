@@ -2,7 +2,7 @@
 // never a query, a credential or the text a parser quoted.
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import { logError, logged, scrubText } from "./log.ts";
-import { ADDRESS, BASIC_VALUE, BEARER_VALUE, KEY_LINES, TOKEN, UNSEEN } from "./test/disguised.ts";
+import { ADDRESS, BASIC_VALUE, BEARER_VALUE, INSTALLATION, KEY_LINES, TOKEN, UNSEEN } from "./test/disguised.ts";
 
 let spy: MockInstance<typeof console.error>;
 beforeEach(() => {
@@ -355,5 +355,49 @@ test.each([
   ["what only looks like the start of one", "Bearer\u{200B}short, basic\u{200B}validation\rand -----BEGIN\u{200B}PRIVATE"],
   ["half an emoji at the end", "half \u{D83D}"],
 ])("a text with no credential, with %s, comes back the same", (_, text) => {
+  expect(scrubText(text)).toBe(text);
+});
+
+// A token known by how it begins goes to where a token ends, whatever its rest is made of (PREFIXED_TOKEN).
+const BEGINNINGS = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "cog_"];
+const HELD = [".", "_", "~", "+", "=", "-"];
+const PARTS = ["Ab3", "dE4f", "G5hIj", "k6LmN", "o7Pq"]; // 21 characters, 25 with what joins them
+const ENDS: readonly (readonly [name: string, after: string])[] = [
+  ["the text's end", ""], ["a space", " then"], ["a newline", "\nthen"], ["a tab", "\tthen"], ["a slash", "/path"],
+  ["a full stop at the very end", "."], ["a full stop and a space", ". Then"], ["a comma", ", then"], ["a colon", ":1"],
+  ["a quote", '" then'], ["a single quote", "' then"], ["a bracket", ") then"], ["a question mark", "?q=1"], ["an ampersand", "&x"],
+];
+test.each(BEGINNINGS)("a token beginning %s, its rest in parts joined by each character a token holds, goes to its end", (begin) => {
+  for (const join of HELD) for (const [name, after] of ENDS) {
+    expect(scrubText(`token ${begin}${PARTS.join(join)}${after}`), `joined by ${join}, before ${name}`).toBe(`token [redacted]${after}`);
+  }
+});
+
+test.each(BEGINNINGS)("a token beginning %s goes with 20 characters after it, and stays with 19", (begin) => {
+  expect(scrubText(`token ${begin}${"a1".repeat(10)} ok`)).toBe("token [redacted] ok");
+  expect(scrubText(`token ${begin}${"a1".repeat(9)}a ok`)).toBe(`token ${begin}${"a1".repeat(9)}a ok`);
+});
+
+test("an installation token of today's form goes whole, its last full stop the sentence's", () => {
+  expect(scrubText(`token ${INSTALLATION}`)).toBe("token [redacted]");
+  expect(scrubText(`push with ${INSTALLATION}. Then`)).toBe("push with [redacted]. Then");
+  expect(scrubText(`https://x.example/${INSTALLATION}/git`)).toBe("https://x.example/[redacted]/git");
+});
+
+test.each(UNSEEN)("%s at every place inside an installation token: all of it goes, the character too", (_, c) => {
+  for (let i = 1; i < INSTALLATION.length; i++) {
+    expect(scrubText(`token ${INSTALLATION.slice(0, i)}${c}${INSTALLATION.slice(i)} ok`), `at ${i}`).toBe("token [redacted] ok");
+  }
+});
+
+test.each([
+  ["a dotted name", "document.documentElement.scrollWidth"],
+  ["a short name with a beginning", "ghs_token"],
+  ["a beginning inside a word", "recog_model_weights_version_two and task-ant-colony-simulation-results"],
+  ["a beginning after a letter", "xghp_aaaaaaaaaaaaaaaaaaaaaaaa"],
+  ["emoji", "\u{2764}\u{FE0F} \u{1F44D}\u{1F3FD} \u{1F469}\u{200D}\u{1F4BB} \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}"],
+  ["colours", "\x1b[1;31mred\x1b[0m \x1b[38;5;208morange\x1b[0m \x1b[48;2;10;20;30mbg\x1b[0m"],
+  ["right-to-left marks", "\u{200F}\u{5E9}\u{5DC}\u{5D5}\u{5DD}\u{200F}"],
+])("%s stays", (_, text) => {
   expect(scrubText(text)).toBe(text);
 });
