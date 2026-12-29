@@ -2,7 +2,7 @@
 // (server/test/platform.ts) behind a local address, which the drill reaches through the workers.dev address Wrangler
 // names. Its Worker itself runs in workerd. The drill on the real platform is the owner's, once: never here.
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Miniflare } from "miniflare";
@@ -14,7 +14,7 @@ import { MemoryBucket } from "../../server/test/bucket.ts";
 import { Platform } from "../../server/test/platform.ts";
 import { parseToml, type Toml } from "../../server/test/toml.ts";
 import { ROOT, modules } from "../../server/test/workerd.ts";
-import { NAME, drill, drillToml, type Wrangler } from "./drill.ts";
+import { NAME, drill, drillToml, npxWrangler, type Wrangler } from "./drill.ts";
 import { serve, type Served } from "./test/serve.ts";
 
 const LIVE = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
@@ -24,6 +24,7 @@ const VERSION = "00000000-0000-0000-0000-000000000001";
 const ENV = [
   "FACTORY_URL", "FACTORY_TOKEN_FILE", "FACTORY_RECOVERY_DIR", "TMPDIR", "DEPLOY_WAIT_S", "ROLLOUT_POLL_S", "ROLLOUT_RUNNER_WAIT_S",
   "ROLLBACK_DEAD_S", "ROLLBACK_LEASE_S", "ROLLBACK_DATABASE_S", "ROLLBACK_RUNNER_S",
+  "PATH", "WRANGLER_CI_OVERRIDE_NAME", "CLOUDFLARE_ENV", "CLOUDFLARE_ACCOUNT_ID",
 ];
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -296,4 +297,24 @@ test("its Worker, in workerd: the older code, the newer, the older again, each w
   } finally {
     await mf.dispose();
   }
+});
+
+test("Wrangler itself: run in the directory it is given, with no name or environment from the shell", () => {
+  // A stub `npx`, first in PATH, that prints its arguments, its directory and its environment.
+  const bin = join(tmp, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "npx"), `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ args: process.argv.slice(2), dir: process.cwd(), env: process.env }));\n`);
+  chmodSync(join(bin, "npx"), 0o755);
+  const dir = mkdtempSync(join(tmp, "wrangler-"));
+  Object.assign(process.env, {
+    PATH: `${bin}:${process.env.PATH ?? ""}`, WRANGLER_CI_OVERRIDE_NAME: "agent-board-2", CLOUDFLARE_ENV: "production", CLOUDFLARE_ACCOUNT_ID: "drill-account",
+  });
+  const r = npxWrangler(["deploy", "--config", join(dir, "wrangler.toml")], dir);
+  expect(r.status).toBe(0);
+  const seen = JSON.parse(r.out) as { args: string[]; dir: string; env: Record<string, string> };
+  expect(seen.args).toEqual(["--yes", "wrangler@4.116.0", "deploy", "--config", join(dir, "wrangler.toml")]);
+  expect(realpathSync(seen.dir)).toBe(realpathSync(dir));
+  expect(seen.env.CLOUDFLARE_ACCOUNT_ID).toBe("drill-account");
+  expect(seen.env).not.toHaveProperty("WRANGLER_CI_OVERRIDE_NAME");
+  expect(seen.env).not.toHaveProperty("CLOUDFLARE_ENV");
 });

@@ -36,8 +36,12 @@ const CHECKS = 12;
 // One Wrangler command, run in `dir`: its exit status and what it printed on its standard output.
 export type Wrangler = (args: readonly string[], dir: string) => { readonly status: number | null; readonly out: string };
 
+// Wrangler takes a Worker's name and environment from the shell before the drill's own file: WRANGLER_CI_OVERRIDE_NAME
+// (set by Cloudflare's own builds) would deploy the drill over the live Worker, and CLOUDFLARE_ENV picks an
+// environment. So neither reaches it; all else does, for Wrangler's sign-in needs it.
 export const npxWrangler: Wrangler = (args, dir) => {
-  const child = spawnSync("npx", ["--yes", "wrangler@4.116.0", ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 600_000 });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("WRANGLER_CI_") && k !== "CLOUDFLARE_ENV"));
+  const child = spawnSync("npx", ["--yes", "wrangler@4.116.0", ...args], { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 600_000 });
   return { status: child.status, out: child.stdout ?? "" };
 };
 
