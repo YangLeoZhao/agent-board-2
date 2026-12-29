@@ -49,6 +49,9 @@ class MockGitHubHttp {
   mergeHeaders: Record<string, string> = {};
   mergeLoseResponseOnce = false;
   branchMergeStatus = 201;
+  // When set, a branch merge leaves the reading old: the PR and compare reads keep answering the reading before it.
+  staleAfterBranchMerge = false;
+  staleReading: { head_sha: string; behind_by: number } | null = null;
   rerunStatus = 201;
   branchMergeHeaders: Record<string, string> = {};
   compareFiles: { filename: string; status: string; patch?: string }[] = [
@@ -129,7 +132,7 @@ class MockGitHubHttp {
         merged: this.pr.merged,
         merge_commit_sha: this.pr.merge_commit_sha,
         base: { ref: this.pr.base_ref },
-        head: { sha: this.pr.head_sha, ref: this.pr.head_ref },
+        head: { sha: this.staleReading?.head_sha ?? this.pr.head_sha, ref: this.pr.head_ref },
       });
     }
     if (req.method === "GET" && url === "/repos/o/r/git/ref/heads/main") {
@@ -139,7 +142,7 @@ class MockGitHubHttp {
       if (req.headers.accept === "application/vnd.github.v3.diff") {
         return send(200, this.compareDiff, { "content-type": "text/plain" });
       }
-      return send(200, { behind_by: this.pr.behind_by, files: this.compareFiles });
+      return send(200, { behind_by: this.staleReading?.behind_by ?? this.pr.behind_by, files: this.compareFiles });
     }
     if (req.method === "GET" && url.includes("/contents/")) return send(404, { message: "Not Found" });
     if (req.method === "GET" && url.startsWith(`/repos/o/r/pulls/${this.pr.number}/reviews`)) {
@@ -215,6 +218,9 @@ class MockGitHubHttp {
       const b = body as { base?: string; head?: string };
       if (b?.base !== this.pr.head_ref || b?.head !== MAIN_SHA) {
         return send(400, { message: `unexpected /merges body: ${JSON.stringify(b)}` });
+      }
+      if (this.staleAfterBranchMerge && this.staleReading === null) {
+        this.staleReading = { head_sha: this.pr.head_sha, behind_by: this.pr.behind_by };
       }
       if (this.branchMergeStatus === 201) {
         this.pr.head_sha = UPDATED_SHA;
@@ -482,6 +488,52 @@ describe("GitHubAdapter.updateBranch", () => {
     expect(ans.outcome).toBe("updated");
     expect(ans.sha).toBe(HEAD_SHA);
     expect(ans.observation.head_sha).toBe(HEAD_SHA);
+  });
+
+  test("204 whose reading is still the old head behind main rejects for retry (T400)", async () => {
+    const { adapter, mock } = await setup();
+    mock.branchMergeStatus = 204;
+    mock.pr.behind_by = 1;
+    mock.staleAfterBranchMerge = true;
+    await expect(
+      adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA }),
+    ).rejects.toThrow(/lagging PR head/);
+  });
+
+  test("204 whose reading shows another head behind main answers updated with that head (T400)", async () => {
+    const { adapter, mock } = await setup();
+    mock.branchMergeStatus = 204;
+    const other = "f".repeat(40);
+    const origObserve = adapter.observePr.bind(adapter);
+    let calls = 0;
+    adapter.observePr = async (pr) => {
+      const o = await origObserve(pr);
+      calls++;
+      return calls === 2 ? { ...o, head_sha: other, behind_by: 1 } : o;
+    };
+    const ans = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(ans.outcome).toBe("updated");
+    expect(ans.sha).toBe(other);
+  });
+
+  test("lagging after 201, then 204 with the reading still old, both retried; the reading of GitHub's merge answers updated (T400)", async () => {
+    const { adapter, mock } = await setup();
+    const effect = { ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA };
+    mock.pr.behind_by = 1;
+    mock.staleAfterBranchMerge = true;
+    mock.branchMergeStatus = 201;
+    await expect(adapter.updateBranch(effect)).rejects.toThrow(/lagging PR head/);
+    expect(mock.pr.head_sha).toBe(UPDATED_SHA);
+
+    mock.branchMergeStatus = 204; // the branch has main already
+    await expect(adapter.updateBranch(effect)).rejects.toThrow(/lagging PR head/);
+
+    mock.staleReading = null; // the reading catches up
+    const ans = await adapter.updateBranch(effect);
+    expect(ans.outcome).toBe("updated");
+    expect(ans.sha).toBe(UPDATED_SHA);
+    expect(ans.observation.head_sha).toBe(UPDATED_SHA);
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(2);
   });
 
   test("retry after lost response answers updated only when HEAD is web-flow merge of (head_sha, main_sha), fingerprinted or not (#201)", async () => {
