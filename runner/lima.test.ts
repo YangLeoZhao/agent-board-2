@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { agentEnv } from "./agent.ts";
-import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, hostLine, LimaSandbox, LimaSandboxes, limactlErrorLine, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, START_LIMIT_MS, START_WAIT_MS, StartFailed, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, hostLine, KILLED_OUTPUT_MS, LimaSandbox, LimaSandboxes, limactlErrorLine, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, START_LIMIT_MS, START_WAIT_MS, StartFailed, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { START_MS } from "./job.ts";
 import { readStepLine } from "../core/reasons.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
@@ -700,6 +700,37 @@ describe("defaultRun", () => {
     expect(readFileSync(file, "utf8")).toBe("oops\n");
     expect(statSync(file).mode & 0o777).toBe(0o600);
   }, 10_000);
+
+  // T392: sh starts a process that holds its stdout for 30 s, writes its pid,
+  // and prints `late` once sh is gone. The call returns after
+  // KILLED_OUTPUT_MS, with what came before the output was closed.
+  test.each(["time", "signal"] as const)("a command killed by its %s returns though a process it started still holds its output", async (by) => {
+    const dir = tempDir("lima-kill-");
+    const pidFile = join(dir, "holder.pid");
+    onTestFinished(() => {
+      try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* gone */ }
+    });
+    const holder = `echo $$ > ${quote(pidFile)}.tmp; mv ${quote(pidFile)}.tmp ${quote(pidFile)}; while kill -0 "$1" 2>/dev/null; do sleep 0.05; done; echo late; exec sleep 30`;
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const done = defaultRun(["sh", "-c", `sh -c ${quote(holder)} sh $$ & wait`], by === "time" ? { timeoutMs: 300 } : { signal: ac.signal });
+    if (by === "signal") {
+      while (!existsSync(pidFile)) await new Promise((r) => setTimeout(r, 20));
+      ac.abort();
+    }
+    const r = await done;
+    expect(r.code).toBe(null);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(KILLED_OUTPUT_MS);
+    expect(Date.now() - t0).toBeLessThan(KILLED_OUTPUT_MS + 3_000);
+    if (by === "signal") expect(r.stdout.toString()).toBe("late\n");
+  }, 10_000);
+
+  test("a killed command whose output closes by itself returns at once", async () => {
+    const t0 = Date.now();
+    const r = await defaultRun(["sleep", "30"], { timeoutMs: 100 });
+    expect(r.code).toBe(null);
+    expect(Date.now() - t0).toBeLessThan(KILLED_OUTPUT_MS);
+  });
 });
 
 describe("LimaSandboxes against a fake limactl", () => {
