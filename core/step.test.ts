@@ -2211,6 +2211,38 @@ describe("a review is never given to the runner that built its head (T280)", () 
     expect(offer(moved.run, moved.b, 1)).toBe("not-enabled");
   });
 
+  // T398: a head that may be the factory's own merge of main (`own_update`) keeps the builder; a named runner wins.
+  // CI passes on the new head; whether runner 1, the builder before it, is refused its review.
+  const refused = (run: Run, t: TicketId): boolean => {
+    run.ci(t, "pass", [9]);
+    expect(run.ticket(t).phase).toBe("review");
+    return offer(run, t, 1) === "not-enabled";
+  };
+
+  test.each([true, false])("an update given up on, whose reading shows another head: with own_update %s, the builder kept or nobody", (own) => {
+    const { run, b } = behind();
+    expect(run.send("BranchAnswered", {
+      ticket: b, outcome: "error", sha: null, ...(own ? { own_update: true as const } : {}),
+      observation: run.read(b, { head_sha: h2, diff_fp: fp("merged"), behind_by: 0, main_sha: sha("m1"), ci: { sha: h2, state: "pending", runs: [] } }),
+    }).actions).toContain("OtherPush");
+    expect(run.ticket(b)).toMatchObject({ head_sha: h2, built_by: own ? 1 : null });
+    expect(refused(run, b)).toBe(own);
+  });
+
+  test.each([
+    ["own_update", { own_update: true }, 1],
+    ["own_update and a named runner: the named one", { own_update: true, reviewer: 2 }, 2],
+    ["neither", {}, null],
+  ] as const)("a reading of another head with %s", (_, word, builder) => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    expect(run.ticket(t).built_by).toBe(1);
+    expect(run.send("PrObserved", { ...run.read(t, { head_sha: h2, diff_fp: fp("merged"), ci: { sha: h2, state: "pending", runs: [] } }), ...word }).actions).toContain("OtherPush");
+    expect(run.ticket(t)).toMatchObject({ head_sha: h2, built_by: builder });
+    expect(refused(run, t)).toBe(builder === 1);
+  });
+
   test("the conflict's build: its runner built the head", () => {
     const { run, b } = behind();
     expect(run.send("BranchAnswered", { ticket: b, outcome: "conflict", sha: null, observation: run.read(b, { behind_by: 1, main_sha: sha("m1") }) }).actions).toContain("UpdateBranch");

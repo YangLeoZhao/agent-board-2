@@ -45,13 +45,30 @@ function lastLease(db: Sql, ticket: TicketId): LastLease | null {
   return r === undefined ? null : { seq: r.seq as Seq, runner: r.runner as RunnerId, live: r.live === 1, read: r.read === 1 };
 }
 
+// The ticket's last branch answer, if its reading still showed the ticket's head: the head it named, if any, and
+// whether the server gave up on it (effects.ts). Uses the `ticket_events` index.
+function lastAnswer(db: Sql, t: TicketRow): { readonly sha: Sha | null; readonly givenUp: boolean } | null {
+  const r = db.exec(
+    `SELECT json_extract(payload, '$.sha') AS sha, json_extract(payload, '$.own_update') AS own,
+       json_extract(payload, '$.observation.head_sha') AS head
+     FROM events WHERE ticket_id = ? AND kind = 'BranchAnswered' AND rejected IS NULL ORDER BY seq DESC LIMIT 1`,
+    [t.id],
+  )[0];
+  return r === undefined || r.head !== t.head_sha ? null : { sha: r.sha as Sha | null, givenUp: r.own === 1 };
+}
+
 // A reading as its event's payload. A head that is not the ticket's names the runner of the ticket's last lease: the
 // push may be its own, and it is refused the review of that head (T300). However the lease ended, that holds until a
 // good reading after its end: one that is logged, or that of the lease `cleared`, which changed nothing (Observer).
+// The head the ticket's last branch answer named is the factory's own merge of main, and names nobody; after an
+// answer given up on, a head no lease is named for may be that merge (T398): both carry `own_update`.
 export function prObserved(db: Sql, t: TicketRow, o: Observation, cleared?: Seq): EventPayloads["PrObserved"] {
   if (o.head_sha === t.head_sha) return o;
+  const answer = lastAnswer(db, t);
+  if (answer !== null && answer.sha === o.head_sha) return { ...o, own_update: true };
   const last = lastLease(db, t.id);
-  return last === null || last.read || last.seq === cleared ? o : { ...o, reviewer: last.runner };
+  if (last !== null && !last.read && last.seq !== cleared) return { ...o, reviewer: last.runner };
+  return answer?.givenUp === true ? { ...o, own_update: true } : o;
 }
 
 // Spec `Busy`: main is read on its own only while one of these is moving.
