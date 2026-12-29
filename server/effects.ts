@@ -10,6 +10,7 @@
 import { ownerStands } from "../core/observe.ts";
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type { EffectId, EffectKind, EffectRow, Event, FaultId, FaultRow, Seq, TicketId, TicketRow, Ts } from "../core/types.ts";
+import type { ReadFiles } from "./expects.ts";
 import type { Sql } from "./sql.ts";
 import { apply, factoryRow, row, type Env } from "./store.ts";
 
@@ -19,6 +20,7 @@ export interface Ctx {
   readonly github: GitHubPort;
   readonly alerts: AlertPort;
   readonly clock: Clock;
+  readonly files?: ReadFiles; // main's files at a commit, for what a ticket expects of it (server/expects.ts)
 }
 
 // Seconds to wait after each failed attempt. Five attempts, then `failed`.

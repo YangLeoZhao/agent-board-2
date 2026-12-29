@@ -2,7 +2,7 @@
 // time: which faults to raise, which to resolve, and when an alert is due again.
 // The server turns them into FaultRaised and FaultResolved events (server/do.ts).
 import type {
-  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, ProposalReason, ProposalRow, RunnerId, RunnerRow, Seq, TicketId,
+  Config, EffectRow, EventPayloads, Expect, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, ProposalReason, ProposalRow, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
 import { mayTake, needs, ownWork } from "../core/step.ts";
@@ -11,6 +11,7 @@ import type { St } from "../core/order.ts";
 import { blockedBy, couldStart, NO_ORDER, STANDS, unseen, waiting as waitingFor, waitsFor, type Order } from "./after.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
+import { lacks } from "./expects.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
 import { shown } from "./log.ts";
 import { pausedFor } from "./pause.ts";
@@ -54,6 +55,8 @@ export interface Tables {
   readonly order?: Order; // the tickets that come after others, and those they name (server/after.ts readOrder)
   // When the ticket was first leased since its last approval, or since the doctor's door started it again; null if not yet.
   readonly begun?: (ticket: TicketId) => Ts | null;
+  // What main lacked when the server stopped the ticket, of what it still expects, shown clean (server/expects.ts missingOf).
+  readonly missing?: (t: TicketRow) => readonly Expect[];
 }
 
 // The tripwire (#259): this many tickets in a row parked by a failed job (BuildFail, BuildEnvFail or ReviewEnvFail), with no build
@@ -386,11 +389,13 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     },
   },
   // A build waits for tickets (server/after.ts), and one of them stands still, or main does not show its merge, or it
-  // waits too long; `kind` says which. One without a kind, raised before these, ends at once.
+  // waits too long; or a build was about to start and main lacks what its ticket expects (server/expects.ts), raised at
+  // once by the server's stop, and by the sweep while it holds. `kind` says which. One without a kind, raised before
+  // these, ends at once.
   after: {
     raise: (v, now) => {
       const o = v.order ?? NO_ORDER;
-      return [...blocksRaise(v, o, now), ...unseenRaise(v, o, now), ...longRaise(v, o, now)];
+      return [...blocksRaise(v, o, now), ...unseenRaise(v, o, now), ...longRaise(v, o, now), ...missingRaise(v)];
     },
     ended: (f, v, now) => {
       const o = v.order ?? NO_ORDER;
@@ -406,6 +411,12 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
           return !unseen(o, id) || waitingNext(o, id).length === 0;
         case "long":
           return longFor(v, o, now, id).length === 0;
+        case "missing": {
+          // Approved again, archived, or what main lacks is no longer all expected: a new list is raised afresh.
+          const t = ticketOf(f, v);
+          const missing = t === undefined || t.archived ? [] : v.missing?.(t) ?? [];
+          return missing.length === 0 || JSON.stringify(missing) !== JSON.stringify(f.detail.missing);
+        }
         default:
           return true;
       }
@@ -468,6 +479,25 @@ function longRaise(v: Tables, o: Order, now: Ts): Candidate[] {
   });
 }
 
+// The detail of a `missing` alarm for the ticket, from what main lacks, shown clean (server/expects.ts missingOf).
+export const missingDetail = (ticket: TicketId, missing: readonly Expect[]): { [key: string]: Json } =>
+  ({ kind: "missing", ticket, missing: missing.map((x) => ({ path: x.path, text: x.text })) });
+
+// `missing`: a ticket the server stopped because main lacks what it expects, unarchived, while it still expects it.
+function missingRaise(v: Tables): Candidate[] {
+  return v.tickets.flatMap((t) => {
+    const missing = t.phase !== "hold" || t.archived ? [] : v.missing?.(t) ?? [];
+    return missing.length > 0 ? [{ subject: T(t.id), detail: missingDetail(t.id, missing) }] : [];
+  });
+}
+
+// The expects a `missing` alarm names, as its detail holds them.
+function expectsOf(v: Json | undefined): Expect[] {
+  return (Array.isArray(v) ? v : []).flatMap((x) =>
+    x !== null && typeof x === "object" && !Array.isArray(x) && typeof x.path === "string" && (x.text === null || typeof x.text === "string")
+      ? [{ path: x.path, text: x.text }] : []);
+}
+
 const joined = (ids: readonly string[]): string => (ids.length <= 1 ? ids.join("") : `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`);
 
 // The words of an `after` alarm, by its kind.
@@ -486,6 +516,10 @@ function afterAction(d: { readonly [key: string]: Json }): string | null {
       `${joined(ws)} ${many ? "wait" : "waits"} until it moves, so as not to be built without ${t}'s change, and then ${many ? "start" : "starts"} without you. ` +
       `Look on GitHub whether main has the change of ${t}. If it has, GitHub answers late or cannot be read. ` +
       `If it has not, the merge was undone: change which tickets ${many ? "they come" : "it comes"} after.`;
+  }
+  if (d.kind === "missing") {
+    return `${t} was about to be built, and main lacks what it expects: ${lacks(expectsOf(d.missing))}. Nothing was built and no attempt was used. ` +
+      `Change ${t} to fit main, or only what it expects if the rest still fits, and approve it.`;
   }
   if (d.kind === "long") {
     return `${t} is approved and waits for ${joined(list("after"))}, at work for more than 12 hours. It starts by itself once all have merged. ` +

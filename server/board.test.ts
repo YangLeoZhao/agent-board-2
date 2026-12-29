@@ -235,6 +235,23 @@ test("a review waiting for the reviewer outside alone is in progress, and says w
   ]);
 });
 
+test("tickets that wait for other tickets are a group after those that wait for a runner, and count as waiting; a blocked one says by which, in coral (T344)", async () => {
+  const b = openBoard(backlog([
+    ticket(1, "build", "ticket:after", "T3, T4"),
+    ticket(2, "build", "runner:busy"),
+    ticket(5, "build", "ticket:blocked", "T3 parked"),
+    ticket(6, "build", "owner:resume"),
+  ]));
+  await workDrawn(b);
+  expect(counts(b)).toEqual(["big low", "0", "0", "4", "ready", "in progress", "waiting"]);
+  expect(rows(b)).toEqual([
+    ["Released, waiting for a runner", ""],
+    ["T2", "ticket 2", ["doing", "dot dim", "to build"]], ["T6", "ticket 6", ["doing", "dot dim", "to build · factory halted"]],
+    ["Released, waiting for other tickets", ""],
+    ["T1", "ticket 1", ["doing", "dot dim", "after T3, T4"]], ["T5", "ticket 5", ["doing bad", "dot bad", "blocked: T3 parked"]],
+  ]);
+});
+
 test("five ready is not low; four is, in coral; none says the backlog is empty, after the work below or not", async () => {
   const ready = (n: number) => Array.from({ length: n }, (_, i) => ticket(i + 1, "idle", "owner:approve"));
   const five = openBoard(backlog(ready(5)));
