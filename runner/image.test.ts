@@ -7,7 +7,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
+import type { Config } from "../core/types.ts";
 import { IMAGE_FILES, imageMark, oldImage } from "./image.ts";
+import { leaseOnce, type LeaseDeps } from "./main.ts";
+import { HttpServer } from "./server.ts";
 import { waitFor } from "./test/helpers.ts";
 import { world } from "./test/world.ts";
 
@@ -198,4 +201,34 @@ test("a runner under RUNNER_SANDBOX=lima says at its start if the image is older
   expect(await w.run({ env: { RUNNER_SANDBOX: "lima" }, until: waitFor(() => w.leases > 0) })).toBe(0);
   expect(w.log.filter((l) => l.startsWith("runner: the Lima image"))).toEqual(old === null ? [] : [`runner: ${old}`]);
   expect(w.leases).toBeGreaterThan(0);
+});
+
+test("lease requests report old Lima images while limited and keep the last news if a look fails", async () => {
+  const w = await world();
+  const config = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
+  const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as { server: string };
+  const old = `the Lima image ${OLD}`;
+  const looks = [old, old, new Error("cannot compare the image"), null, null];
+  const d: LeaseDeps = {
+    server: new HttpServer(runner.server, "runner-credential", config),
+    config,
+    configHash: "a".repeat(64),
+    log: (l) => w.log.push(l),
+    oldImage: async () => {
+      const next = looks.shift();
+      if (next instanceof Error) throw next;
+      return next ?? null;
+    },
+    saidOfImage: null,
+  };
+  const worker = { run: async () => { throw new Error("unexpected grant"); }, probe: async () => null };
+  for (let i = 0; i < 5; i++) {
+    d.limited = i === 1 ? { model: "unused", probeAt: Infinity } : null;
+    const stop = i === 1 || i === 2 ? AbortSignal.abort() : new AbortController().signal;
+    expect(await leaseOnce(d, worker, stop)).toBe(i !== 1);
+  }
+  expect(looks).toEqual([]);
+  expect(w.limitedFlags).toEqual([false, true, false, false, false]);
+  expect(w.oldImageFlags).toEqual([true, true, true, undefined, undefined]);
+  expect(w.log).toEqual([`runner: ${old}`, "runner: the Lima image is the one this commit's runner/lima makes"]);
 });
