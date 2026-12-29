@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseConfig } from "../core/config.ts";
 import { RUNNER_PROTOCOL, type BuildResult, type Config, type Hash, type LeaseGrant, type ReviewResult } from "../core/types.ts";
+import { shown } from "../server/log.ts";
 import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
 import { CheckMemory, checkOnce } from "./check.ts";
 import { oldImage } from "./image.ts";
@@ -85,6 +86,8 @@ export interface Deps {
   version?: string | null;
   oldImage?: () => Promise<string | null>;
   saidOfImage?: string | null;
+  // Why the last look at the image failed, or null after one that did not.
+  imageUnread?: string | null;
 }
 
 // When the next probe is due, and the model it probes: the failed session's.
@@ -151,7 +154,7 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
   return {
     server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, log, version,
-    ...(limaMode ? { oldImage, saidOfImage: null } : {}),
+    ...(limaMode ? { oldImage, saidOfImage: null, imageUnread: null } : {}),
   };
 }
 
@@ -200,7 +203,7 @@ export interface LeasedJob {
 }
 
 // No Checker: what only leases (the Devin adapter) checks nothing.
-export type LeaseDeps = { server: Server } & Pick<Deps, "config" | "configHash" | "log" | "limited" | "version" | "oldImage" | "saidOfImage">;
+export type LeaseDeps = { server: Server } & Pick<Deps, "config" | "configHash" | "log" | "limited" | "version" | "oldImage" | "saidOfImage" | "imageUnread">;
 
 // One lease request, and the job it brings. Then one check at most, if the
 // server took the request and the report of any job it brought: it has just
@@ -248,7 +251,20 @@ export function limit(d: LeaseDeps, model: string): void {
 
 async function leaseRequest(d: LeaseDeps, limited: boolean): Promise<LeaseGrant | null> {
   const last = d.saidOfImage ?? null;
-  const old = await d.oldImage?.().catch(() => last) ?? null;
+  let old: string | null = null;
+  if (d.oldImage !== undefined) {
+    let unread: string | null = null;
+    try {
+      old = await d.oldImage();
+    } catch (e) {
+      unread = shown(String(e), 300, " ").text;
+      old = last;
+    }
+    if (unread !== null && unread !== (d.imageUnread ?? null)) {
+      d.log(`runner: the Lima image could not be compared with this commit's runner/lima: ${unread}`);
+    }
+    d.imageUnread = unread;
+  }
   if (old !== last) {
     d.log(`runner: ${old ?? "the Lima image is the one this commit's runner/lima makes"}`);
     d.saidOfImage = old;
