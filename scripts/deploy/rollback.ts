@@ -136,8 +136,10 @@ function showLoss(s: RecoveryStatus): void {
   console.log(`${s.after.events} events will be forgotten (${s.after.tickets.length ? s.after.tickets.map((t) => `T${t}`).join(", ") : "no tickets"}).`);
 }
 
-function saveUndo(file: string, s: RecoveryStatus, commit: string | null, to: string, base: Seq, database: boolean, provable = true): Undo {
-  const u: Undo = { commit, to, base, database, migration: s.migration, seq: s.last_seq, ts: s.after.ts,
+function saveUndo(file: string, s: RecoveryStatus, commit: string | null, to: string, base: Seq, database: boolean,
+  provable = true, keep: Undo | null = null): Undo {
+  const u: Undo = keep !== null ? { ...keep, saved_at: s.now, database: keep.database || database }
+    : { commit, to, base, database, migration: s.migration, seq: s.last_seq, ts: s.after.ts,
     saved_at: s.now, point: provable && s.point?.seq === s.last_seq && s.point.proof !== null ? s.point : null };
   const path = undoFile(file);
   const temporary = `${path}.${crypto.randomUUID()}`;
@@ -271,6 +273,15 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     return s;
   };
   let saved = undo ?? readUndo(undoFile(file));
+  const kept = async (readAt: (seq: Seq) => Promise<RecoveryStatus>): Promise<Undo | null> =>
+    undo === null && saved !== null && saved.point !== null && (await readAt(saved.seq)).after.ts !== saved.ts ? saved : null;
+  const showKept = async (s: RecoveryStatus, readAt: (seq: Seq) => Promise<RecoveryStatus>): Promise<void> => {
+    const keep = await kept(readAt);
+    if (keep === null) return;
+    const events = s.after.events;
+    console.log(`The undo saved before stays: rollback --undo goes to seq ${keep.seq}.`
+      + (events === 0 ? "" : ` The ${events} events forgotten now are in no undo.`));
+  };
   const base = undo?.base ?? point.seq;
   const baseTs = base === 0 ? null : point.ts;
   const database = (s: RecoveryStatus): boolean => undo?.database
@@ -303,7 +314,10 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
   const back = before !== null && database(before) && !restored;
   if (undo?.database && undo.point === null) throw new Stop("this way back could not be undone: the server gave no point");
   let disclosed = back ? await loss(to, base, baseTs, status) : null;
-  if (disclosed !== null) showLoss(disclosed.s);
+  if (disclosed !== null) {
+    showLoss(disclosed.s);
+    await showKept(disclosed.s, status);
+  }
   const phrase = disclosed?.phrase ?? `${before === null ? "the Worker is dead, " : ""}go back to commit ${commit.slice(0, 7)}`;
   if (!await hands.confirm(phrase, before?.commit ?? null, commit)) {
     throw new Stop("confirmation did not match; nothing changed");
@@ -321,7 +335,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     if (database(live) !== database(before)) throw new Stop("the database changed during confirmation; run rollback again");
     if (undo === null && (live.commit !== commit || (saved === null && back))) {
       if (back) mayForget(live);
-      saved = saveUndo(file, live, live.commit === commit ? point.to : live.commit, commit, disclosed?.base ?? base, back);
+      saved = saveUndo(file, live, live.commit === commit ? point.to : live.commit, commit, disclosed?.base ?? base, back, true, await kept(status));
     }
   }
 
@@ -350,6 +364,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
       if (disclosed === null) {
         disclosed = await loss(to, base, baseTs, read);
         showLoss(disclosed.s);
+        await showKept(disclosed.s, read);
         if (!await hands.confirm(disclosed.phrase, before?.commit ?? null, commit)) {
           throw new Stop("confirmation did not match; the database was not changed");
         }
@@ -371,7 +386,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
             throw new Stop("the database changed before its undo was saved; run rollback again");
           }
           mayForget(end);
-          saved = saveUndo(file, end, saved === null ? point.to : saved.commit, commit, current.base, true, saved?.point !== null);
+          saved = saveUndo(file, end, saved === null ? point.to : saved.commit, commit, current.base, true, saved?.point !== null, await kept(read));
         }
         return s.now;
       });

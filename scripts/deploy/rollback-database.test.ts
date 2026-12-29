@@ -281,3 +281,67 @@ test("past a fresh start, and its undo", async () => {
   expect(undo.status, undo.out + undo.err).toBe(0);
   expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "after fresh start" }]);
 }, 20_000);
+
+test.each([true, false])("an undo that stopped, then the way back: its undo stays (changed database: %s)", async (changed) => {
+  const { b, point, phrase } = await rollout(changed);
+  const args = changed ? [] : ["--database"];
+  await ticket(b, "before rollback");
+  const newer = await b.status();
+  const back = await b.run({ args, input: phrase });
+  expect(back.status, back.out + back.err).toBe(0);
+  const undoPath = undoFile(b.file);
+  const saved = readUndo(undoPath);
+  expect(saved).toMatchObject({ commit: NEW, seq: newer.last_seq, ts: newer.after.ts, database: true, point: expect.any(Object) });
+
+  const undoOptions = { args: ["--undo"], input: `go back to seq ${newer.last_seq}` };
+  b.platform.refuseBookmarks = true;
+  const stopped = await b.run(undoOptions);
+  expect(stopped.status, stopped.out + stopped.err).toBe(1);
+  expect(stopped.err).toContain("POST /factory/recovery");
+  expect(await b.status()).toMatchObject({ commit: NEW, last_seq: point.seq });
+  b.platform.refuseBookmarks = false;
+
+  const stays = `The undo saved before stays: rollback --undo goes to seq ${newer.last_seq}.`;
+  const declined = await b.run({ args, input: null });
+  expect(declined.err).toContain("confirmation did not match");
+  expect(declined.out).toContain(`${stays}\n`);
+  expect(readUndo(undoPath)).toEqual(saved);
+
+  b.platform.clock.advance(1000);
+  await ticket(b, "after the stopped undo");
+  const again = await b.run({ args, input: phrase });
+  expect(again.status, again.out + again.err).toBe(0);
+  const notice = `${stays} The 1 events forgotten now are in no undo.`;
+  expect(again.out).toContain(`${notice}\n`);
+  expect(again.out.indexOf(notice)).toBeGreaterThan(again.out.indexOf("1 events will be forgotten"));
+  expect(again.out.indexOf(notice)).toBeLessThan(again.out.indexOf(`Type "${phrase}"`));
+  const kept = readUndo(undoPath);
+  expect(kept).toMatchObject({ ...saved, saved_at: expect.any(Number) });
+  expect(kept!.saved_at).toBeGreaterThan(saved!.saved_at);
+
+  const undo = await b.run(undoOptions);
+  expect(undo.status, undo.out + undo.err).toBe(0);
+  expect(await b.status()).toMatchObject({ commit: NEW, migration: newer.migration, last_seq: newer.last_seq, halted: true });
+  expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "before rollback" }]);
+}, 20_000);
+
+test("an undo that the log still holds is saved anew", async () => {
+  const { b, phrase } = await rollout();
+  await ticket(b, "before the failed deploy");
+  const first = await b.status();
+  b.fail = true;
+  const failed = await b.run({ input: phrase });
+  expect(failed.status, failed.out + failed.err).toBe(1);
+  expect(failed.err).toContain("exit 1");
+  const undoPath = undoFile(b.file);
+  expect(readUndo(undoPath)).toMatchObject({ commit: NEW, seq: first.last_seq, point: expect.any(Object) });
+
+  await ticket(b, "after the failed deploy");
+  const newer = await b.status();
+  b.fail = false;
+  const back = await b.run({ input: phrase });
+  expect(back.status, back.out + back.err).toBe(0);
+  expect(back.out).not.toContain("The undo saved before stays");
+  expect(newer.last_seq).toBeGreaterThan(first.last_seq);
+  expect(readUndo(undoPath)).toMatchObject({ commit: NEW, seq: newer.last_seq, ts: newer.after.ts });
+});
