@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { FactoryRow, RunnerRow, Seq, Ts } from "../../core/types.ts";
+import type { FactoryRow, Phase, PrState, RunnerRow, Seq, TicketId, Ts } from "../../core/types.ts";
 import type { RecoveryStatus } from "../../server/recovery.ts";
 import { call, COMMIT, points, pointsDir, readPoint, recovery, silent, type Point } from "./point.ts";
 
@@ -18,6 +18,10 @@ export interface Undo extends Pick<Point, "commit" | "migration" | "seq" | "ts" 
   readonly saved_at: Ts;
   readonly base: Seq;
   readonly database: boolean;
+  // Of the status read at `base` just before the database went back: each ticket with an event since, and the keys.
+  // null: the undo was saved by a release that did not keep them.
+  readonly tickets: readonly TicketId[] | null;
+  readonly runners: RecoveryStatus["runners"] | null;
 }
 
 export const undoFile = (file: string): string => file.endsWith(".json") ? file.slice(0, -5) + ".undo" : file + ".undo";
@@ -30,7 +34,12 @@ export function readUndo(file: string): Undo | null {
       || typeof u.to !== "string" || !COMMIT.test(u.to) || !seq(u.migration) || !seq(u.seq) || !seq(u.base) || u.base > u.seq
       || (u.ts !== null && !Number.isFinite(u.ts)) || !Number.isFinite(u.saved_at) || typeof u.database !== "boolean"
       || (u.point !== null && (u.point?.seq !== u.seq || typeof u.point.bookmark !== "string"
-        || typeof u.point.proof !== "string" || !/^[0-9a-f]{64}$/.test(u.point.proof)))) return null;
+        || typeof u.point.proof !== "string" || !/^[0-9a-f]{64}$/.test(u.point.proof)))
+      || (u.tickets === undefined) !== (u.runners === undefined)) return null;
+    // An undo of the release before has neither: it is still a way back, of which the list names no ticket or key.
+    if (u.tickets === undefined) return { ...u, tickets: null, runners: null };
+    if (!Array.isArray(u.tickets) || !u.tickets.every(seq) || !Array.isArray(u.runners)
+      || !u.runners.every((r) => typeof r === "object" && r !== null && seq(r.id) && typeof r.name === "string" && typeof r.enabled === "boolean")) return null;
     return u;
   } catch {
     return null;
@@ -45,6 +54,7 @@ export interface Hands {
   deploy(commit: string): Promise<void>;
   // `idle`: halts the factory if it runs, and throws if a job is leased (an install would end it); asked before each install.
   runners(commit: string, behind: readonly string[], idle: () => Promise<void>): Promise<void>;
+  merged(since: Ts): TicketId[] | null; // the tickets merged on main since, by the titles of its commits; null: git cannot say
 }
 
 function time(name: string, seconds: number): number {
@@ -133,16 +143,34 @@ async function loss(to: Destination, base: Seq, ts: Ts | null, read: (seq: Seq) 
   }
   return { s, base, phrase: `go back to seq ${to.seq}` };
 }
+type Loss = Awaited<ReturnType<typeof loss>>;
 
 function showLoss(s: RecoveryStatus): void {
   console.log(`${s.after.events} events will be forgotten (${s.after.tickets.length ? s.after.tickets.map((t) => `T${t}`).join(", ") : "no tickets"}).`);
 }
 
-function saveUndo(file: string, s: RecoveryStatus, commit: string | null, to: string, base: Seq, database: boolean,
+type Key = RecoveryStatus["runners"][number];
+// A key is the same only by its id and its name: an id of a key that is gone is given again to the next one made.
+const sameKey = (a: Pick<Key, "id" | "name">, b: Pick<Key, "id" | "name">): boolean => a.id === b.id && a.name === b.name;
+
+// `at`: the status read at its `base` (by `loss`): a read with no seq is of the log's end and names no ticket. With an
+// earlier undo kept, its tickets and keys are joined to those of now: a database that already came back knows nothing
+// of what it forgot. A key is disabled if either says so. A kept undo of the release before keeps none.
+function saveUndo(file: string, s: RecoveryStatus, at: Loss, commit: string | null, to: string, database: boolean,
   provable = true, keep: Undo | null = null): Undo {
-  const u: Undo = keep !== null ? { ...keep, saved_at: s.now, database: keep.database || database }
+  const { base } = at;
+  const now = { tickets: at.s.after.tickets, runners: at.s.runners };
+  const kept = keep?.runners;
+  const since = keep === null ? now : keep.tickets === null || !kept ? { tickets: null, runners: null } : {
+    tickets: [...new Set([...keep.tickets, ...now.tickets])].sort((a, b) => a - b),
+    runners: [
+      ...kept.map((k) => ({ ...k, enabled: k.enabled && (now.runners.find((r) => sameKey(r, k))?.enabled ?? true) })),
+      ...now.runners.filter((r) => !kept.some((k) => sameKey(r, k))),
+    ],
+  };
+  const u: Undo = keep !== null ? { ...keep, ...since, saved_at: s.now, database: keep.database || database }
     : { commit, to, base, database, migration: s.migration, seq: s.last_seq, ts: s.after.ts,
-    saved_at: s.now, point: provable && s.point?.seq === s.last_seq && s.point.proof !== null ? s.point : null };
+    saved_at: s.now, point: provable && s.point?.seq === s.last_seq && s.point.proof !== null ? s.point : null, ...since };
   const path = undoFile(file);
   const temporary = `${path}.${crypto.randomUUID()}`;
   try {
@@ -254,10 +282,74 @@ async function stranded(hash: string): Promise<void> {
 }
 
 export async function goBack(file: string, point: Point, hands: Hands, options: Options = {}): Promise<void> {
-  await rollback(file, point, hands, options, null);
+  const back = await rollback(file, point, hands, options, null);
+  if (back === null) return;
+  // The rollback is done: a list that cannot be made does not make it read as stopped.
+  let list: string[];
+  try {
+    list = await byHand(point, back, hands);
+  } catch (err) {
+    list = [`The list of what to do by hand before you resume could not be made (${(err as Error).message}); the rollback itself is complete: run rollback again to see the list.`];
+  }
+  console.log(list.join("\n"));
 }
 
-async function rollback(file: string, point: Point, hands: Hands, options: Options, undo: Undo | null): Promise<void> {
+const AT_REST: ReadonlySet<Phase> = new Set(["idle", "hold", "parked"]);
+const ticketList = (ids: readonly TicketId[]): string => ids.map((id) => `T${id}`).join(", ");
+
+// What the owner must do before resuming, of a database that went back to `point`: what it does not know of happened since.
+// A ticket made after the point was made after the way back: a number given again; nothing is said of it.
+export async function byHand(point: Pick<Point, "ts" | "seq">, undo: Undo, hands: Pick<Hands, "merged">): Promise<string[]> {
+  const since = point.ts ?? 0;
+  const merged = hands.merged(since);
+  // A Worker just deployed may not answer at once: each read is made again, as the rollback's are.
+  const readMs = Math.min(60_000, time("DEPLOY_WAIT_S", 600));
+  const read = await reread(readMs, async () => {
+    const r = await request("POST", "/factory/sql", { sql: "SELECT id, phase, pr, archived, created_seq FROM tickets ORDER BY id", params: [] }) as
+      { rows: { id: TicketId; phase: Phase; pr: PrState; archived: number; created_seq: Seq }[] } | null;
+    if (!Array.isArray(r?.rows)) throw new Stop("POST /factory/sql did not give the tickets");
+    return r;
+  });
+  if (typeof read === "string") throw new Stop(read);
+  const live = await reread(readMs, () => status());
+  if (typeof live === "string") throw new Stop(live);
+  const tickets = new Map(read.rows.map((t) => [t.id, t]));
+  const isMerged = new Set(merged ?? []);
+  const moved = new Set(undo.tickets ?? []);
+  const lines = ["Before you resume:"];
+  if (merged === null) lines.push(`- git cannot say what was merged on main since ${new Date(since).toISOString()}: this list takes no ticket as merged; look at main yourself`);
+  if (undo.tickets === null || undo.runners === null) lines.push("- the undo was saved by an older release, which kept no tickets or keys of before: this list names no ticket built again or gone, and no key; look at them yourself");
+  for (const id of [...isMerged].sort((a, b) => a - b)) {
+    const t = tickets.get(id);
+    if (t === undefined || t.created_seq > point.seq || t.archived || t.phase === "merged") continue;
+    const archive = `scripts/factory archive ${id}`;
+    // The factory reads no pull request at rest; of an open one, it sees the merge by itself.
+    lines.push(`- T${id} was merged on main since: ${AT_REST.has(t.phase) ? archive
+      : t.pr === "open" ? "nothing to do, the factory sees its pull request by itself" : `scripts/factory stop ${id} && ${archive}`}`);
+  }
+  // Of a pull request open at the point, the factory knows: it is not built again, and a closed one would park it.
+  for (const t of read.rows) {
+    if (!moved.has(t.id) || t.created_seq > point.seq || isMerged.has(t.id) || t.archived || t.phase !== "build" || t.pr === "open") continue;
+    lines.push(`- T${t.id} moved on since and is built again from the start: first close its open pull request and delete its branches (factory/T${t.id}-*), or scripts/factory stop ${t.id}`);
+  }
+  const gone = (undo.tickets ?? []).filter((id) => !tickets.has(id));
+  if (gone.length) {
+    const their = gone.length === 1 ? "its" : "their";
+    lines.push(`- ${ticketList(gone)} ${gone.length === 1 ? "is" : "are"} gone; already merged: ${merged === null ? "git cannot say"
+      : ticketList(gone.filter((id) => isMerged.has(id))) || "none"}; to file again: ${merged === null ? "those not merged"
+      : ticketList(gone.filter((id) => !isMerged.has(id))) || "none"}; close ${their} open pull requests and delete ${their} branches (${gone.map((id) => `factory/T${id}-*`).join(", ")}): ${their} numbers will be given again`);
+  }
+  for (const r of undo.runners ?? []) {
+    const now = live.runners.find((k) => sameKey(k, r));
+    if (now === undefined) lines.push(`- key R${r.id} (${r.name}) was added since and no longer works`);
+    else if (now.enabled && !r.enabled) lines.push(`- key R${r.id} (${r.name}) was disabled since and works again: scripts/factory runner-disable ${r.id}`);
+  }
+  lines.push("- approvals, edits, pauses, the door and the review seats are as they were at the point: make again those made since");
+  return lines;
+}
+
+// The undo, when the database came back (now or in an earlier run); null otherwise, or for an undo.
+async function rollback(file: string, point: Point, hands: Hands, options: Options, undo: Undo | null): Promise<Undo | null> {
   const to = undo ?? point;
   const commit = to.commit;
   if (commit === null || !COMMIT.test(commit)) throw new Stop(`this point does not name the ${undo === null ? "older" : "newer"} commit; select another point with --point`);
@@ -351,10 +443,11 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     if (database(live) !== database(before)) throw new Stop("the database changed during confirmation; run rollback again");
     if (undo === null && (live.commit !== commit || (saved === null && back))) {
       if (back) mayForget(live);
-      saved = saveUndo(file, live, live.commit === commit ? point.to : live.commit, commit, disclosed?.base ?? base, back, true, await kept(status));
+      saved = saveUndo(file, live, disclosed ?? await loss(to, base, baseTs, status), live.commit === commit ? point.to : live.commit, commit, back, true, await kept(status));
     }
   }
 
+  let fresh = false;
   try {
     if (live === null || live.commit !== commit) {
       await hands.deploy(commit);
@@ -375,7 +468,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
       const halted = await halt();
       if (undo === null && saved === null) {
         const preview = await loss(to, base, baseTs, read);
-        saved = saveUndo(file, halted, replaced, commit, preview.base, true, before !== null || arrived.halted);
+        saved = saveUndo(file, halted, preview, replaced, commit, true, before !== null || arrived.halted);
       }
       if (disclosed === null) {
         disclosed = await loss(to, base, baseTs, read);
@@ -402,7 +495,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
             throw new Stop("the database changed before its undo was saved; run rollback again");
           }
           mayForget(end);
-          saved = saveUndo(file, end, saved === null ? replaced : saved.commit, commit, current.base, true, saved?.point !== null, await kept(read));
+          saved = saveUndo(file, end, current, saved === null ? replaced : saved.commit, commit, true, saved?.point !== null, await kept(read));
         }
         return s.now;
       });
@@ -410,16 +503,19 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     }
     const halted = await halt();
     if (undo === null && saved === null) {
-      saved = saveUndo(file, halted, replaced, commit, base, false);
+      saved = saveUndo(file, halted, await loss(to, base, baseTs, read), replaced, commit, false);
     }
     ready(halted, to);
-    const fresh = replacing || restored;
-    const behindAt = (f: Factory) => f.runners.filter((r) => takesJobs(r) &&
+    fresh = replacing || restored;
+    // A key disabled since works again on the database that came back: its runner may be gone, and is not waited for.
+    const off = fresh && undo === null ? (saved!.runners ?? []).filter((r) => !r.enabled) : [];
+    const takes = (r: Runner): boolean => takesJobs(r) && !off.some((k) => sameKey(k, r));
+    const behindAt = (f: Factory) => f.runners.filter((r) => takes(r) &&
       (r.version !== commit || (fresh && (typeof r.last_seen_at !== "number" || r.last_seen_at <= since))));
     const f = fresh ? await until(time("ROLLBACK_RUNNER_S", 60), async () => {
       const current = await reread(readMs, factory);
       if (typeof current === "string") return null;
-      return current.runners.some((r) => takesJobs(r) && (typeof r.last_seen_at !== "number" || r.last_seen_at <= since)) ? null : current;
+      return current.runners.some((r) => takes(r) && (typeof r.last_seen_at !== "number" || r.last_seen_at <= since)) ? null : current;
     }) ?? await reread(readMs, factory) : await reread(readMs, factory);
     if (typeof f === "string") throw new Stop(`${f}; no runner was installed`);
     const behind = behindAt(f);
@@ -438,14 +534,14 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
         waiting = (err as Error).message;
         return null;
       }
-      const missing = current.runners.filter((r) => takesJobs(r) &&
+      const missing = current.runners.filter((r) => takes(r) &&
         (r.version !== commit || typeof r.last_seen_at !== "number" || r.last_seen_at <= since));
       waiting = names(missing).join(", ");
       if (current.commit !== commit || missing.length) return null;
       let mismatched: Runner[];
       try {
         const subjects = await refused();
-        mismatched = current.runners.filter((r) => takesJobs(r) && subjects.has(`R${r.id}`));
+        mismatched = current.runners.filter((r) => takes(r) && subjects.has(`R${r.id}`));
       } catch (err) {
         waiting = (err as Error).message;
         return null;
@@ -467,6 +563,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
   ready(last, to);
   if (last.commit !== commit) throw new Stop(`the Worker changed to ${last.commit ?? "unknown"}; check the Wrangler deployment`);
   if (undo !== null) rmSync(undoFile(file));
+  return fresh && undo === null ? saved : null;
 }
 
 function wranglerJSON<T>(...args: string[]): T | null {
@@ -591,6 +688,13 @@ async function main(args: readonly string[]): Promise<void> {
           ')',
           "On other runner Macs, use the same older commit and include the install commands for the services there: none where com.agentboard2.runner.plist is installed, --devin where com.agentboard2.devin.plist is, --name N where com.agentboard2.runner-N.plist is.",
         ].join("\n"));
+      },
+      merged(since) {
+        const git = (...args: string[]) => spawnSync("git", args, { encoding: "utf8", timeout: 60_000 });
+        if (git("fetch", "--quiet", "origin", "main").status !== 0) return null;
+        const log = git("log", "--first-parent", `--since=${new Date(since).toISOString()}`, "--format=%s", "origin/main");
+        if (log.status !== 0) return null;
+        return [...new Set(log.stdout.split("\n").flatMap((s) => /^T(\d+):/.exec(s)?.[1] ?? []).map(Number))];
       },
     };
     if (undo === null) await goBack(saved.file, point, hands, options);
