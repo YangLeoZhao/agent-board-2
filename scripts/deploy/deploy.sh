@@ -11,7 +11,8 @@
 #   scripts/deploy/deploy.sh webhook-secret  makes the webhook secret and stores it (free)
 #   scripts/deploy/deploy.sh deploy          deploys the factory Worker
 #   scripts/deploy/deploy.sh rollout         full paired rollout (preflight, halt, drain, deploy, runner, verify, resume)
-#   scripts/deploy/deploy.sh rollback [--point <file>] [--install-by-hand]
+#   scripts/deploy/deploy.sh rollback [--point <file>] [--install-by-hand] [--database] [--without-undo] | rollback --undo [--install-by-hand]
+#   scripts/deploy/deploy.sh drill [--delete]  proves the way back on agent-board-2-drill, a Worker of its own, then deletes it
 #   scripts/deploy/deploy.sh worker-secrets  sets the owner's token hash (the command line's sign-in)
 #   scripts/deploy/deploy.sh access-secrets  sets the three Access settings, once step 1 is done
 #   scripts/deploy/deploy.sh deploy-health   deploys the health Worker, once the factory answers
@@ -819,6 +820,10 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
   rollback)
     shift
     exec node --experimental-strip-types --no-warnings scripts/deploy/rollback.ts "$@"
+    ;;
+  drill)
+    shift
+    exec node --experimental-strip-types --no-warnings scripts/deploy/drill.ts "$@"
     ;;
   deploy-health)
     # You should see "Deployed agent-board-2-health" and its schedule "*/5 * * * *". It needs the

@@ -576,13 +576,15 @@ function wranglerJSON<T>(...args: string[]): T | null {
   }
 }
 
-function deployed(): string | null {
-  const deployment = wranglerJSON<{ versions?: { version_id?: string; percentage?: number }[] }>("deployments", "status");
+// The commit Wrangler names as deployed, or null. `ask` runs a Wrangler command with --json and gives its JSON, or null:
+// scripts/deploy/drill.ts asks of its own Worker, in a directory of its own.
+export function deployedBy(ask: (...args: string[]) => unknown): string | null {
+  const deployment = ask("deployments", "status") as { versions?: { version_id?: string; percentage?: number }[] } | null;
   const versions = deployment?.versions;
   if (Array.isArray(versions) && versions.length === 1 && versions[0]?.percentage === 100) {
     const id = versions[0].version_id;
     if (typeof id === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) {
-      const version = wranglerJSON<{ resources?: { bindings?: { type?: string; name?: string; text?: string }[] } }>("versions", "view", id);
+      const version = ask("versions", "view", id) as { resources?: { bindings?: { type?: string; name?: string; text?: string }[] } } | null;
       const bindings = version?.resources?.bindings;
       const commit = Array.isArray(bindings) ? bindings.find((b) => b?.type === "plain_text" && b.name === "BUILD_COMMIT")?.text : null;
       if (typeof commit === "string" && COMMIT.test(commit)) return commit;
@@ -590,6 +592,8 @@ function deployed(): string | null {
   }
   return null;
 }
+
+const deployed = (): string | null => deployedBy(wranglerJSON);
 
 function run(command: string, args: readonly string[], cwd?: string): void {
   const child = spawnSync(command, args, { cwd, stdio: "inherit" });
