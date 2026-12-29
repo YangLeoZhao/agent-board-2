@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { OWNER_TOKEN } from "../../server/test/access.ts";
 import { readPoint } from "./point.ts";
 import { readUndo, undoFile } from "./rollback.ts";
-import { Back, NEW, OLD } from "./test/back.ts";
+import { Back, NEW, OLD, PHRASE } from "./test/back.ts";
 
 const CLI = new URL("../factory", import.meta.url).pathname;
 const run = promisify(execFile);
@@ -179,4 +179,85 @@ test("a way back that leaves the database keeps in its undo the tickets with an 
   expect(readUndo(undoFile(b.file))).toMatchObject({
     database: false, tickets: [3, 4, 5, 6], runners: [{ id: 1, name: "old", enabled: false }, { id: 2, name: "new", enabled: true }],
   });
+}, 20_000);
+
+test("an undo that stopped, then the way back", async () => {
+  const { b, phrase } = await since();
+  const first = await b.run({ input: phrase });
+  expect(first.status, first.out + first.err).toBe(0);
+  const saved = readUndo(undoFile(b.file))!;
+  // The undo stops before the database: it stays at the point, and the newer Worker is there.
+  b.platform.refuseBookmarks = true;
+  const stopped = await b.run({ args: ["--undo"], input: `go back to seq ${saved.seq}` });
+  expect(stopped.status, stopped.out + stopped.err).toBe(1);
+  expect(await b.status()).toMatchObject({ commit: NEW });
+  b.platform.refuseBookmarks = false;
+  await b.post(`/tickets/${id(b, "tickets", "first")}`, { version: 1, title: "first, edited", body: "spec" }, "PUT");
+
+  // The database that came back knows nothing of T3, T5, T6, nor that `old` was disabled: the kept undo does.
+  const again = await b.run({ input: phrase });
+  expect(again.status, again.out + again.err).toBe(0);
+  expect(listOf(again.out)).toEqual(listOf(first.out));
+  noInstall(b, again.out);
+  expect(readUndo(undoFile(b.file))).toMatchObject({
+    seq: saved.seq, tickets: [1, 3, 4, 5, 6], runners: [{ id: 1, name: "old", enabled: false }, { id: 2, name: "new", enabled: true }],
+  });
+}, 20_000);
+
+test("a number or a key's id given again", async () => {
+  const { b, phrase } = await since();
+  await b.post(`/runners/${id(b, "runners", "new", "name")}`, {}, "DELETE");
+  const first = await b.run({ input: phrase });
+  expect(first.status, first.out + first.err).toBe(0);
+  // After the way back: T5 and T6 again, T6 approved, and a key with the id of `new`.
+  for (const title of ["fifth again", "sixth again"]) await b.post("/tickets", { title, body: "spec" });
+  const sixth = b.platform.rows("SELECT id, spec_hash FROM tickets WHERE title = 'sixth again'")[0]!;
+  await b.post(`/tickets/${sixth.id}/approve`, { spec_hash: sixth.spec_hash });
+  await b.runner("newer");
+  expect(b.platform.rows("SELECT id FROM tickets WHERE title LIKE '% again' ORDER BY id")).toEqual([{ id: 5 }, { id: 6 }]);
+  expect(id(b, "runners", "newer", "name")).toBe(2);
+
+  const silent = await b.run({ input: PHRASE });
+  expect(silent.status, silent.out + silent.err).toBe(1);
+  expect(silent.err).toContain(`timed out waiting for the Worker and fresh runner reports at ${OLD} (newer(${NEW}))`);
+  expect(silent.out).not.toContain("Before you resume:");
+
+  b.after = (req) => {
+    if (new URL(req.url).pathname === "/factory") b.report("newer", OLD);
+  };
+  const again = await b.run({ input: PHRASE });
+  expect(again.status, again.out + again.err).toBe(0);
+  const list = listOf(again.out);
+  expect(list).toEqual([
+    "Before you resume:",
+    "- T1 was merged on main since: scripts/factory archive 1",
+    "- T2 was merged on main since: scripts/factory stop 2 && scripts/factory archive 2",
+    "- T3 moved on since and is built again from the start: first close its open pull request and delete its branches (factory/T3-*), or scripts/factory stop 3",
+    "- key R1 (old) was disabled since and works again: scripts/factory runner-disable 1",
+    "- key R2 (new) was added since and no longer works",
+    LAST,
+  ]);
+  expect(list.filter((l) => /T5|T6|newer|runner-disable 2/.test(l))).toEqual([]);
+}, 20_000);
+
+test("a ticket whose pull request was open at the point", async () => {
+  const b = new Back();
+  opened.push(b);
+  await b.start(true, async (b) => {
+    await b.post("/tickets", { title: "open", body: "spec" });
+    const t = b.platform.rows("SELECT id, spec_hash FROM tickets WHERE title = 'open'")[0]!;
+    await b.post(`/tickets/${t.id}/approve`, { spec_hash: t.spec_hash });
+    b.platform.rows("UPDATE tickets SET pr = 'open', pr_number = 7 WHERE id = ?", t.id!);
+  });
+  const point = readPoint(b.file);
+  if (typeof point === "string") throw new Error(point);
+  const t = id(b, "tickets", "open");
+  expect(b.platform.rows("SELECT phase, pr FROM tickets WHERE id = ?", t)).toEqual([{ phase: "build", pr: "open" }]);
+  await b.post(`/tickets/${t}/stop`);
+
+  const r = await b.run({ input: `go back to seq ${point.seq}` });
+  expect(r.status, r.out + r.err).toBe(0);
+  expect(readUndo(undoFile(b.file))).toMatchObject({ tickets: [t] });
+  expect(b.platform.rows("SELECT phase, pr FROM tickets WHERE id = ?", t)).toEqual([{ phase: "build", pr: "open" }]);
+  expect(listOf(r.out)).toEqual(["Before you resume:", LAST]);
 }, 20_000);
