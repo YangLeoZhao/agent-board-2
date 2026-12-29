@@ -12,6 +12,7 @@ import { serve, type Served } from "./serve.ts";
 export const OLD = "a".repeat(40);
 export const NEW = "b".repeat(40);
 export const PHRASE = "go back to commit aaaaaaa";
+export const DEAD = "the Worker is dead, go back to commit aaaaaaa";
 export const INSTALL = "scripts/runner-service/install.sh";
 export const WRANGLER = ["--yes", "wrangler@4.116.0", "deploy", "--var", `BUILD_COMMIT:${OLD}`];
 const DEPLOY = new URL("../deploy.sh", import.meta.url).pathname;
@@ -33,6 +34,7 @@ export class Back {
   readonly arrivals: Command[][] = [];
   readonly launchd = join(this.dir, "LaunchDaemons");
   private readonly log = join(this.dir, "commands");
+  private readonly sudoV = join(this.dir, "passwords");
   private readonly token = join(this.dir, "owner-token");
   private readonly stub = join(this.dir, "stub");
   served?: Served;
@@ -47,6 +49,8 @@ export class Back {
   missing = false;
   keep = false; // `git worktree remove` fails
   noInstall: string | undefined; // the installer's arguments, joined by spaces, that fail
+  dead = false; // the newer Worker answers a 500 until the older one is there
+  sudoMs = 0; // how long a password and an install take
   after?: ((request: Request, response: Response) => void | Promise<void>) | undefined;
 
   async start(newer = false): Promise<void> {
@@ -57,8 +61,15 @@ const { appendFileSync, mkdirSync, rmSync } = require("node:fs");
 const { basename } = require("node:path");
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
+const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.BACK_SUDO_MS));
+if (tool === "sudo" && args.join(" ") === "-v") {
+  appendFileSync(process.env.BACK_PASSWORDS, "-v\\n");
+  wait();
+  process.exit(0);
+}
 const failed = tool === "sudo" && args.join(" ") === process.env.BACK_NO_INSTALL;
 appendFileSync(process.env.BACK_LOG, JSON.stringify({ tool, args, cwd: process.cwd(), ...(failed ? { failed } : {}) }) + "\\n");
+if (tool === "sudo") wait();
 if (failed) process.exit(1);
 if (tool === "git" && args[0] === "cat-file") process.exit(Number(process.env.BACK_MISSING));
 if (tool === "git" && args[0] === "worktree" && args[1] === "add") mkdirSync(args[3]);
@@ -97,6 +108,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
         this.arrivals.push(commands);
         this.deploy(OLD);
       }
+      if (this.dead && this.commit !== OLD) return new Response("internal error", { status: 500 });
     });
   }
 
@@ -107,6 +119,11 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
 
   get commands(): Command[] {
     return existsSync(this.log) ? readFileSync(this.log, "utf8").trimEnd().split("\n").map((s) => JSON.parse(s) as Command) : [];
+  }
+
+  // How often `sudo -v` ran.
+  get passwords(): number {
+    return existsSync(this.sudoV) ? readFileSync(this.sudoV, "utf8").trimEnd().split("\n").length : 0;
   }
 
   async close(): Promise<void> {
@@ -151,8 +168,10 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
     }
   }
 
-  async run({ args = [], terminal = false, input = PHRASE }: {
-    args?: string[]; terminal?: boolean; input?: string | null;
+  // `typed`: given the output since the last line it typed, the line to type now, or null. Without it, `input` is
+  // typed at once, or at a terminal at the prompt.
+  async run({ args = [], terminal = false, input = PHRASE, env = {}, typed }: {
+    args?: string[]; terminal?: boolean; input?: string | null; env?: Record<string, string>; typed?: (out: string) => string | null;
   } = {}): Promise<{ status: number | null; out: string; err: string }> {
     const argv = ["bash", DEPLOY, "rollback", ...args];
     const [command, commandArgs] = terminal
@@ -163,25 +182,29 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
         ...process.env, PATH: `${this.dir}:${process.env.PATH}`, HOME: this.dir, TMPDIR: this.dir,
         BACK_LOG: this.log, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
         BACK_KEEP: String(Number(this.keep)), BACK_NO_INSTALL: this.noInstall ?? "",
+        BACK_PASSWORDS: this.sudoV, BACK_SUDO_MS: String(this.sudoMs),
         FACTORY_URL: this.served!.url, FACTORY_TOKEN_FILE: this.token, FACTORY_RECOVERY_DIR: this.points,
         DEPLOY_WAIT_S: "0.35", ROLLOUT_POLL_S: "0.025", ROLLOUT_RUNNER_WAIT_S: "0.35",
         ROLLOUT_DEVIN_PLIST: join(this.launchd, "com.agentboard2.devin.plist"), ROLLOUT_LAUNCHD_DIR: this.launchd,
+        ROLLBACK_DEAD_S: "0.1", ...env,
       },
       timeout: 5_000,
     });
-    let out = "", err = "", sent = false;
+    let out = "", err = "", since = 0;
+    const type = typed ?? (terminal ? (o: string) => o.includes("to confirm:") ? input ?? "" : null : undefined);
     child.stdout.on("data", (d) => {
       out += String(d);
-      if (terminal && !sent && out.includes("to confirm:")) {
-        sent = true;
-        child.stdin.write(`${input ?? ""}\n`);
+      const line = type?.(out.slice(since));
+      if (line !== null && line !== undefined) {
+        since = out.length;
+        child.stdin.write(`${line}\n`);
       }
     });
     child.stderr.on("data", (d) => { err += String(d); });
     child.stdin.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "EPIPE") throw error;
     });
-    if (!terminal) child.stdin.end(input === null ? undefined : `${input}\n`);
+    if (!terminal && typed === undefined) child.stdin.end(input === null ? undefined : `${input}\n`);
     const status = await new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", resolve);
