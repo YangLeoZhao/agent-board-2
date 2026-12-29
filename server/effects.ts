@@ -127,8 +127,9 @@ async function call(x: Ctx, e: EffectRow, giveUp: boolean): Promise<Event | null
     case "UpdateBranch": {
       const p = e.payload;
       if (giveUp) {
+        // The update may have been made all the same, and its answer lost: a new head may be the factory's own (T398).
         const o = await gh.observePr(ticket(x, p.ticket).pr_number!);
-        return { kind: "BranchAnswered", payload: { ticket: p.ticket, outcome: "error", sha: null, observation: o } };
+        return { kind: "BranchAnswered", payload: { ticket: p.ticket, outcome: "error", sha: null, observation: o, own_update: true } };
       }
       const go = (): void => {
         if (!halted(x)) return;

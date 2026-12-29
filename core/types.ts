@@ -507,10 +507,14 @@ export interface EventPayloads {
   // from GitHub, by observation (§3.8)
   // `reviewer`: there only with a head that is not the ticket's, the runner of the ticket's last lease
   // (server/observer.ts prObserved). The push may be its own, so the head is taken for that runner's (T300).
-  PrObserved: Observation & { reviewer?: RunnerId };
+  // `own_update`: there only with a head that is not the ticket's, when the ticket's last branch answer named that
+  // head, or was given up on and no lease is named (prObserved). The head may be the factory's own merge of main,
+  // so its builder is kept (T398).
+  PrObserved: Observation & { reviewer?: RunnerId; own_update?: true };
   MainObserved: { main_sha: Sha; ci: ObservedCiState };
   // answers to effects (server/effects.ts)
-  BranchAnswered: { ticket: TicketId; outcome: BranchOutcome; sha: Sha | null; observation: Observation };
+  // `own_update`: the server gave up on the update (effects.ts), which GitHub may have made all the same (T398).
+  BranchAnswered: { ticket: TicketId; outcome: BranchOutcome; sha: Sha | null; observation: Observation; own_update?: true };
   MergeAnswered: { ticket: TicketId; outcome: MergeOutcome; merge_sha: Sha | null; observation: Observation | null };
   EffectFailed: { effect: EffectId; kind: EffectKind; code: string };
   // from the server itself

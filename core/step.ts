@@ -779,13 +779,15 @@ class Ctx {
         t = { ...t, merge_sha: x.merge_sha! };
         break;
       // The factory's own merge of main keeps who built the head, also when it changed the diff. A reading names the
-      // runner of the ticket's last lease when it sees a push that may be its own; any unnamed push is nobody's.
+      // runner of the ticket's last lease when it sees a push that may be its own; else a head that may be the
+      // factory's own merge of main (`own_update`, T398) keeps the builder; any other push is nobody's.
       case "OtherPush":
         if (x.reading?.action === "OtherPush") {
           const e = this.e;
           const merged = e.kind === "BranchAnswered" && e.payload.outcome === "updated" && e.payload.sha === x.reading.head_sha;
           const runner = e.kind === "PrObserved" ? e.payload.reviewer : e.kind === "JobReported" ? e.payload.observation?.reviewer : undefined;
-          const built_by = merged ? t.built_by : runner ?? null;
+          const own = (e.kind === "BranchAnswered" || e.kind === "PrObserved") && e.payload.own_update === true;
+          const built_by = merged ? t.built_by : runner ?? (own ? t.built_by : null);
           t = { ...t, ...newHead(x.reading.head_sha, x.reading.diff_fp), built_by };
         }
         break;

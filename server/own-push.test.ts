@@ -555,3 +555,156 @@ describe("a build report names a later push, and a late reading grants no lease 
     expect(w.github.calls.slice(calls).filter((c) => c.method === "observePr")).toEqual([{ method: "observePr", arg: s.pr }]);
   });
 });
+
+describe("a branch update that got no answer is read as one (T398)", () => {
+  const m1 = sha("m1");
+
+  // Runner 2 approves runner 1's change; main moves, and the factory asks GitHub to merge it into the branch.
+  async function toUpdate(): Promise<Story> {
+    const s = await Story.start();
+    const { w } = s;
+    w.github.prOf.set(s.t, s.pr);
+    expect(await s.reviewed("approve")).toEqual({ accepted: true });
+    w.github.main = { main_sha: m1, ci: "pass" };
+    await w.send("MainObserved", w.github.main, "github");
+    await w.send("PrObserved", w.sync(s.t, { behind_by: 1, main_sha: m1 }), "github");
+    expect(w.effect("UpdateBranch")).toMatchObject([{ state: "pending" }]);
+    return s;
+  }
+
+  // GitHub's PR after the factory's merge of main, which changed the diff.
+  const updated = (s: Story, head = sha("h2")): Observation => {
+    const o = { ...s.w.github.pr(s.pr), head_sha: head, diff_fp: fp(head), behind_by: 0, main_sha: m1, ci: { sha: head, state: "pending" as const, runs: [] } };
+    s.w.github.prs.set(s.pr, o);
+    return o;
+  };
+
+  // Every call fails until the server gives up, and answers with what it reads then.
+  async function givenUp(s: Story): Promise<void> {
+    const { w } = s;
+    const answers = w.events("BranchAnswered").length;
+    w.github.failures.updateBranch = 100;
+    for (let i = 0; i < 10 && w.events("BranchAnswered").length === answers; i++) {
+      await w.alarm();
+      w.clock.advance(MIN);
+    }
+    delete w.github.failures.updateBranch;
+    expect(w.events("BranchAnswered").slice(answers)).toMatchObject([{ payload: { outcome: "error", sha: null, own_update: true } }]);
+  }
+
+  // A reading of `head` as prObserved makes it now.
+  const read = (s: Story, head: string) => prObserved(s.w.db, s.w.ticket(s.t), { ...s.w.github.pr(s.pr), head_sha: sha(head), diff_fp: fp(head) });
+
+  test("given up on, and the head is the update: runner 1 is refused, runner 2 reviews, and the log rebuilds", async () => {
+    const s = await toUpdate();
+    updated(s);
+    await givenUp(s);
+    expect(s.w.events("BranchAnswered").at(-1)!.actions).toContain("OtherPush");
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 1 });
+    await s.w.ciPass(s.t);
+    expect(s.w.ticket(s.t).phase).toBe("review");
+    await s.refused(1);
+    expect(await s.lease(2)).toMatchObject({ kind: "review", head_at_lease: sha("h2") });
+    expect(await s.rebuilt()).toBe(dump(s.w.db));
+  });
+
+  test("given up on, and the head is the update: a later reading of another head names nobody", async () => {
+    const s = await toUpdate();
+    updated(s);
+    await givenUp(s);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 1 });
+    for (const k of ["own_update", "reviewer"]) expect(read(s, "h3")).not.toHaveProperty(k);
+  });
+
+  test("GitHub's own error, with another head: nobody's, and runner 1 may review it", async () => {
+    const s = await toUpdate();
+    updated(s);
+    s.w.github.branch = { outcome: "error", sha: null };
+    await s.w.alarm();
+    const answer = s.w.events("BranchAnswered").at(-1)!;
+    expect(answer).toMatchObject({ payload: { outcome: "error", observation: { head_sha: sha("h2") } } });
+    expect(answer.payload).not.toHaveProperty("own_update");
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: null });
+    await s.w.ciPass(s.t);
+    expect(await s.lease(1)).toMatchObject({ kind: "review", head_at_lease: sha("h2") });
+  });
+
+  test("prObserved after GitHub's error, then an update given up on, both with the old head: another head is the update's", async () => {
+    const s = await toUpdate();
+    const { github } = s.w;
+    // GitHub answers the first call with its error; the update asked again fails until the server gives up.
+    github.failures.updateBranch = 100;
+    vi.spyOn(github, "updateBranch").mockImplementationOnce(async () => ({ outcome: "error", sha: null, observation: structuredClone(github.pr(s.pr)) }));
+    await s.w.alarm();
+    expect(s.w.events("BranchAnswered").map((e) => e.payload)).toEqual([expect.not.objectContaining({ own_update: true })]);
+    await givenUp(s);
+    expect(s.w.ticket(s.t).head_sha).toBe(sha("h1"));
+    expect(read(s, "h2")).toMatchObject({ head_sha: sha("h2"), own_update: true });
+    expect(read(s, "h2")).not.toHaveProperty("reviewer");
+    expect(read(s, "h1")).not.toHaveProperty("own_update");
+  });
+
+  test("prObserved after an update answered with a head GitHub did not show yet: that head is the update's, any other nobody's", async () => {
+    const s = await toUpdate();
+    const old = s.w.github.pr(s.pr);
+    await s.w.send("BranchAnswered", { ticket: s.t, outcome: "updated", sha: sha("h2"), observation: old }, "github");
+    expect(s.w.ticket(s.t).head_sha).toBe(sha("h1"));
+    expect(read(s, "h2")).toMatchObject({ own_update: true });
+    expect(read(s, "h2")).not.toHaveProperty("reviewer");
+    for (const k of ["own_update", "reviewer"]) expect(read(s, "h3")).not.toHaveProperty(k);
+  });
+
+  test.each(["error", "conflict"] as const)("prObserved after GitHub's answer %s with the old head: another head is nobody's", async (outcome) => {
+    const s = await toUpdate();
+    s.w.github.branch = { outcome, sha: null };
+    await s.w.alarm();
+    expect(s.w.events("BranchAnswered").at(-1)).toMatchObject({ payload: { outcome, observation: { head_sha: sha("h1") } } });
+    for (const k of ["own_update", "reviewer"]) expect(read(s, "h2")).not.toHaveProperty(k);
+  });
+
+  test("prObserved after updates given up on, then a later lease: another head is that lease's runner's, not the update's", async () => {
+    const s = await toUpdate();
+    while (s.w.ticket(s.t).phase === "merge") await givenUp(s);
+    expect(s.w.ticket(s.t)).toMatchObject({ phase: "parked", head_sha: sha("h1") });
+    expect(read(s, "h2")).toMatchObject({ own_update: true });
+    await s.w.approve(s.t);
+    expect(await s.lease(3)).toMatchObject({ kind: "build", head_at_lease: sha("h1") });
+    expect(read(s, "h2")).toMatchObject({ reviewer: 3 });
+    expect(read(s, "h2")).not.toHaveProperty("own_update");
+  });
+
+  test("prObserved after the ticket's head moved on from the update given up on: another head is nobody's", async () => {
+    const s = await toUpdate();
+    updated(s);
+    await givenUp(s);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 1 });
+    await s.w.ciPass(s.t);
+    await s.lease(2);
+    expect(await s.reviewed("changes")).toEqual({ accepted: true });
+    const b = await s.lease(1);
+    expect(b).toMatchObject({ kind: "build", head_at_lease: sha("h2") });
+    updated(s, sha("h3"));
+    expect(await s.report(b.job, b.token, { pushed: sha("h3"), pr_number: s.pr, failed_step: null, note: null, usage: null, leak: false }, 1)).toEqual({ accepted: true });
+    await s.w.ciPass(s.t);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h3"), built_by: 1 });
+    expect(s.w.events("BranchAnswered").at(-1)!.payload).toMatchObject({ own_update: true, observation: { head_sha: sha("h2") } });
+    for (const k of ["own_update", "reviewer"]) expect(read(s, "h4")).not.toHaveProperty(k);
+  });
+
+  test("prObserved after updates given up on with the old head, then a build that pushed and was read: another head is nobody's", async () => {
+    const s = await toUpdate();
+    while (s.w.ticket(s.t).phase === "merge") await givenUp(s);
+    const answer = s.w.events("BranchAnswered").at(-1)!;
+    expect(answer).toMatchObject({ payload: { own_update: true, observation: { head_sha: sha("h1") } } });
+    expect(answer.actions).not.toContain("OtherPush");
+    await s.w.approve(s.t);
+    const b = await s.lease(3);
+    expect(b).toMatchObject({ kind: "build", head_at_lease: sha("h1") });
+    s.push(sha("h3"));
+    expect(await s.report(b.job, b.token, { pushed: sha("h3"), pr_number: s.pr, failed_step: null, note: null, usage: null, leak: false }, 3)).toEqual({ accepted: true });
+    await s.w.ciPass(s.t);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h3"), built_by: 3 });
+    expect(s.w.events("BranchAnswered").at(-1)).toEqual(answer);
+    for (const k of ["own_update", "reviewer"]) expect(read(s, "h4")).not.toHaveProperty(k);
+  });
+});
