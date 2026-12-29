@@ -16,15 +16,19 @@
 // leased to that runner and a `config-mismatch` fault is raised on `J<id>` naming both.
 import { FINDINGS_MAX } from "../core/outside.ts";
 import type {
-  BuildResult, ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
+  BuildResult, ChangedFile, EventPayloads, EventRejection, Expect, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
   Observation, ReportReply, ReportRefusal, ReportRequest, ReviewResult, RunnerId, RunnerRow, Sha, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
 import { isSealedLeak, mayTake, takesJobs } from "../core/step.ts";
 import { WORK_DROPPED, isWork, workOr } from "../core/work.ts";
+import { readOrder, waitsFor } from "./after.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
+import { EXPECTS_RETRY_MS, asks, missingAt, missingOf } from "./expects.ts";
+import { missingDetail } from "./faults.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
+import { logError } from "./log.ts";
 import { prObserved } from "./observer.ts";
 import type { Sql, SqlRow } from "./sql.ts";
 import { byId, factoryRow, preview, row, type Incoming } from "./store.ts";
@@ -109,11 +113,21 @@ export async function keyRunner(db: Sql, req: Request): Promise<RunnerRow | null
   return found;
 }
 
+// What is known of a queued job's expects of main (server/expects.ts), on the main they are read at: being read, found
+// right, or unread for a failure, until when the job waits before they are read again.
+type Look =
+  | { readonly state: "reading" | "fits"; readonly main: Sha }
+  | { readonly state: "unread"; readonly main: Sha; readonly until: Ts };
+
 export class RunnerApi {
   private readonly f: Factory;
   // The expiry of the GitHub token each live lease token was last given (`forgetEnded`).
   // Lost on a restart, after which the next heartbeat hands over a fresh one.
   readonly expires = new Map<number, Ts>();
+  // Each queued job's look at what its ticket expects of main, until the job leaves the line. Lost on a restart, after
+  // which the files are read again.
+  private readonly looks = new Map<JobId, Look>();
+  private readings = 0; // the readings of expects that have ended
 
   constructor(f: Factory) {
     this.f = f;
@@ -227,10 +241,12 @@ export class RunnerApi {
     if (limited) return noContent();
     const until = this.now() + LEASE_WAIT_MS;
     for (;;) {
+      const ended = this.readings;
       const grant = await this.grant(r.id, configHash, by);
       if (grant !== null) return json(200, grant);
       if (this.now() >= until) return noContent();
-      await this.f.changed(until);
+      // A reading that ended after the look at the line, before this wait, woke no one: the line is looked at again.
+      if (this.readings === ended) await this.f.changed(until);
     }
   }
 
@@ -246,12 +262,20 @@ export class RunnerApi {
   // anyway (the preview below), so this filter only saves the preview and states the order. Reviews first: a review is short, and its ticket is one step
   // from the queue. The GitHub token is made before the lease is, so a failure to
   // make one spends no lease. A job another runner's unseen push may stand behind waits for a reading of its PR (T348).
+  // A job whose ticket expects something of main is leased only on a main found to have it (`fits`), and main is
+  // compared again once the token is made.
   private async grant(runner: RunnerId, configHash: Hash, by: Ts): Promise<LeaseGrant | null> {
     const { db, env, github } = this.f.x;
     if (factoryRow(db).main_sha === null) return null; // a grant names main's head: none before main is first read
     const me = row<RunnerRow>(db, "runners", runner)!;
-    const queued = Object.values(byId<JobRow>(db, "jobs", "state = 'queued'"))
-      .filter((j) => mayTake(me, j, row<TicketRow>(db, "tickets", j.ticket_id)!));
+    // The queued jobs' tickets by one read, and the tickets that name others with those they name by `readOrder`, once for
+    // the whole request: a build that waits for other tickets is passed over unpreviewed, as `step` refuses it (T375).
+    const tickets = byId<TicketRow>(db, "tickets", "id IN (SELECT ticket_id FROM jobs WHERE state = 'queued')");
+    const order = readOrder(db);
+    const inLine = byId<JobRow>(db, "jobs", "state = 'queued'");
+    for (const id of this.looks.keys()) if (inLine[id] === undefined) this.looks.delete(id);
+    const queued = Object.values(inLine)
+      .filter((j) => mayTake(me, j, tickets[j.ticket_id]!) && waitsFor(order, j.ticket_id).length === 0);
     queued.sort((a, b) => (a.kind === b.kind ? a.created_seq - b.created_seq : a.kind === "review" ? -1 : 1));
     let job: JobRow | undefined;
     for (const j of queued) {
@@ -267,13 +291,16 @@ export class RunnerApi {
         if (this.now() > by) return null;
         if (this.f.owesReading(j.ticket_id, runner)) continue;
       }
+      if (!this.fits(j)) continue;
       job = j;
       break;
     }
     if (job === undefined) return null;
     const grant = await github.mintToken(job.kind);
-    // The token, the head and main as they are now: the job may have gone while the token was made.
+    // The token, the head and main as they are now: the job may have gone, or main moved, while the token was made.
     const e = this.leaseEvent(job, runner);
+    const main = (e.payload as EventPayloads["LeaseGranted"]).main_sha;
+    if (!this.fitsOn(job, main)) return this.grant(runner, configHash, by);
     if ((await this.f.submit(e)).rejected !== null) return this.grant(runner, configHash, by);
     const j = row<JobRow>(db, "jobs", job.id)!;
     this.expires.set(j.token!, grant.expires);
@@ -281,6 +308,68 @@ export class RunnerApi {
       job: j.id, token: j.token!, kind: j.kind, inputs: j.inputs, head_at_lease: j.head_at_lease,
       main_sha: (e.payload as EventPayloads["LeaseGranted"]).main_sha!, github: grant, heartbeat_s: env.config.timers.heartbeat_s,
     };
+  }
+
+  // ------------------------------------------------------------ what a ticket expects of main
+
+  // Whether the queued job may be leased on main as it is now: its ticket expects nothing of main, or main was found to
+  // have it. Else the files are read beside the requests, once however many ask, and the job is passed over until the
+  // reading ends; one that failed is read again EXPECTS_RETRY_MS later. With no way to read files, nothing is looked at.
+  private fits(j: JobRow): boolean {
+    const { db, files } = this.f.x;
+    const t = row<TicketRow>(db, "tickets", j.ticket_id)!;
+    const expects = asks(j, t);
+    if (expects.length === 0 || files === undefined) return true;
+    const main = factoryRow(db).main_sha!;
+    const look = this.looks.get(j.id);
+    if (look?.state === "fits" && look.main === main) return true;
+    if (look?.state === "reading" || (look?.state === "unread" && this.now() < look.until)) return false;
+    this.looks.set(j.id, { state: "reading", main });
+    this.f.aside(() => this.read(j, t.id, main, expects));
+    return false;
+  }
+
+  // Whether the chosen job may still be leased on `main`, the main its lease names.
+  private fitsOn(j: JobRow, main: Sha | null): boolean {
+    const t = row<TicketRow>(this.f.x.db, "tickets", j.ticket_id)!;
+    if (asks(j, t).length === 0 || this.f.x.files === undefined) return true;
+    const look = this.looks.get(j.id);
+    return look?.state === "fits" && look.main === main;
+  }
+
+  // Reads the files `expects` names at `main`. All there: the job is right on that main. Something missing: the server
+  // stops the ticket, if the job is still in line and main has not moved, and the owner's alarm is raised at once;
+  // otherwise it is read again at the next look. A reading that fails is no missing file: the job waits a minute.
+  private async read(j: JobRow, ticket: TicketId, main: Sha, expects: readonly Expect[]): Promise<void> {
+    const { db, files } = this.f.x;
+    let missing: Expect[];
+    try {
+      missing = await missingAt(files!, main, expects);
+    } catch (err) {
+      logError("expects", err);
+      this.looks.set(j.id, { state: "unread", main, until: this.now() + EXPECTS_RETRY_MS });
+      this.readings += 1;
+      return;
+    }
+    if (missing.length === 0) this.looks.set(j.id, { state: "fits", main });
+    else this.looks.delete(j.id);
+    this.readings += 1;
+    if (missing.length === 0) return;
+    const stop = await this.f.submit((): Incoming | null => {
+      const inLine = row<JobRow>(db, "jobs", j.id);
+      if (inLine?.state !== "queued" || factoryRow(db).main_sha !== main) return null;
+      return { ts: this.now(), actor: "server", ticket_id: null, dedup: null, kind: "Stopped", payload: { ticket, missing } };
+    });
+    if (stop === null || stop.rejected !== null) return;
+    await this.f.submit((): Incoming | null => {
+      const shown = missingOf(db, row<TicketRow>(db, "tickets", ticket)!);
+      const open = db.exec("SELECT 1 FROM faults WHERE class = 'after' AND subject = ? AND resolved_seq IS NULL", [`T${ticket}`]).length > 0;
+      if (shown.length === 0 || open) return null;
+      return {
+        ts: this.now(), actor: "server", ticket_id: null, dedup: null, kind: "FaultRaised",
+        payload: { class: "after", subject: `T${ticket}`, detail: missingDetail(ticket, shown) },
+      };
+    });
   }
 
   // ------------------------------------------------------------ heartbeat

@@ -9,7 +9,7 @@
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
 // the required seats is logged when taken only (`setSeats`).
 import { CAPS } from "../core/door.ts";
-import { mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
+import { MAX_AFTER, MAX_EXPECTS, expectsOk, mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
 import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Config, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
@@ -19,9 +19,12 @@ import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
+import { lacks, missingOf } from "./expects.ts";
 import { OUTSIDE_WAIT_MS, faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
-import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
+import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, positive, shaped, text, type Check } from "./http.ts";
+import { afterWait, readOrder, type Order } from "./after.ts";
+import { scrubText, shown } from "./log.ts";
 import { holdsBy, pausedDetail, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Holds, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
@@ -68,11 +71,34 @@ const lane: Check = (v) => typeof v === "string" && LANE.test(v);
 const can: Check = (v) => list((x) => typeof x === "string" && CAPABILITY.test(x))(v) && (v as unknown[]).length > 0 && new Set(v as unknown[]).size === (v as unknown[]).length;
 // An optional field goes into the event only when it was sent.
 const opt = (b: Record<string, unknown>, k: string) => (b[k] === undefined ? {} : { [k]: b[k] });
+// The tickets a ticket comes after, sorted: the same list in another order is the same request.
+const afterList = list(positive);
+const sortedAfter = (b: Record<string, unknown>) => (b.after === undefined ? {} : { after: [...(b.after as number[])].sort((x, y) => x - y) });
+function refuseAfter(b: Record<string, unknown>): string | null {
+  const after = (b.after ?? []) as number[];
+  return after.length > MAX_AFTER || new Set(after).size !== after.length ? `after: at most ${MAX_AFTER} tickets, each once` : null;
+}
+// What main must hold before the ticket is built: each a path and a line in it, or the path alone (its text left out,
+// null in the event). Left out of an edit, the ticket's stays.
+const expectsList = list(shaped({ path: text, text: maybe(text) }, ["text"]));
+const expectsOf = (b: Record<string, unknown>) =>
+  b.expects === undefined ? {} : { expects: (b.expects as { path: string; text?: string | null }[]).map((x) => ({ path: x.path, text: x.text ?? null })) };
+// Its words stand in rows, alarms and the page, and stay in the log: what server/log.ts would scrub or not show is
+// refused here, by its own rules, and no refusal repeats the value. Entries are counted from 1.
+function refuseExpects(b: Record<string, unknown>): string | null {
+  const { expects = [] } = expectsOf(b);
+  if (!expectsOk(expects)) return `expects: at most ${MAX_EXPECTS} files, each by its path in the repository, up to 200 letters, with a text of one line, up to 200 letters, or none`;
+  const fields = expects.flatMap((x, i) => [[`the path of entry ${i + 1}`, x.path], [`the text of entry ${i + 1}`, x.text ?? ""]] as const);
+  for (const [name, value] of fields) if (scrubText(value) !== value) return `expects: ${name} looks like a credential or an address: name something else`;
+  for (const [name, value] of fields) if (shown(value, Infinity, " ").text !== value) return `expects: ${name} has a character that is not seen, a tab or a line break`;
+  return null;
+}
+const refuseTicket = (b: Record<string, unknown>) => refuseAfter(b) ?? refuseExpects(b);
 const COMMANDS: readonly Command[] = [
-  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag }, ["lane", "hard"]),
-    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard") } }) },
-  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane, hard: flag }, ["lane", "hard"]),
-    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard") } }) },
+  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicket,
+    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b), ...expectsOf(b) } }) },
+  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicket,
+    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b), ...expectsOf(b) } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/approve$/, ticket: true, body: shaped({ spec_hash: text }),
     build: (id, b) => ({ kind: "Approved", payload: { ticket: id, spec_hash: b.spec_hash as string } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/stop$/, ticket: true, body: none,
@@ -195,18 +221,23 @@ async function setSeats(f: Factory, actor: Actor, req: Request): Promise<Respons
 interface Enabled {
   readonly runners: readonly RunnerRow[];
   readonly holds: Holds;
+  readonly order: () => Order;
 }
 
 // Every enabled runner, and what holds each back (server/pause.ts holdsBy). The open faults are read at the first use of
-// `holds`, so a read in which no ticket waits for a runner reads them not at all.
+// `holds`, so a read in which no ticket waits for a runner reads them not at all. So are the tickets that come after
+// others (server/after.ts readOrder), at the first ticket with a list whose build waits.
 function enabledRunners(db: Sql): Enabled {
   let holds: Holds | null = null;
+  let order: Order | null = null;
   return {
     runners: Object.values(byId<RunnerRow>(db, "runners", "enabled = 1")),
     holds: (r) => (holds ??= holdsBy(Object.values(byId<FaultRow>(db, "faults", "resolved_seq IS NULL"))))(r),
+    order: () => (order ??= readOrder(db)),
   };
 }
 
+// A queued build that waits for tickets says for whom (server/after.ts afterWait), after a halt and before any runner.
 // A queued job no free runner may take waits on runner:paused, seen or not (T302): on the paused runners whose unpause
 // would free it, or on those open alarms hold (server/pause.ts pausedDetail). `waitingOn` is told of the runners seen
 // within ONLINE_MS only.
@@ -220,6 +251,11 @@ function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: Enabled, now
   }
   const seen = enabled.runners.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
   const w = waitingOn(t, f, job, seen);
+  // Stopped by the server, as main lacks what the ticket expects (server/expects.ts): says what, while it still expects it.
+  const missing = missingOf(db, t);
+  if (missing.length > 0) return { ...t, waiting: { on: w.on, detail: `main lacks ${lacks(missing)}` } satisfies Waiting };
+  const after = w.on.startsWith("runner:") && t.phase === "build" && t.after.length > 0 ? afterWait(enabled.order(), t.id) : null;
+  if (after !== null) return { ...t, waiting: after };
   const paused = w.on.startsWith("runner:") ? pausedDetail(enabled.holds, job!, t, enabled.runners) : null;
   if (paused !== null) return { ...t, waiting: { on: "runner:paused", detail: paused } satisfies Waiting };
   // #201: an owner wait whose diff no reading could vouch for says so, as its open fault does.

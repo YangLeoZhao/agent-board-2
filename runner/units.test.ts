@@ -22,6 +22,7 @@ import { main, readCommit, sleep } from "./main.ts";
 import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
 import { HttpServer } from "./server.ts";
 import { parseNote } from "../server/diagnose.ts";
+import { ADDRESS, INSTALLATION } from "../server/test/disguised.ts";
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
 index 1..2 100644
@@ -712,6 +713,63 @@ describe("CI log streaming, scrubbing, and caps", () => {
     });
     expect(noDelimOut).not.toContain(secret.slice(12));
     expect(noDelimOut).toContain("[REDACTED]DONE");
+  });
+
+  test("scrubSecrets takes out a token by how it begins, to its end, and leaves the rest of the server's rule", () => {
+    const body = "MadeUp0Body1.with_dots~and+eq=sign-x";
+    for (const begin of ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "cog_"]) {
+      for (const end of ["", " next", "\nnext", "/path", '"', "'", ",", ".", ". Next"]) {
+        expect(scrubSecrets(`token ${begin}${body}${end}`, []), `${begin} before ${JSON.stringify(end)}`).toBe(`token [REDACTED]${end}`);
+      }
+    }
+    const line = `FAIL expected ${ADDRESS} got Bearer of news for ghs_name in a.b.c\n`;
+    expect(scrubSecrets(line, [])).toBe(line);
+  });
+
+  test("readScrubbedTail finds an installation token however the log arrives", async () => {
+    const enc = new TextEncoder();
+    const read = (chunks: readonly string[], maxReadBytes = 256 * 1024) =>
+      readScrubbedTail(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            for (const chunk of chunks) c.enqueue(enc.encode(chunk));
+            c.close();
+          },
+        }),
+        { maxReadBytes, tailBytes: 128 * 1024, secrets: [] },
+      );
+
+    // Divided at every place between two chunks.
+    const line = `auth ${INSTALLATION} done\n`;
+    for (let i = 1; i < line.length; i++) {
+      expect(await read([line.slice(0, i), line.slice(i)]), `divided at ${i}`).toBe("auth [REDACTED] done\n");
+    }
+
+    // At the end of a line of 65,000 characters or more with no newline, with more or less after it.
+    for (const more of [0, 250, 500]) {
+      const lead = `${"x".repeat(65_000 + more)} `;
+      for (let after = 0; after <= 300; after++) {
+        const rest = ` ${"z".repeat(after)}`;
+        const out = await read([lead + INSTALLATION + rest]);
+        expect(out.length, `${more} more, ${after} after`).toBe(lead.length + "[REDACTED]".length + rest.length);
+        expect(out.slice(lead.length - 10), `${more} more, ${after} after`).toBe(`${lead.slice(-10)}[REDACTED]${rest}`);
+      }
+    }
+
+    // Cut by the read limit at each place: what is left of the token is taken out once it could be a token at all.
+    const start = "auth ".length;
+    const shortest = INSTALLATION.slice(0, 24); // `ghs_` and the 20 characters a token has at least
+    for (let limit = 0; limit <= line.length; limit++) {
+      const kept = limit - start;
+      let expected: string;
+      if (kept < shortest.length) expected = line.slice(0, limit);
+      else if (kept <= INSTALLATION.length) expected = `auth [REDACTED]${INSTALLATION[kept - 1] === "." ? "." : ""}`;
+      else expected = `auth [REDACTED]${line.slice(start + INSTALLATION.length, limit)}`;
+      if (limit < line.length) expected += "\n[CI log truncated at read limit]";
+      const out = await read([line], limit);
+      expect(out, `cut at ${limit}`).toBe(expected);
+      expect(out).not.toContain(shortest);
+    }
   });
 
   test("tailUtf8 never splits a multi-byte UTF-8 character", () => {

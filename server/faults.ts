@@ -2,13 +2,16 @@
 // time: which faults to raise, which to resolve, and when an alert is due again.
 // The server turns them into FaultRaised and FaultResolved events (server/do.ts).
 import type {
-  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, ProposalReason, ProposalRow, RunnerId, RunnerRow, Seq, TicketId,
+  Config, EffectRow, EventPayloads, Expect, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, ProposalReason, ProposalRow, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
 import { mayTake, needs, ownWork } from "../core/step.ts";
 import { OUTSIDE, type Seat } from "../core/ticket.ts";
+import type { St } from "../core/order.ts";
+import { blockedBy, couldStart, NO_ORDER, STANDS, unseen, waiting as waitingFor, waitsFor, type Order } from "./after.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
+import { lacks } from "./expects.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
 import { shown } from "./log.ts";
 import { pausedFor } from "./pause.ts";
@@ -49,6 +52,11 @@ export interface Tables {
   readonly failedParks?: readonly FailedPark[];
   // The costliest database calls since the previous sweep (#292, sql.ts timedSql).
   readonly calls?: DbCalls;
+  readonly order?: Order; // the tickets that come after others, and those they name (server/after.ts readOrder)
+  // When the ticket was first leased since its last approval, or since the doctor's door started it again; null if not yet.
+  readonly begun?: (ticket: TicketId) => Ts | null;
+  // What main lacked when the server stopped the ticket, of what it still expects, shown clean (server/expects.ts missingOf).
+  readonly missing?: (t: TicketRow) => readonly Expect[];
 }
 
 // The tripwire (#259): this many tickets in a row parked by a failed job (BuildFail, BuildEnvFail or ReviewEnvFail), with no build
@@ -107,11 +115,15 @@ const paused = (j: JobRow, t: TicketRow, v: Tables): boolean => pausedFor(j, t, 
 // The ticket's queued jobs (`jobs` holds the queued ones; the filter says so).
 const queuedJobs = (t: TicketRow, v: Tables): JobRow[] => v.jobs.filter((j) => j.ticket_id === t.id && j.state === "queued");
 
+// A build that waits for tickets wants no runner (server/after.ts).
+const waitsForTickets = (t: TicketRow, v: Tables): boolean => t.phase === "build" && !couldStart(v.order ?? NO_ORDER, t.id);
+
 // When the ticket last moved: its last event, or a later one filed under another ticket that changed its phase or
-// made its queued job (SeatsSet, Resumed, the merge slot let go).
+// made its queued job (SeatsSet, Resumed, the merge slot let go), or the last merge of those it names.
 const lastMove = (t: TicketRow, v: Tables): { readonly seq: Seq; readonly ts: Ts } => {
   const own = v.lastEvent(t.id);
-  const seq = Math.max(t.phase_seq, ...v.jobs.filter((j) => j.ticket_id === t.id).map((j) => j.created_seq));
+  const merged = t.after.flatMap((d) => (v.order?.tickets[d]?.phase === "merged" ? [v.order.tickets[d].phase_seq] : []));
+  const seq = Math.max(t.phase_seq, ...v.jobs.filter((j) => j.ticket_id === t.id).map((j) => j.created_seq), ...merged);
   return seq > own.seq ? { seq, ts: v.ts(seq) } : own;
 };
 
@@ -299,6 +311,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
         .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, pr: t.pr_number, merge_sha: t.merge_sha }, since: t.phase_seq })),
     ended: "ack",
   },
+  // A build that waits for tickets is not stuck: it wants no runner, and its hour runs from the last merge it waited for.
   // A ticket whose job waits in line while a runner that may take it holds another lease is not stuck:
   // its queue is moving (T86). A runner of another lane does not count (#337). Nor is one in review for
   // seats outside alone: it waits for their reviewer, of whom `no-review` speaks (T206). Nor is one whose job only
@@ -309,7 +322,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       v.factory.halted
         ? []
         : v.tickets
-            .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && stoodStill(t, v, now, timers.stuck_s * 1000))
+            .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && !waitsForTickets(t, v) && stoodStill(t, v, now, timers.stuck_s * 1000))
             .filter((t) => !queuedJobs(t, v).some((j) =>
               paused(j, t, v) || v.runners.some((r) => v.holders.includes(r.id) && r.paused_since === null && mayTake(r, j, t))))
             .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
@@ -375,12 +388,145 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       return f.detail.reason === "breaker" ? v.factory.door !== "breaker" : f.acked_seq !== null;
     },
   },
-  // A ticket waits for one that stands still, or waits too long. Nothing raises it yet, so it ends at once.
+  // A build waits for tickets (server/after.ts), and one of them stands still, or main does not show its merge, or it
+  // waits too long; or a build was about to start and main lacks what its ticket expects (server/expects.ts), raised at
+  // once by the server's stop, and by the sweep while it holds. `kind` says which. One without a kind, raised before
+  // these, ends at once.
   after: {
-    raise: () => [],
-    ended: () => true,
+    raise: (v, now) => {
+      const o = v.order ?? NO_ORDER;
+      return [...blocksRaise(v, o, now), ...unseenRaise(v, o, now), ...longRaise(v, o, now), ...missingRaise(v)];
+    },
+    ended: (f, v, now) => {
+      const o = v.order ?? NO_ORDER;
+      const id = Number.isSafeInteger(f.detail.ticket) ? f.detail.ticket as TicketId : null;
+      const listed = Array.isArray(f.detail.waiting) ? f.detail.waiting : [];
+      if (id === null) return true;
+      switch (f.detail.kind) {
+        case "blocks": {
+          const ws = blocking(o).get(id) ?? [];
+          return ws.length === 0 || o.names.st[id] !== f.detail.stands || ws.some((w) => !listed.includes(w));
+        }
+        case "unseen":
+          return !unseen(o, id) || waitingNext(o, id).length === 0;
+        case "long":
+          return longFor(v, o, now, id).length === 0;
+        case "missing": {
+          // Approved again, archived, or what main lacks is no longer all expected: a new list is raised afresh.
+          const t = ticketOf(f, v);
+          const missing = t === undefined || t.archived ? [] : v.missing?.(t) ?? [];
+          return missing.length === 0 || JSON.stringify(missing) !== JSON.stringify(f.detail.missing);
+        }
+        default:
+          return true;
+      }
+    },
   },
 };
+
+// A ticket that stands still while others wait for it raises `blocks` once one has waited so this long: the time to
+// approve a chain, or to edit and approve again. A merge main does not show raises `unseen` after this long, as main is
+// read every minute. A ticket approved this long ago, waiting for one at work this long, raises `long`.
+export const BLOCKED_MS = 5 * 60_000;
+export const UNSEEN_MS = 5 * 60_000;
+export const AFTER_LONG_MS = 12 * 3_600_000;
+
+// Each ticket only the owner moves, with the tickets that wait for it, next or further back, ascending.
+function blocking(o: Order): Map<TicketId, TicketId[]> {
+  const out = new Map<TicketId, TicketId[]>();
+  for (const w of waitingFor(o)) for (const x of blockedBy(o, w)) out.set(x, [...(out.get(x) ?? []), w]);
+  return out;
+}
+
+// `blocks`: a ticket waits for it since the later of its own approval and the time that one came to stand.
+function blocksRaise(v: Tables, o: Order, now: Ts): Candidate[] {
+  return [...blocking(o)].flatMap(([x, ws]) => {
+    const stands = o.tickets[x]!.phase_seq;
+    const since = Math.min(...ws.map((w) => v.ts(Math.max(stands, o.tickets[w]!.phase_seq))));
+    return now - since >= BLOCKED_MS ? [{ subject: T(x), detail: { kind: "blocks", ticket: x, stands: o.names.st[x]!, waiting: ws } }] : [];
+  });
+}
+
+// The builds that wait for this ticket next.
+const waitingNext = (o: Order, id: TicketId): TicketId[] => waitingFor(o).filter((w) => waitsFor(o, w).includes(id));
+
+// `unseen`: counted from the merge or, if later, from the last time main was seen to change.
+function unseenRaise(v: Tables, o: Order, now: Ts): Candidate[] {
+  return Object.values(o.tickets).flatMap((m) => {
+    const ws = unseen(o, m.id) ? waitingNext(o, m.id) : [];
+    const since = Math.max(v.ts(m.phase_seq), v.factory.main_seen_at ?? -Infinity);
+    return ws.length > 0 && now - since >= UNSEEN_MS ? [{ subject: T(m.id), detail: { kind: "unseen", ticket: m.id, waiting: ws } }] : [];
+  });
+}
+
+// `long`: a build next in turn, not blocked and itself approved AFTER_LONG_MS ago, and those it waits for that have not
+// merged and were first leased that long ago. The first lease is asked only for a wait already that old.
+function longFor(v: Tables, o: Order, now: Ts, w: TicketId): TicketId[] {
+  const t = o.tickets[w];
+  if (t === undefined || t.phase !== "build" || couldStart(o, w) || blockedBy(o, w).length > 0) return [];
+  if (t.approved_seq === null || now - v.ts(t.approved_seq) < AFTER_LONG_MS) return [];
+  return waitsFor(o, w).filter((d) => {
+    if (unseen(o, d) || !couldStart(o, d)) return false;
+    const at = v.begun?.(d) ?? null;
+    return at !== null && now - at >= AFTER_LONG_MS;
+  });
+}
+
+function longRaise(v: Tables, o: Order, now: Ts): Candidate[] {
+  return waitingFor(o).flatMap((w) => {
+    const after = longFor(v, o, now, w);
+    return after.length > 0 ? [{ subject: T(w), detail: { kind: "long", ticket: w, after } }] : [];
+  });
+}
+
+// The detail of a `missing` alarm for the ticket, from what main lacks, shown clean (server/expects.ts missingOf).
+export const missingDetail = (ticket: TicketId, missing: readonly Expect[]): { [key: string]: Json } =>
+  ({ kind: "missing", ticket, missing: missing.map((x) => ({ path: x.path, text: x.text })) });
+
+// `missing`: a ticket the server stopped because main lacks what it expects, unarchived, while it still expects it.
+function missingRaise(v: Tables): Candidate[] {
+  return v.tickets.flatMap((t) => {
+    const missing = t.phase !== "hold" || t.archived ? [] : v.missing?.(t) ?? [];
+    return missing.length > 0 ? [{ subject: T(t.id), detail: missingDetail(t.id, missing) }] : [];
+  });
+}
+
+// The expects a `missing` alarm names, as its detail holds them.
+function expectsOf(v: Json | undefined): Expect[] {
+  return (Array.isArray(v) ? v : []).flatMap((x) =>
+    x !== null && typeof x === "object" && !Array.isArray(x) && typeof x.path === "string" && (x.text === null || typeof x.text === "string")
+      ? [{ path: x.path, text: x.text }] : []);
+}
+
+const joined = (ids: readonly string[]): string => (ids.length <= 1 ? ids.join("") : `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`);
+
+// The words of an `after` alarm, by its kind.
+function afterAction(d: { readonly [key: string]: Json }): string | null {
+  const t = Number.isSafeInteger(d.ticket) ? `T${d.ticket}` : "T?";
+  const list = (k: string) => (Array.isArray(d[k]) ? d[k] : []).map((x) => (Number.isSafeInteger(x) ? `T${x}` : "T?"));
+  const ws = list("waiting");
+  const many = ws.length > 1;
+  if (d.kind === "blocks") {
+    const stands = STANDS[d.stands as St] ?? "standing still";
+    return `${t} is ${stands}, and ${joined(ws)} ${many ? "wait" : "waits"} for it: nothing starts ${many ? "them" : "it"} before ${t} has merged. ` +
+      `Get ${t} going again, or change which tickets ${many ? "they come" : "it comes"} after.`;
+  }
+  if (d.kind === "unseen") {
+    return `${t} has merged, but main still reads as it did before, for more than 5 minutes. The factory reads it every minute. ` +
+      `${joined(ws)} ${many ? "wait" : "waits"} until it moves, so as not to be built without ${t}'s change, and then ${many ? "start" : "starts"} without you. ` +
+      `Look on GitHub whether main has the change of ${t}. If it has, GitHub answers late or cannot be read. ` +
+      `If it has not, the merge was undone: change which tickets ${many ? "they come" : "it comes"} after.`;
+  }
+  if (d.kind === "missing") {
+    return `${t} was about to be built, and main lacks what it expects: ${lacks(expectsOf(d.missing))}. Nothing was built and no attempt was used. ` +
+      `Change ${t} to fit main, or only what it expects if the rest still fits, and approve it.`;
+  }
+  if (d.kind === "long") {
+    return `${t} is approved and waits for ${joined(list("after"))}, at work for more than 12 hours. It starts by itself once all have merged. ` +
+      `Look at why that takes so long, or change which tickets ${t} comes after.`;
+  }
+  return null;
+}
 
 // What the owner should do about a fault, for the alert and the page (`action` on `GET /faults`),
 // from its ids alone; null where its class and subject say enough.
@@ -401,6 +547,7 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
     return EXPORT_REFUSALS[f.detail.error as keyof typeof EXPORT_REFUSALS];
   }
   if (f.class === "builds-failing") return buildsFailingAction(f);
+  if (f.class === "after") return afterAction(f.detail);
   const t = (k: string) => (Number.isSafeInteger(f.detail[k]) ? `T${f.detail[k]}` : "T?");
   if (f.class === "parked" && f.detail.doctor !== undefined) {
     const why = { vetoed: "was refused by a checker", "timed-out": "did not get its two passes within 2 hours", "door-shut": "was dropped because the doctor's door shut" };

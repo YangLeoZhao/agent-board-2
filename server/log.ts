@@ -25,11 +25,16 @@ const PRIVATE_KEY = new RegExp(
   "g",
 );
 
+// A token known by how it begins: GitHub's (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), the model account's
+// (`sk-ant-`) and the Devin service's (`cog_`). The rest is not described, because its form changes (an installation
+// token is now `ghs_<app id>_` and a JWT, three parts with dots): it goes to where a token ends, the first character
+// that is not a letter, a digit or one of `. _ ~ + = -`, so a slash ends it. A full stop at its very end is the
+// sentence's and stays. At least 20 characters follow the beginning.
+export const PREFIXED_TOKEN = /\b(?:gh[pousr]_|github_pat_|sk-ant-|cog_)[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+
 const SECRET_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY,
-  /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
+  PREFIXED_TOKEN,
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi,
   // A value all in small letters after "Basic" is a word ("basic validation"); an encoded credential almost never is.
   /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[a-z]*[A-Z0-9+=])[A-Za-z0-9+/=]{8,}/g,
@@ -41,9 +46,10 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 ];
 
 // What is not seen: a terminal's colour or cursor sequence, whole; a carriage return not before a newline; every other
-// control, format (zero-width, bidirectional) and lone surrogate character; a line or paragraph separator. A tab, a
-// newline and CR LF are seen. A run of them is one match.
-const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\u{2028}\u{2029}])+/gu;
+// control, format (zero-width, bidirectional) and lone surrogate character; one Unicode calls default-ignorable (an
+// emoji's variation selector, a Hangul filler); a line or paragraph separator. A tab, a newline and CR LF are seen. A
+// run of them is one match.
+const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\p{DI}\u{2028}\u{2029}])+/gu;
 const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
 
 type Place = [start: number, end: number];
@@ -122,8 +128,8 @@ export function scrubJson(v: unknown): unknown {
 }
 
 // A line break of any kind (CR LF one), a tab, and what is not seen, each one match: a terminal's colour or cursor
-// sequence, whole; every other control, format and lone surrogate character.
-const SHOWN_CHARS = /(\r\n|[\n\r\v\f\x85\u{2028}\u{2029}])|(\t)|\x1b\[[0-?]*[ -\/]*[@-~]|[\p{Cc}\p{Cf}\p{Cs}]/gu;
+// sequence, whole; every other control, format, lone surrogate and default-ignorable character.
+const SHOWN_CHARS = /(\r\n|[\n\r\v\f\x85\u{2028}\u{2029}])|(\t)|\x1b\[[0-?]*[ -\/]*[@-~]|[\p{Cc}\p{Cf}\p{Cs}\p{DI}]/gu;
 
 // What an agent wrote, wherever it is shown, in this order: scrubbed (scrubText); with `lineBreak`, each line break
 // becomes it, a tab a space, and what is not seen goes; then cut to `max` characters, never between an emoji's halves.

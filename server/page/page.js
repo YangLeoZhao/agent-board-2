@@ -117,11 +117,20 @@ function eventLine(e) {
 
 const BUSY = ["build", "ci", "review", "owner", "queued", "merge", "merging"];
 
+// What main must hold before the ticket is built, each as text: a line in a file, or the file alone.
+function expectsPart(expects) {
+  if (!Array.isArray(expects) || expects.length === 0) return [];
+  return [
+    el("p", { class: "expects-head" }, "Before it is built, main must hold:"),
+    el("ul", { class: "expects" }, ...expects.map((x) => el("li", {}, x.text === null ? `the file ${x.path}` : `"${x.text}" in ${x.path}`))),
+  ];
+}
+
 function ticketPart(repo, read) {
   const t = read.ticket;
   const id = plainId(t.id);
   const w = t.waiting;
-  // The hash sent is the one read with the title, body, lane and hard mark drawn here: approve approves exactly what is shown.
+  // The hash sent is the one read with the title, body, lane, hard mark and lists drawn here: approve approves exactly what is shown.
   const actions = [];
   if (id !== null && w.on === "owner:approve") actions.push(commandButton("Approve", `approve T${id}`, "POST", `/tickets/${id}/approve`, { spec_hash: t.spec_hash }));
   if (id !== null && BUSY.includes(t.phase)) actions.push(commandButton("Stop", `stop T${id}`, "POST", `/tickets/${id}/stop`, {}));
@@ -131,9 +140,11 @@ function ticketPart(repo, read) {
       el("span", { class: "phase" }, t.phase), " · waiting on ",
       el("span", { class: "waiting" }, w.detail === null ? w.on : `${w.on} (${w.detail})`),
       " · ", el("span", { class: "lane" }, `lane ${t.lane}`),
-      ...(t.hard === true ? [" · ", el("span", { class: "hard" }, "hard")] : [])),
+      ...(t.hard === true ? [" · ", el("span", { class: "hard" }, "hard")] : []),
+      ...(t.after.length > 0 ? [" · ", el("span", { class: "after" }, `comes after ${t.after.map((d) => `T${d}`).join(", ")}`)] : [])),
     el("p", { class: "muted budgets" }, `rework ${t.work_used}/${t.max_work}, retries ${t.env_used}/${t.max_env} · `, prLink(repo, t)),
     el("pre", { class: "body" }, t.body),
+    ...expectsPart(t.expects),
     el("ul", { class: "events" }, ...read.events.slice(-EVENTS_SHOWN).reverse().map(eventLine)),
     el("div", { class: "actions" }, ...actions),
   );

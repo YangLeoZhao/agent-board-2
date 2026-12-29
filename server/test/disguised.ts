@@ -2,6 +2,8 @@
 // credentials disguised by them, for what server/log.ts scrubText must still find. Nothing here is made at run time.
 
 export const TOKEN = "ghs_MadeUp0Token1For2Tests3Only4Abcdef";
+// An installation token of today's form: `ghs_`, the app's id, `_` and a JWT, three parts with dots.
+export const INSTALLATION = "ghs_1234567_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjM0NTY3In0.TWFkZVVwU2lnbmF0dXJl-Rm9yVGVzdHM_T25seQ";
 export const BEARER_VALUE = "madeUpBearer0Value1234";
 export const BASIC_VALUE = "dXNlcjpwYXNzd29yZA==";
 export const ADDRESS = "owner.person@example.org";
@@ -14,7 +16,8 @@ export const KEY_LINES: readonly string[] = [
   "YZabcdefghijklmnopqrstuv",
 ];
 
-// One of each kind nobody sees: a terminal's sequences, controls, format characters, separators, half an emoji.
+// One of each kind nobody sees: a terminal's sequences, controls, format characters, separators, half an emoji, and
+// characters Unicode calls default-ignorable.
 export const UNSEEN: readonly (readonly [name: string, char: string])[] = [
   ["a colour", "\x1b[1;31m"],
   ["a cursor sequence", "\x1b[2K"],
@@ -33,6 +36,9 @@ export const UNSEEN: readonly (readonly [name: string, char: string])[] = [
   ["a line separator", "\u{2028}"],
   ["a paragraph separator", "\u{2029}"],
   ["a lone surrogate", "\u{D83D}"],
+  ["an emoji's variation selector", "\u{FE0F}"],
+  ["a combining grapheme joiner", "\u{34F}"],
+  ["a Hangul filler", "\u{3164}"],
 ];
 
 export interface Disguised {
@@ -59,6 +65,12 @@ export const DISGUISED: readonly Disguised[] = [
     kind: "email with soft hyphens",
     text: "owner.per\u{AD}son@exam\u{AD}ple.org",
     secrets: ["owner.per", "son@exam", "ple.org"],
+    cleaned: "[redacted]",
+  },
+  {
+    kind: "installation token of today's form",
+    text: INSTALLATION,
+    secrets: ["ghs_1234567_eyJ", "eyJpc3MiOiIxMjM0NTY3In0", "TWFkZVVwU2lnbmF0dXJl-Rm9yVGVzdHM_T25seQ"],
     cleaned: "[redacted]",
   },
 ];

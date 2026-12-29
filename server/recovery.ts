@@ -58,7 +58,7 @@ export function proven(secret: string, point: RecoveryPoint): boolean {
   return timingSafeEqual(Buffer.from(point.proof, "hex"), Buffer.from(proofOf(secret, point.seq, point.bookmark), "hex"));
 }
 
-export const NOT_PROVEN = `the point is not one this server gave (GET ${RECOVERY}, the factory halted): made up, or put together from others`;
+export const NOT_PROVEN = `the point is not one this server gave (GET ${RECOVERY}, the factory halted): made up, put together from others, or given before the webhook secret was changed (the old secret makes it valid again)`;
 
 export const recoveryPhrase = (seq: Seq): string => `go back to seq ${seq}`;
 

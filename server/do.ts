@@ -16,6 +16,8 @@ import { stepHeld } from "../core/step.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { PLACE, exportErrorCode, exportSnapshot, historyPrefix, moveOn, place, under, type ObjectBucket } from "./export.ts";
 import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts";
+import { missingOf, type ReadFiles } from "./expects.ts";
+import { readOrder, waiting } from "./after.ts";
 import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, tripEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, stamp, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
@@ -53,6 +55,7 @@ export const EXPORT_SCAN = "the export's whole-table reads (COUNT and DISTINCT)"
 
 export interface Wiring {
   readonly github: GitHubPort;
+  readonly files?: ReadFiles; // main's files at a commit (server/expects.ts); absent, what a ticket expects is not looked at
   readonly alerts: AlertPort;
   readonly clock: Clock;
   readonly env: Env;
@@ -105,7 +108,7 @@ export class Factory {
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>, past: Past | null = null) {
     this.past = past;
     this.calls = timedSql(db, () => w.clock.now());
-    this.x = { db: this.calls, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
+    this.x = { db: this.calls, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock, ...(w.files === undefined ? {} : { files: w.files }) };
     this.schema = w.schema;
     this.migrations = w.migrations ?? MIGRATIONS;
     this.recovery = w.recovery ?? null;
@@ -411,6 +414,12 @@ export class Factory {
       .then(() => undefined, (err: unknown) => void this.failures.push(err))
       .then(() => this.after(p));
     this.out.add(p);
+  }
+
+  // Runs `work` beside the requests, as other work in the background, then wakes every wait: a lease request that
+  // passed over a job while `work` read for it looks at the line again (server/runner-api.ts).
+  aside(work: () => Promise<void>): void {
+    this.spawn(() => work().finally(() => this.wake()));
   }
 
   private async after(p: Promise<void>): Promise<void> {
@@ -750,10 +759,22 @@ export class Factory {
     const { parks, last } = this.parks();
     const tripped = last === null ? "" : " OR id IN (SELECT id FROM faults WHERE class = 'builds-failing' AND subject = ? AND raised_seq > ?)";
     const trip = last === null ? [] : [`R${last.runner}`, last.seq];
+    // A build that waits for tickets wants no runner (server/after.ts): its job is left out.
+    const order = readOrder(db);
+    const after = new Set(waiting(order));
     return {
       factory: factoryRow(db),
       tickets: Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}) OR id IN (${openTicket})`)),
-      jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
+      jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")).filter((j) => !(j.kind === "build" && after.has(j.ticket_id))),
+      order,
+      // The first lease since the last approval, or since a FixStep that started the ticket again.
+      begun: (ticket) => (db.exec(
+        `SELECT ts FROM events WHERE ticket_id = ? AND kind = 'LeaseGranted' AND rejected IS NULL AND seq > MAX(
+          COALESCE((SELECT approved_seq FROM tickets WHERE id = ?), 0),
+          COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = ? AND kind = 'FixStep' AND rejected IS NULL AND instr(actions, '"MachineRetry"') > 0), 0))
+        ORDER BY seq LIMIT 1`,
+        [ticket, ticket, ticket],
+      )[0]?.ts ?? null) as Ts | null,
       holders: [...new Set(Object.values(byId<JobRow>(db, "jobs", "id IN (SELECT id FROM jobs WHERE state = 'leased')")).map((j) => j.runner_id!))],
       runners: Object.values(byId<RunnerRow>(db, "runners")),
       faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))${tripped}`, trip)),
@@ -781,6 +802,7 @@ export class Factory {
         return stepHeld(s, id, e.ts) ? [s.proposals[id]!] : [];
       }),
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
+      missing: (t) => missingOf(db, t),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
       failedParks: parks,
       ...(calls === undefined ? {} : { calls }),

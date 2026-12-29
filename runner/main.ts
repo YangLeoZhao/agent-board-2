@@ -238,7 +238,7 @@ export function runnerWorker(d: Deps): Worker {
   };
 }
 
-function limit(d: LeaseDeps, model: string): void {
+export function limit(d: LeaseDeps, model: string): void {
   d.limited = { probeAt: Date.now() + d.config.agent.probe_s * 1000, model };
   d.log("runner: the model account failed its probe: limited");
 }
