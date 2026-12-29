@@ -56,6 +56,8 @@ beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "factory-cli-"));
   writeFileSync(join(dir, "token"), `${TOKEN}\n`);
   writeFileSync(join(dir, "body.md"), "Make it so.");
+  writeFileSync(join(dir, "expects.json"), JSON.stringify([{ path: "a.ts", text: "one line" }, { path: "b.ts" }]));
+  writeFileSync(join(dir, "object.json"), JSON.stringify({ path: "a.ts" }));
 });
 afterAll(async () => {
   await new Promise<void>((r) => server.close(() => r()));
@@ -90,6 +92,8 @@ describe("each command sends its request", () => {
     [["create", "Add a thing", "BODY", "--after", "4, 12"], "POST", "/tickets", { title: "Add a thing", body: "Make it so.", after: [4, 12] }],
     [["edit", "3", "2", "New title", "BODY", "--after", "none", "--lane", "devin"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so.", lane: "devin", after: [] }],
     [["edit", "3", "2", "New title", "BODY", "--after", "7"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so.", after: [7] }],
+    [["create", "Add a thing", "BODY", "--expects", "EXPECTS"], "POST", "/tickets", { title: "Add a thing", body: "Make it so.", expects: [{ path: "a.ts", text: "one line" }, { path: "b.ts" }] }],
+    [["edit", "3", "2", "New title", "BODY", "--expects", "none"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so.", expects: [] }],
     [["approve", "3", "abc"], "POST", "/tickets/3/approve", { spec_hash: "abc" }],
     [["stop", "3"], "POST", "/tickets/3/stop", {}],
     [["archive", "3"], "POST", "/tickets/3/archive", {}],
@@ -108,7 +112,7 @@ describe("each command sends its request", () => {
     [["pause", "the mac/2"], "PUT", "/runners/the%20mac%2F2", { paused: true }],
     [["runner-disable", "2"], "DELETE", "/runners/2", undefined],
   ])("%j", async (args, method, path, body) => {
-    const r = await run(args.map((a) => (a === "BODY" ? join(dir, "body.md") : a)), {}, "from stdin");
+    const r = await run(args.map((a) => (a === "BODY" ? join(dir, "body.md") : a === "EXPECTS" ? join(dir, "expects.json") : a)), {}, "from stdin");
     expect(r).toMatchObject({ code: 0, out: '{"seq":1}\n' });
     expect(seen.map((s) => s.url)).toEqual(args[0] === "door" ? [path, "/factory"] : [path]); // a door command is followed by its read
     const s = seen[0]!;
@@ -215,10 +219,19 @@ describe("runner-add", () => {
     [["edit", "3", "1", "T", "-", "--after", "none", "--after", "none"]],
     [["approve", "3", "abc", "--after", "1"]],
     [["runner-add", "r", "CRED", "--after", "1"]],
+    [["create", "T", "-", "--expects", "MISSING"]],
+    [["edit", "3", "1", "T", "-", "--expects", "OBJECT"]],
+    [["create", "T", "-", "--expects", "EXPECTS,none"]],
+    [["create", "T", "-", "--expects"]],
+    [["create", "T", "-", "--expects", "--lane", "devin"]],
+    [["create", "T", "-", "--expects", "EXPECTS", "--expects", "EXPECTS"]],
+    [["approve", "3", "abc", "--expects", "EXPECTS"]],
+    [["runner-add", "r", "CRED", "--expects", "none"]],
     [["halt", "--now"]],
   ])("%j is refused: exit 2, nothing sent, no credential made", async (args) => {
     const file = join(dir, "refused.credential");
-    const r = await run(args.map((a) => (a === "CRED" ? file : a)));
+    const named: Record<string, string> = { CRED: file, MISSING: join(dir, "missing.json"), OBJECT: join(dir, "object.json"), EXPECTS: join(dir, "expects.json") };
+    const r = await run(args.map((a) => a.split(",").map((x) => named[x] ?? x).join(",")));
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/usage:/);
     expect(seen).toEqual([]);
