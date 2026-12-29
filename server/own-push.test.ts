@@ -608,6 +608,14 @@ describe("a branch update that got no answer is read as one (T398)", () => {
     expect(await s.rebuilt()).toBe(dump(s.w.db));
   });
 
+  test("given up on, and the head is the update: a later reading of another head names nobody", async () => {
+    const s = await toUpdate();
+    updated(s);
+    await givenUp(s);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 1 });
+    for (const k of ["own_update", "reviewer"]) expect(read(s, "h3")).not.toHaveProperty(k);
+  });
+
   test("GitHub's own error, with another head: nobody's, and runner 1 may review it", async () => {
     const s = await toUpdate();
     updated(s);
