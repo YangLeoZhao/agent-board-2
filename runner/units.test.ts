@@ -726,6 +726,14 @@ describe("CI log streaming, scrubbing, and caps", () => {
     expect(scrubSecrets(line, [])).toBe(line);
   });
 
+  test("scrubSecrets keeps terminal sequences and takes the tokens that follow them", () => {
+    for (const sequence of ["\x1b[1;31m", "\x1b[1", "\x1b(B"]) {
+      for (const begin of ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "cog_"]) {
+        expect(scrubSecrets(`token${sequence}${begin}${"a1".repeat(10)} ok`, []), `${begin} after ${JSON.stringify(sequence)}`).toBe(`token${sequence}[REDACTED] ok`);
+      }
+    }
+  });
+
   test("readScrubbedTail finds an installation token however the log arrives", async () => {
     const enc = new TextEncoder();
     const read = (chunks: readonly string[], maxReadBytes = 256 * 1024) =>

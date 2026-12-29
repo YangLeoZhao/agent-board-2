@@ -30,7 +30,7 @@ const PRIVATE_KEY = new RegExp(
 // token is now `ghs_<app id>_` and a JWT, three parts with dots): it goes to where a token ends, the first character
 // that is not a letter, a digit or one of `. _ ~ + = -`, so a slash ends it. A full stop at its very end is the
 // sentence's and stays. At least 20 characters follow the beginning.
-export const PREFIXED_TOKEN = /\b(?:gh[pousr]_|github_pat_|sk-ant-|cog_)[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+export const PREFIXED_TOKEN = /(?=[gsc])(?<=^|[^A-Za-z0-9_]|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[()][0-9A-Za-z])(?:gh[pousr]_|github_pat_|sk-ant-|cog_)[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY,
@@ -91,8 +91,9 @@ function cut(s: string, places: Place[]): string {
 
 // The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
 // each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
-// `Bearer` or a word joined by them, and with each run gone, which finds one they split. Only the credential is cut,
-// with what is unseen inside it; every other character stays. A text with nothing unseen is read once.
+// `Bearer` or a word joined by them, and with each run gone, which finds one they split. The original text is also read
+// for tokens with a known beginning after a terminal sequence. Only the credential is cut, with what is unseen
+// inside it; every other character stays. A text with nothing unseen is read once.
 export function scrubText(s: string): string {
   const at: number[] = []; // where in the text with no run each run was
   const shift: number[] = []; // the length of the runs up to it, that one too
@@ -114,7 +115,8 @@ export function scrubText(s: string): string {
     return p + (k === 0 ? 0 : shift[k - 1]!);
   };
   const mapped = credentials(gone).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
-  return cut(s, [...credentials(spaced), ...mapped]);
+  const prefixed = Array.from(s.matchAll(PREFIXED_TOKEN), (m): Place => [m.index, m.index + m[0].length]);
+  return cut(s, [...credentials(spaced), ...mapped, ...prefixed]);
 }
 
 // The same JSON value with each string in it, a key or a value at any depth, scrubbed.
