@@ -1152,6 +1152,50 @@ describe("report", () => {
   });
 });
 
+describe("old image config-mismatch", () => {
+  test("raises one advisory fault, leases work, and resolves when the next request omits old_image", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const request = { config_hash: serverHash, protocol: RUNNER_PROTOCOL };
+    const taken = await post("/runner/lease", { ...request, limited: false, old_image: true });
+    expect(taken.status).toBe(200);
+    expect(parseLeaseGrant(taken.body, ENV.config).inputs.ticket.id).toBe(t);
+    const fault = Object.values(w.state.faults).find((f) => f.subject === "image:R1")!;
+    expect(fault).toMatchObject({ class: "config-mismatch", subject: "image:R1", detail: { runner: 1, reason: "old-image" }, resolved_seq: null });
+    expect(faultAction(fault)).toMatch(/still takes work.*runner\/lima\/build-image on its Mac as the runner user/);
+
+    await w.send("FaultAcked", { fault: fault.id }, "github");
+    await w.alarm();
+    expect((await post("/runner/lease", { ...request, limited: true, old_image: true })).status).toBe(204);
+    expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch")).toEqual([
+      expect.objectContaining({ id: fault.id, acked_seq: expect.any(Number), resolved_seq: null }),
+    ]);
+
+    expect((await post("/runner/lease", { ...request, limited: true })).status).toBe(204);
+    expect(w.state.faults[fault.id]!.resolved_seq).not.toBeNull();
+  });
+
+  test("disabling a runner resolves its image fault", async () => {
+    const w = await world();
+    const request = { config_hash: serverHash, protocol: RUNNER_PROTOCOL, limited: true, old_image: true };
+    expect((await post("/runner/lease", request)).status).toBe(204);
+    const fault = Object.values(w.state.faults).find((f) => f.subject === "image:R1")!;
+    expect(fault).toMatchObject({ resolved_seq: null });
+    await w.send("RunnerDisabled", { runner: 1 });
+    await w.alarm();
+    expect(w.state.faults[fault.id]!.resolved_seq).not.toBeNull();
+    expect((await post("/runner/lease", request)).status).toBe(204);
+    expect(Object.values(w.state.faults).filter((f) => f.subject === "image:R1")).toHaveLength(1);
+  });
+
+  test("a non-boolean old_image is a 400", async () => {
+    const w = await world();
+    expect((await post("/runner/lease", { config_hash: serverHash, protocol: RUNNER_PROTOCOL, limited: true, old_image: "true" })).status).toBe(400);
+    expect(w.state.faults).toEqual({});
+  });
+});
+
 describe("config_hash mismatch (#68)", () => {
   test("a runner with a different config_hash gets 409, spends no env retry, and raises one fault naming both hashes", async () => {
     const w = await world();

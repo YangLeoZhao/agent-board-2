@@ -86,8 +86,8 @@ function settledWork(body: Record<string, unknown>): Record<string, unknown> {
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
   "/runner/lease": shaped(
-    { limited: flag, config_hash: nonEmpty, version: maybe(sha40), protocol: positive },
-    ["version", "protocol"],
+    { limited: flag, config_hash: nonEmpty, version: maybe(sha40), protocol: positive, old_image: flag },
+    ["version", "protocol", "old_image"],
   ),
   "/runner/heartbeat": shaped({ job: positive, token: positive }),
   "/runner/report": shaped({ job: positive, token: positive, result }),
@@ -157,6 +157,7 @@ export class RunnerApi {
         body.config_hash as Hash,
         body.version as string | null | undefined,
         body.protocol as number | undefined,
+        body.old_image === true,
         by,
       );
     }
@@ -213,6 +214,7 @@ export class RunnerApi {
     configHash: Hash,
     version: string | null | undefined,
     protocol: number | undefined,
+    oldImage: boolean,
     by: Ts,
   ): Promise<Response> {
     this.f.seen(r.id, version);
@@ -237,6 +239,9 @@ export class RunnerApi {
         return json(409, { error: "config_hash mismatch", runner_config_hash: configHash, server_config_hash: serverHash });
       }
       await this.resolveMismatch(r.id, `R${r.id}`);
+      const subject = `image:R${r.id}`;
+      if (oldImage) await this.raiseMismatch(r.id, subject, { runner: r.id, reason: "old-image" });
+      else await this.resolveMismatch(r.id, subject);
     }
     if (limited) return noContent();
     const until = this.now() + LEASE_WAIT_MS;
