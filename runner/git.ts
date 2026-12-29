@@ -11,7 +11,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { scrubJson } from "../server/log.ts";
+import { PREFIXED_TOKEN, scrubJson } from "../server/log.ts";
 
 export const AUTHOR = { name: "agent-board factory", email: "factory@agent-board.invalid" };
 
@@ -180,13 +180,13 @@ export class JobLogError extends Error {
 export const CI_LOG_READ_MAX_BYTES = 4 * 1024 * 1024;
 export const CI_LOG_DEFAULT_TIMEOUT_MS = 30_000;
 
-// Same credential shapes as scripts/github-probes/scrub.ts.
-// A token split across lines (e.g. by a newline or Actions timestamp prefix)
-// cannot be detected by text search.
+// A private key, a token known by how it begins (the server's PREFIXED_TOKEN: GitHub's, the model account's, the Devin
+// service's) and a JWT. Nothing else of the server's rule (scrubText): an address or a word after `Bearer` stays, since
+// a test may have failed on it and the builder must read it in the CI log. A token split across lines (e.g. by a
+// newline or Actions timestamp prefix) cannot be detected by text search.
 const SECRET_SHAPES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  PREFIXED_TOKEN,
   /\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g,
 ];
 
