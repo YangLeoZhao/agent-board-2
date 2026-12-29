@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, test } from "vitest";
 import { OWNER_TOKEN } from "../../server/test/access.ts";
 import { readPoint } from "./point.ts";
 import { readUndo, undoFile } from "./rollback.ts";
-import { Back } from "./test/back.ts";
+import { Back, NEW, OLD } from "./test/back.ts";
 
 const CLI = new URL("../factory", import.meta.url).pathname;
 const run = promisify(execFile);
@@ -114,4 +114,55 @@ test("the list comes again, and says first when git cannot say what was merged",
   // The rest is the first run's: what git says changes nothing else.
   expect(list.slice(2).filter((l) => !gone(l))).toEqual(listOf(first.out).slice(1).filter((l) => !gone(l) && !merged(l)));
   expect(list.at(-1)).toBe(LAST);
+}, 20_000);
+
+test("a read of the list that fails once is made again; one that keeps failing leaves the rollback complete", async () => {
+  const { b, phrase } = await since();
+  // The first /factory/sql is the check for jobs queued under the other config; those after it are the list's.
+  let sql = 0;
+  let failing = 1;
+  b.after = (req) => {
+    if (new URL(req.url).pathname === "/factory/sql" && ++sql > 1 && failing-- > 0) throw new Error("not yet");
+  };
+  const once = await b.run({ input: phrase });
+  expect(once.status, once.out + once.err).toBe(0);
+  const list = listOf(once.out);
+  expect(list[0]).toBe("Before you resume:");
+  expect(list.at(-1)).toBe(LAST);
+
+  sql = 0;
+  failing = Infinity;
+  const again = await b.run({ input: "go back to commit aaaaaaa" });
+  expect(again.status, again.out + again.err).toBe(0);
+  expect(again.out).not.toContain("Before you resume:");
+  expect(again.out).toMatch(/The list of what to do by hand before you resume could not be made \(POST \/factory\/sql answered HTTP 500\); the rollback itself is complete: run rollback again to see the list\.\nRollback complete: /);
+  expect(await b.status()).toMatchObject({ halted: true });
+}, 20_000);
+
+test("an undo saved by the release before still reads, and the list says it names no ticket or key", async () => {
+  const { b, phrase } = await since();
+  const first = await b.run({ input: phrase });
+  expect(first.status, first.out + first.err).toBe(0);
+  const path = undoFile(b.file);
+  const { tickets: _tickets, runners: _runners, ...older } = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  writeFileSync(path, `${JSON.stringify(older, null, 2)}\n`, { mode: 0o600 });
+  expect(readUndo(path)).toMatchObject({ database: true, tickets: null, runners: null });
+
+  // Such an undo does not say that `old` was disabled since: its runner is waited for, and here it answers.
+  b.after = (req) => {
+    if (new URL(req.url).pathname === "/factory") b.report("old", OLD);
+  };
+  const again = await b.run({ input: "go back to commit aaaaaaa" });
+  expect(again.status, again.out + again.err).toBe(0);
+  const list = listOf(again.out);
+  expect(list).toContain("- the undo was saved by an older release, which kept no tickets or keys of before: this list names no ticket built again or gone, and no key; look at them yourself");
+  expect(list.filter((l) => / gone; |^- key |built again from the start/.test(l))).toEqual([]);
+  expect(list.at(-1)).toBe(LAST);
+
+  b.after = (req) => {
+    if (new URL(req.url).pathname === "/factory" && b.platform.rows("SELECT id FROM runners WHERE name = 'new'").length) b.report("new", NEW);
+  };
+  const undone = await b.run({ args: ["--undo"], input: `go back to seq ${(older as { seq: number }).seq}` });
+  expect(undone.status, undone.out + undone.err).toBe(0);
+  expect(undone.out).toContain("Undo complete");
 }, 20_000);
