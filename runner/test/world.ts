@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { onTestFinished } from "vitest";
 import type {
-  Answers, BuildResult, Config, HeartbeatReply, JobContext, JobKind, LeaseGrant, ReportReply, ReviewResult,
+  Answers, BuildResult, Config, HeartbeatReply, JobContext, JobKind, LeaseGrant, LeaseRequest, ReportReply, ReviewResult,
 } from "../../core/types.ts";
 import { main, type Os } from "../main.ts";
 import type { OpenProposal } from "../replies.ts";
@@ -55,6 +55,7 @@ export class World {
   grants: LeaseGrant[] = [];
   leases = 0; // lease requests
   limitedFlags: boolean[] = []; // the `limited` flag of each lease request
+  oldImageFlags: (boolean | undefined)[] = [];
   reports: (BuildResult | ReviewResult)[] = [];
   reportAttempts = 0;
   failLeases = 0; // answer the first N lease requests with 503
@@ -266,9 +267,11 @@ export class World {
     if (req.url?.startsWith("/runner/")) {
       if (auth !== "Bearer runner-credential") return send(401);
       if (req.url === "/runner/lease") {
+        const lease = JSON.parse(body) as LeaseRequest;
+        this.oldImageFlags.push(lease.old_image);
         if (++this.leases <= this.failLeases) return send(503);
         if (this.refuseLease !== null) return send(409, this.refuseLease);
-        this.limitedFlags.push((JSON.parse(body) as { limited: boolean }).limited);
+        this.limitedFlags.push(lease.limited);
         const g = this.grants.shift();
         if (g === undefined) return void setTimeout(() => send(204), 50);
         return send(200, g);
