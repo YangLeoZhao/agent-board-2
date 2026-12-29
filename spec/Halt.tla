@@ -1,0 +1,138 @@
+-------------------------------- MODULE Halt --------------------------------
+(***************************************************************************)
+(* Who ends a halt. Ticket.tla has only that the factory is halted, and   *)
+(* its Resume is every end of a halt; this module says which ends there   *)
+(* are. A halt because main is red ends by itself once the factory reads  *)
+(* main green on the newest commit it has seen; no other halt ends by     *)
+(* itself, and the owner's Halt during a red-main halt makes it the       *)
+(* owner's.                                                               *)
+(*                                                                         *)
+(* The world is main on GitHub and what the factory has seen of it; the   *)
+(* read is what it last read of main's checks; the history is what the    *)
+(* owner and the factory did, which only the properties look at.          *)
+(***************************************************************************)
+
+VARIABLES
+    gh,      \* main's checks on GitHub, on its newest commit: pending, pass, fail
+    seen,    \* the newest commit the factory has seen is main's newest
+    base,    \* the factory's last verdict on main: unknown, pass, fail
+    at,      \* that verdict was read on the newest commit the factory has seen
+    reason,  \* why the factory is halted: none, owner, baseline, invariant
+    asked,   \* history: the owner has pressed Halt since the owner's last Resume
+    by       \* history: who ended the last halt: none, owner, factory
+
+world == <<gh, seen>>
+read  == <<base, at>>
+hist  == <<asked, by>>
+vars  == <<gh, seen, base, at, reason, asked, by>>
+
+TypeOK ==
+    /\ gh \in {"pending", "pass", "fail"}
+    /\ seen \in BOOLEAN
+    /\ base \in {"unknown", "pass", "fail"}
+    /\ at \in BOOLEAN
+    /\ reason \in {"none", "owner", "baseline", "invariant"}
+    /\ asked \in BOOLEAN
+    /\ by \in {"none", "owner", "factory"}
+
+Init ==
+    /\ gh = "pending" /\ seen = FALSE
+    /\ base = "unknown" /\ at = FALSE
+    /\ reason = "none"
+    /\ asked = FALSE /\ by = "none"
+
+\* Main read green: the last verdict passed and was read on the newest commit seen.
+Green == base = "pass" /\ at
+\* The factory may end the halt: main is red no longer.
+MayGo == reason = "baseline" /\ Green
+\* For a control: any halt ends on green.
+AnyHalt == reason # "none" /\ Green
+\* For a control: green on an older commit will do.
+AnyGreen == reason = "baseline" /\ base = "pass"
+
+\* The owner's Halt during a red-main halt takes it over.
+Takes == TRUE
+\* For a control: it leaves the halt as it is.
+Leaves == FALSE
+
+(* ------------------------------ the world ------------------------------- *)
+
+\* A new commit lands on main: its checks are pending and the factory has not seen it.
+Move ==
+    /\ gh' = "pending" /\ seen' = FALSE
+    /\ UNCHANGED <<read, reason, hist>>
+
+\* Main's checks on its newest commit finish, or change.
+Check ==
+    /\ gh' \in {"pass", "fail"} \ {gh}
+    /\ UNCHANGED <<seen, read, reason, hist>>
+
+(* ------------------------------ the owner ------------------------------- *)
+
+\* The owner presses Halt: the factory halts, or a red-main halt becomes the owner's.
+Press ==
+    /\ reason \in {"none", "baseline"}
+    /\ asked' = TRUE
+    /\ reason' = IF reason = "none" \/ Takes THEN "owner" ELSE reason
+    /\ UNCHANGED <<world, read, by>>
+
+\* The owner resumes: any halt ends.
+Resume ==
+    /\ reason # "none"
+    /\ reason' = "none" /\ asked' = FALSE /\ by' = "owner"
+    /\ UNCHANGED <<world, read>>
+
+(* ----------------------------- the factory ------------------------------ *)
+
+\* The factory reads main's checks on its newest commit, and halts if main is red.
+Read ==
+    /\ seen' = TRUE /\ at' = TRUE
+    /\ base' = (IF gh = "pending" THEN "unknown" ELSE gh)
+    /\ reason' = (IF gh = "fail" /\ reason = "none" THEN "baseline" ELSE reason)
+    /\ UNCHANGED <<gh, hist>>
+
+\* A pull request's reading: it shows main's newest commit and not its checks.
+See ==
+    /\ ~seen
+    /\ seen' = TRUE /\ at' = FALSE
+    /\ UNCHANGED <<gh, base, reason, hist>>
+
+\* Ticket.tla's Baseline: a failure while main is read red halts the factory.
+Blame ==
+    /\ reason = "none" /\ base = "fail" /\ at
+    /\ reason' = "baseline"
+    /\ UNCHANGED <<world, read, hist>>
+
+\* A broken invariant halts the factory, whatever halted it before.
+Trip ==
+    /\ reason # "invariant"
+    /\ reason' = "invariant"
+    /\ UNCHANGED <<world, read, hist>>
+
+\* The factory ends a red-main halt by itself once main reads green.
+Go ==
+    /\ MayGo
+    /\ reason' = "none" /\ by' = "factory"
+    /\ UNCHANGED <<world, read, asked>>
+
+Others == Move \/ Check \/ Press \/ Resume \/ Read \/ See \/ Blame \/ Trip
+Next == Others \/ Go
+
+\* The factory reads main and ends the halt it may end. The world and the owner need not act.
+Spec == Init /\ [][Next]_vars /\ WF_vars(Read) /\ WF_vars(Go)
+\* Negative control: the factory never ends a halt.
+SpecStays == Init /\ [][Others]_vars /\ WF_vars(Read)
+\* Negative control: the factory need not read main.
+SpecBlind == Init /\ [][Next]_vars /\ WF_vars(Go)
+
+(* --------------------------- properties --------------------------------- *)
+
+\* A red-main halt with main green ends, unless main or the halt changes first.
+GreenEnds == (reason = "baseline" /\ gh = "pass") ~> (reason # "baseline" \/ gh # "pass")
+
+\* The owner's halt and an invariant's end only by the owner.
+OnlyOwner == [][(reason # "none" /\ (asked \/ reason = "invariant") /\ reason' = "none") => by' = "owner"]_vars
+
+\* The factory ends a halt only on main read green on the newest commit seen.
+OnGreen == [][(reason # "none" /\ reason' = "none" /\ by' = "factory") => (base = "pass" /\ at)]_vars
+=============================================================================

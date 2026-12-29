@@ -19,3 +19,4 @@ scripts/tlc-graph.sh Door core/test/Door.conf.cfg
 scripts/tlc-graph.sh Door core/test/Door.disable.conf.cfg
 scripts/tlc-graph.sh Door core/test/Door.setcap.conf.cfg
 scripts/tlc-graph.sh Order core/test/Order.conf.cfg
+scripts/tlc-graph.sh Halt core/test/Halt.conf.cfg

@@ -97,6 +97,22 @@ Rests        == OwnerActsForever \/ <>[](\A t \in Tickets :
     /\ phase[t] = "landed" => systemic \/ door # "open")
 NeverTripped == ~(door = "breaker" /\ \E p \in Tickets : MayFix(p))
 Symm == Permutations(Tickets)
+spec/Halt.tla
+vars  == <<gh, seen, base, at, reason, asked, by>>
+TypeOK ==
+    /\ gh \in {"pending", "pass", "fail"}
+    /\ seen \in BOOLEAN
+    /\ base \in {"unknown", "pass", "fail"}
+    /\ at \in BOOLEAN
+    /\ reason \in {"none", "owner", "baseline", "invariant"}
+    /\ asked \in BOOLEAN
+    /\ by \in {"none", "owner", "factory"}
+Spec == Init /\ [][Next]_vars /\ WF_vars(Read) /\ WF_vars(Go)
+SpecStays == Init /\ [][Others]_vars /\ WF_vars(Read)
+SpecBlind == Init /\ [][Next]_vars /\ WF_vars(Go)
+GreenEnds == (reason = "baseline" /\ gh = "pass") ~> (reason # "baseline" \/ gh # "pass")
+OnlyOwner == [][(reason # "none" /\ (asked \/ reason = "invariant") /\ reason' = "none") => by' = "owner"]_vars
+OnGreen == [][(reason # "none" /\ reason' = "none" /\ by' = "factory") => (base = "pass" /\ at)]_vars
 spec/Lease.tla
 EXTENDS Naturals, FiniteSets
 MaxTok == Cardinality(Jobs) * MaxGen

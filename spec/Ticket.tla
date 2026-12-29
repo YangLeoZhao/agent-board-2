@@ -389,7 +389,7 @@ CiBlame ==
                    envs, cnt, mrec, breach>>
 
 \* A failure arrived while main itself is red: the ticket is not charged. The
-\* result is thrown away and the factory halts until the owner resumes it.
+\* result is thrown away and the factory halts until a resume (Halt.tla).
 Baseline ==
     /\ phase = "ci" /\ pr = "open" /\ ci = "fail"
     /\ nRed < MaxRed /\ nRed' = nRed + 1
@@ -688,7 +688,7 @@ SlotShape == /\ phase \in {"merge", "merging"} => slot
              /\ slot => phase \in {"merge", "ci", "merging"}
 NoHaltBreach == ~breach  \* no merge call, branch update, machine retry or birth while halted
 
-\* Every run ends at rest, or halted by a human: no livelock, no deadlock.
+\* Every run ends at rest, or halted (Halt.tla): no livelock, no deadlock.
 Settles == <>[](phase \in Rest \/ halted)
 \* With a seat outside the factory a run may also end waiting for that seat, and for
 \* nothing else. Without one this is Settles.
