@@ -777,15 +777,95 @@ test("a build's DELETE refused (403) is not asked again: nothing handed in, the 
   expect(s.w.log).toContain(LIMITED);
 });
 
-test("a leak whose session cannot be ended is still a leak", { timeout: T }, async () => {
+test("a leak whose session cannot be ended is still a leak, and the adapter is limited", { timeout: T }, async () => {
   const s = await stand([{ detail: "finished", push: { "src/b.ts": "x\n" }, output: { outcome: "pushed", note: `my key is ${KEY}` } }]);
   s.devin.deleteFails = Array.from({ length: 20 }, () => 500);
   s.w.grant("build", {});
   await run(s);
   expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
   expect(s.w.head(BRANCH)).toBeNull();
+  expect(s.w.log).toContain(LIMITED);
+  keyKept(s);
+});
+
+const keyed = `const k = "${KEY}";\n`;
+
+test.each([
+  ["in a file", [{ detail: "working", push: { "src/b.ts": keyed } }, finished()], {}],
+  ["in a path", [{ detail: "working", push: { [`src/${KEY}.ts`]: "x\n" } }, finished()], {}],
+  ["in a file of a build past its time", [{ detail: "working", push: { "src/b.ts": keyed } }], { wall_s: 1 }],
+] as const)("the API key %s of a build whose session cannot be ended: a leak, nothing handed in, limited once, back at work once the sweep ended it", { timeout: T }, async (_name, plan, limits) => {
+  const s = await stand(plan.map((p) => ({ ...p })));
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.deleteFails = Array.from({ length: 9 }, () => 500); // the job's eight tries and the first probe's
+  s.w.grant("build", {}, limits);
+  await run(s, () => backAtWork(s));
+  expect(s.w.reports[0]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+  expect(s.w.head(BRANCH)).toBeNull();
+  expect(s.w.pulls).toEqual([]);
+  expect(s.devin.deleteFails).toEqual([]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  expect(s.w.log.filter((l) => l === LIMITED)).toHaveLength(1);
+  const ended = s.w.log.indexOf("runner: Devin: ended stray session devin-1 (T12 J40)");
+  expect(ended).toBeGreaterThan(s.w.log.indexOf(LIMITED));
+  expect(ended).toBeLessThan(s.w.log.indexOf(PASSED));
+  keyKept(s);
+});
+
+test.each([
+  ["a build past its time with the key in a file", [{ detail: "working", push: { "src/b.ts": keyed } }], { wall_s: 1 }],
+  ["a build with the key in his note", [{ detail: "finished", push: { "src/b.ts": "x\n" }, output: { outcome: "pushed", note: `my key is ${KEY}` } }], {}],
+] as const)("%s, its session ended: a leak, not limited", { timeout: T }, async (_name, plan, limits) => {
+  const s = await stand(plan.map((p) => ({ ...p })));
+  s.w.grant("build", {}, limits);
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+  expect(s.w.head(BRANCH)).toBeNull();
+  expect(s.devin.deleted).toEqual(["devin-1"]);
   expect(s.w.log).not.toContain(LIMITED);
   keyKept(s);
+});
+
+test("what a build pushed cannot be searched, its scratch branch gone: the account's failure, and the log says so", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": keyed } }, finished()]);
+  s.devin.deleteFails = Array.from({ length: 8 }, () => 500);
+  const end = DevinApi.prototype.end;
+  const spy = vi.spyOn(DevinApi.prototype, "end").mockImplementation(async function (this: DevinApi, id: string) {
+    if (s.w.head(SCRATCH) !== null) git(s.w.origin, "update-ref", "-d", `refs/heads/${SCRATCH}`);
+    return end.call(this, id);
+  });
+  onTestFinished(() => void spy.mockRestore());
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account", note: "account: Devin DELETE sessions/{id}: 500\n\nDone.", leak: false });
+  expect(s.w.log.some((l) => l.startsWith("runner: J40: what the build pushed could not be searched for the API key: "))).toBe(true);
+  expect(s.w.log).toContain(LIMITED);
+  keyKept(s);
+});
+
+test.each(["answered 500", "not answered at all"])("a build's DELETE %s, and the read after it fails: not taken for ended, asked again, handed in only then", { timeout: T }, async (how) => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
+  const atEnd: (string | null)[] = [];
+  s.devin.onDelete = () => void atEnd.push(s.w.head(BRANCH));
+  const end = DevinApi.prototype.end;
+  let calls = 0;
+  const spy = vi.spyOn(DevinApi.prototype, "end").mockImplementation(async function (this: DevinApi, id: string) {
+    if (calls++ === 0) {
+      s.devin.glitches.push({ status: 500, body: "{}" }); // the read after it
+      if (how === "not answered at all") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      s.devin.deleteFails.push(500);
+    }
+    return end.call(this, id);
+  });
+  onTestFinished(() => void spy.mockRestore());
+  s.w.grant("build", {});
+  await run(s);
+  expect(calls).toBe(2);
+  expect(s.devin.glitches).toEqual([]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  expect(atEnd).toEqual([null]);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), pr_number: 57, failed_step: null });
+  expect(result(s).pushed).not.toBeNull();
 });
 
 test("a conflict job with main merged cleanly is handed in, main's change counted as the base's", { timeout: T }, async () => {

@@ -315,8 +315,8 @@ test("status page stays equal to the owner API across a moving simulation world 
   expect(sawRefused).toBe(true);
 });
 
-// The Approve button's hash covers a ticket's lane and hard mark (#337, #368): the page draws both from the same read.
-test("each ticket shows its lane, and `hard` only when it is hard", async () => {
+// The Approve button's hash covers a ticket's lane, hard mark and list (#337, #368): the page draws all from the same read.
+test("each ticket shows its lane, `hard` only when it is hard, and what it comes after only when it does", async () => {
   let activeHandle!: SimStepHandle;
   const proxy = await startSimProxy(() => activeHandle);
   onTestFinished(() => proxy.close());
@@ -354,6 +354,7 @@ test("each ticket shows its lane, and `hard` only when it is hard", async () => 
     await cmd("/runners", { name: "devin-runner", token_hash: "a".repeat(64), can: ["build:devin"] });
     const hard = String((await cmd("/tickets", { title: "on devin", body: "hard one", lane: "devin", hard: true })).ticket);
     const plain = String((await cmd("/tickets", { title: "on factory", body: "plain one" })).ticket);
+    const later = String((await cmd("/tickets", { title: "later", body: "comes last", after: [Number(plain), Number(hard)] })).ticket);
 
     context = await browser!.newContext({ extraHTTPHeaders: { authorization: `Bearer ${handle.ownerToken}` } });
     context.setDefaultTimeout(5_000);
@@ -366,5 +367,7 @@ test("each ticket shows its lane, and `hard` only when it is hard", async () => 
     expect(await hardLi.locator(".hard").textContent()).toBe("hard");
     expect(await plainLi.locator(".lane").textContent()).toBe("lane factory");
     expect(await plainLi.locator(".hard").count()).toBe(0);
+    expect(await page.locator(`#tickets li.ticket[data-ticket="${later}"] .after`).textContent()).toBe(`comes after T${hard}, T${plain}`);
+    expect(await plainLi.locator(".after").count()).toBe(0);
   }
 });
