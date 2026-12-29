@@ -121,7 +121,7 @@ export class SimGitHub implements GitHubPort {
   // Approving reviews the factory accepted, by job, with the diff each reviewed (its lease's head).
   readonly acceptedApprovals: { job: number; diff_fp: Hash }[] = [];
   readonly fpOfHead = new Map<Sha, Hash>();
-  readonly builtBy = new Map<Sha, RunnerId>(); // by head: the runner whose accepted build report pushed it
+  readonly builtBy = new Map<Sha, RunnerId>(); // by head: the runner that built the change before any branch updates
   readonly haltedWriteCalls: HaltedWriteCall[] = [];
   readonly postedReviews = new Set<number>();
 
@@ -490,6 +490,8 @@ export class SimGitHub implements GitHubPort {
 
     const newHead = simSha(`upd-${++this.headSeq}-T${pr.ticket_id}`);
     this.updatedFrom.set(newHead, { head: pr.head_sha, main: this.mainSha });
+    const builder = this.builtBy.get(pr.head_sha);
+    if (builder !== undefined) this.builtBy.set(newHead, builder);
     pr.head_sha = newHead;
     // Main's edit near the change shows in the patch's context: the update is clean, but its diff moves (probe 10).
     const near = pr.files.length > 0 && this.rng.bool(0.5);

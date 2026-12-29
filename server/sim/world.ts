@@ -831,6 +831,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   // ------------------------------------------------------------------ the story
   if (story !== undefined) {
     github.mergingPushRate = 0; // its push would take back the approvals a story is about
+    github.compareLagRate = 0; // a refused PR read would leave a scripted build waiting
     const ticket = (): TicketRow => Object.values(byId<TicketRow>(rawDb, "tickets"))[0]!;
     const check = (): void => {
       for (const r of runners) if (r.violations.length > 0) fail(seed, at.step, "NoStaleAccept", r.violations[0]!);

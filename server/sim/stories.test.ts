@@ -13,8 +13,8 @@ const TOLD: Record<StoryName, readonly string[]> = {
 
 describe("stories", () => {
   for (const story of Object.keys(STORIES) as StoryName[]) {
-    it(`${story} fires what it is for, on seeds 1 to 3`, async () => {
-      for (const seed of [1, 2, 3]) {
+    it(`${story} fires what it is for on fixed seeds`, async () => {
+      for (const seed of [1, 2, 3, 7, 8, 20]) {
         const actions = (await runSeed(seed, { story })).actions as Record<string, number>;
         expect(TOLD[story].filter((a) => !((actions[a] ?? 0) > 0)), `seed ${seed}`).toEqual([]);
       }
@@ -76,5 +76,15 @@ describe.concurrent("merge rules broken on purpose", () => {
 
   it("a review given to the runner that built the head", async () => {
     await caughtBy([["core/step.ts", [['job.seat === "claude" && t.built_by === r.id;', "false;"]]]], ["--seeds", "20"], /^OwnWork$/);
+  }, 300_000);
+
+  it("a review of an updated head given to the runner that built its predecessor", async () => {
+    await caughtBy([["core/step.ts", [
+      ["export function mayTake(", "const updatedHeads = new Set<Sha>();\nexport function mayTake("],
+      ["&& !ownWork(r, job, t);", "&& (!ownWork(r, job, t) || (t.head_sha !== null && updatedHeads.has(t.head_sha)));"],
+      ['"lane" | "built_by">): boolean {', '"lane" | "built_by" | "head_sha">): boolean {'],
+      ['case "BranchAnswered": {\n      const t0 = c.ticket(e.payload.ticket);',
+        'case "BranchAnswered": {\n      const t0 = c.ticket(e.payload.ticket);\n      if (e.payload.outcome === "updated" && e.payload.sha !== null && e.payload.sha !== t0.head_sha) updatedHeads.add(e.payload.sha);'],
+    ]]], ["--seeds", "20"], /^OwnWork$/);
   }, 300_000);
 });
