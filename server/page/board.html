@@ -278,21 +278,27 @@ const DOING = { build: "building", review: "reviewing", ci: "in CI", queued: "in
 const REASON = { "owner:resume": "factory halted", "runner:none-online": "no runner online", "runner:model-limit": "runners at their usage limit" };
 const STOPPED = ["hold", "parked"], MOVING = ["ci", "queued", "merge", "merging"];
 
-// Which group a ticket is in: stopped, moving, in the owner's review, waiting for a runner, or ready. A ticket in
-// the owner's review is stopped only once the factory has raised its alarm for it: `late` holds those subjects.
+// Which group a ticket is in: stopped, moving, in the owner's review, waiting for a runner, waiting for other tickets
+// (server/after.ts), or ready. A ticket in the owner's review is stopped only once the factory has raised its alarm
+// for it: `late` holds those subjects.
 function groupOf(t, late) {
   if (t.phase === "owner") return late.has(`T${t.id}`) ? "stopped" : "owner";
   if (STOPPED.includes(t.phase)) return "stopped";
   if (MOVING.includes(t.phase)) return "moving";
   // A review that waits for a reviewer outside alone is in progress: no runner of the factory is waited for.
-  if (t.phase === "build" || t.phase === "review") return t.waiting.on === "job:running" || t.waiting.on === "reviewer:outside" ? "moving" : "waiting";
+  if (t.phase === "build" || t.phase === "review") {
+    if (t.waiting.on === "ticket:after" || t.waiting.on === "ticket:blocked") return "after";
+    return t.waiting.on === "job:running" || t.waiting.on === "reviewer:outside" ? "moving" : "waiting";
+  }
   return t.phase === "idle" ? "ready" : null;
 }
 
 // What a ticket not ready says after its title, and its dot. The owner's review is a normal step: a steady blue dot.
+// One that waits for other tickets names them, by the wait's `detail`; blocked by one only the owner moves, in coral.
 function doing(t, group, day) {
   const why = (w) => (w.detail === null || w.detail === "stopped" ? "" : ` · ${w.detail}`);
   if (group === "owner") return ["dot blue", "in the owner's review"];
+  if (group === "after") return t.waiting.on === "ticket:blocked" ? ["dot bad", `blocked: ${t.waiting.detail}`] : ["dot dim", `after ${t.waiting.detail}`];
   if (group === "stopped") {
     return ["dot bad", t.phase === "owner" ? "waits for the owner's review on GitHub" : t.phase === "hold" ? `stopped${why(t.waiting)}` : `parked${why(t.waiting)}`];
   }
@@ -316,16 +322,16 @@ function ticketId(repo, id, pr) {
   return a;
 }
 
-// The open tickets: how many are ready, moving and waiting for a runner, a coral sentence when few are ready,
+// The open tickets: how many are ready, moving and waiting, for a runner or other tickets, a coral sentence when few are ready,
 // and the tickets in their groups, each by id. The open `wait-owner` alarms of `faults` tell which tickets in the
 // owner's review are stopped. Each number links to its pull request in `repo` (ticketId). A press on the button shows
 // all the ready ones, or the oldest again.
 function backlog(day, faults, repo) {
   const late = new Set(faults.faults.filter((f) => f.class === "wait-owner").map((f) => f.subject));
-  const groups = { stopped: [], moving: [], owner: [], waiting: [], ready: [] };
+  const groups = { stopped: [], moving: [], owner: [], waiting: [], after: [], ready: [] };
   for (const t of day.tickets) groups[groupOf(t, late)]?.push(t);
   const ready = groups.ready.length, low = ready < LOW;
-  const moving = groups.moving.length, waiting = groups.waiting.length;
+  const moving = groups.moving.length, waiting = groups.waiting.length + groups.after.length;
   const sentence = !low ? null
     : ready > 0 ? `Running low: under ${LOW} tickets. Time to write more.`
     : moving + waiting > 0 ? "The backlog is empty. After the work below, the factory has nothing to build."
@@ -335,7 +341,7 @@ function backlog(day, faults, repo) {
     if (group === "ready") return el("div", "item", ticketId(repo, t.id, t.pr), el("span", "", t.title));
     const [dot, words] = doing(t, group, day);
     return el("div", "item", ticketId(repo, t.id, t.pr), el("span", "", t.title),
-      el("span", group === "stopped" ? "doing bad" : "doing", el("i", dot), words));
+      el("span", dot === "dot bad" ? "doing bad" : "doing", el("i", dot), words));
   };
   const group = (key, heading, note, list) => list.length === 0 ? [] : [
     el("div", "group", el("h3", "", heading), el("span", "", note)), ...list.map((t) => item(t, key))];
@@ -348,6 +354,7 @@ function backlog(day, faults, repo) {
     ...group("moving", "In progress", "", groups.moving),
     ...group("owner", "In the owner's review", "", groups.owner),
     ...group("waiting", "Released, waiting for a runner", "", groups.waiting),
+    ...group("after", "Released, waiting for other tickets", "", groups.after),
     ...group("ready", "Ready, not released", "oldest first", allReady ? groups.ready : groups.ready.slice(0, SHOWN)),
     ready > SHOWN ? showAll(allReady, ready - SHOWN, () => (allReady = !allReady, backlog(day, faults, repo))) : null);
 }
