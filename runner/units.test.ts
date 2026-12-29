@@ -734,6 +734,12 @@ describe("CI log streaming, scrubbing, and caps", () => {
     }
   });
 
+  test("scrubSecrets keeps JSON's written newline and colour and takes the tokens that follow them", () => {
+    const token = `cog_${"a1".repeat(10)}`;
+    const input = JSON.stringify({ text: `line\n${token} \x1b[32m${token}` });
+    expect(scrubSecrets(input, [])).toBe(JSON.stringify({ text: "line\n[REDACTED] \x1b[32m[REDACTED]" }));
+  });
+
   test("readScrubbedTail finds an installation token however the log arrives", async () => {
     const enc = new TextEncoder();
     const read = (chunks: readonly string[], maxReadBytes = 256 * 1024) =>
