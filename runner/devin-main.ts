@@ -22,7 +22,7 @@ import { holdsToken, readToken } from "./account.ts";
 import { ADAPTER_NAME, adapterTag, askQuota, DevinApi, DevinApiError, endStray, Quota, runDevinJob } from "./devin.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { boundedLog } from "./log-file.ts";
-import { clearLeft, leaseOnce, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
+import { clearLeft, leaseOnce, limit, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
 import { HttpServer } from "./server.ts";
 
 const KEYS = ["name", "server", "credential_file", "key_file", "settings_file", "work_dir", "github_api", "git_url", "factory_config", "devin_api"] as const;
@@ -97,6 +97,8 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
       workDir: join(c.work_dir, `job-${grant.job}-${grant.token}`),
       gitUrl: c.git_url.replace("{repo}", grant.inputs.repo),
       githubToken, githubTokens, quota,
+      // A leak whose session may still be alive: limited as after an `account` failure, so the probe's sweep ends it.
+      unended: () => limit(deps, grant.inputs.model),
       pulls: new GitHubPulls(c.github_api, grant.inputs.repo, config.repo.main, githubToken, signal, GITHUB_TIMEOUT_MS),
       signal, log, ...(pollMs === undefined ? {} : { pollMs }),
     }),

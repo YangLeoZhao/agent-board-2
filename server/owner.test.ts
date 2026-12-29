@@ -3,6 +3,7 @@
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { CAP } from "../core/door.ts";
 import { specHash } from "../core/step.ts";
+import { sha } from "../core/test/fixture.ts";
 import type { JsonWebKey } from "./auth.ts";
 import { OUTSIDE_WAIT_MS } from "./faults.ts";
 import { limitsOf, owner, type OwnerAuth } from "./owner.ts";
@@ -294,6 +295,85 @@ describe("commands that are taken", () => {
     expect((await call(w, "PUT", `/tickets/${r.body.ticket}`, { body: { version: 1, title: "A", body: "b", hard: "no" } })).status).toBe(400);
     expect((await call(w, "PUT", `/tickets/${r.body.ticket}`, { body: { version: 1, title: "A", body: "b", hard: false } })).status).toBe(200);
     expect(w.ticket(r.body.ticket)).toMatchObject({ hard: false, spec_hash: specHash("A", "b") });
+  });
+
+  test("a list that is not of whole numbers above zero, longer than 8 or naming a ticket twice is a 400, on create and edit", async () => {
+    const w = await world();
+    await w.create();
+    const events = w.events().length;
+    const both = async (after: unknown) => [
+      await call(w, "POST", "/tickets", { body: { title: "A", body: "b", after } }),
+      await call(w, "PUT", "/tickets/1", { body: { version: 1, title: "A", body: "b", after } }),
+    ];
+    for (const after of [null, 1, "1", ["1"], [0], [-1], [1.5], [null], [2 ** 53]]) {
+      for (const r of await both(after)) expect([after, r]).toEqual([after, { status: 400, body: { error: "body does not have this command's fields" } }]);
+    }
+    for (const after of [[1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 1], [2, 1, 2]]) {
+      for (const r of await both(after)) expect([after, r]).toEqual([after, { status: 400, body: { error: "after: at most 8 tickets, each once" } }]);
+    }
+    expect(w.events()).toHaveLength(events);
+  });
+
+  test("a list that names a ticket that is not an earlier one is a 409 with why after, on create and edit", async () => {
+    const w = await world();
+    await w.create();
+    await w.create();
+    const refusal = () => ({ status: 409, body: { seq: lastEvent(w).seq, rejected: "not-enabled", why: "after" } });
+    for (const after of [[3], [1, 9]]) expect(await call(w, "POST", "/tickets", { body: { title: "A", body: "b", after } })).toEqual(refusal());
+    for (const after of [[2], [3], [1, 9]]) expect(await call(w, "PUT", "/tickets/2", { body: { version: 1, title: "A", body: "b", after } })).toEqual(refusal());
+    expect(Object.keys(w.state.tickets)).toEqual(["1", "2"]);
+    expect(w.ticket(2)).toMatchObject({ version: 1, after: [] });
+  });
+
+  test("a list of 8 is taken in any order and kept sorted; an edit without it keeps it, with it replaces it, with [] clears it; the hash covers it", async () => {
+    const w = await world();
+    for (let i = 0; i < 8; i++) await w.create();
+    const all = [1, 2, 3, 4, 5, 6, 7, 8];
+    const create = (after: number[]) => call(w, "POST", "/tickets", { body: { title: "A", body: "b", after }, key: "create" });
+    const made = await create([8, 2, 7, 1, 6, 3, 5, 4]);
+    expect(made).toEqual({ status: 200, body: { seq: lastEvent(w).seq, ticket: 9 } });
+    expect(w.ticket(9)).toMatchObject({ after: all, spec_hash: specHash("A", "b", "factory", false, all) });
+    expect(await create(all)).toEqual(made);
+    expect(await create([1, 2])).toEqual(KEY_USED);
+
+    const edit = (body: object, key?: string) => call(w, "PUT", "/tickets/9", { body: { title: "A", body: "b", ...body }, ...(key === undefined ? {} : { key }) });
+    expect((await edit({ version: 1, title: "B" })).status).toBe(200);
+    expect(w.ticket(9)).toMatchObject({ version: 2, after: all, spec_hash: specHash("B", "b", "factory", false, all) });
+    expect(await edit({ version: 2, title: "B", after: [...all].reverse() })).toMatchObject({ status: 409, body: { why: "unchanged" } });
+    const replaced = await edit({ version: 2, after: [10, 3] }, "edit");
+    expect(replaced).toMatchObject({ status: 409, body: { why: "after" } });
+    const taken = await edit({ version: 2, after: [5, 3] }, "edit-2");
+    expect(taken.status).toBe(200);
+    expect(await edit({ version: 2, after: [3, 5] }, "edit-2")).toEqual(taken);
+    expect(w.ticket(9)).toMatchObject({ version: 3, after: [3, 5], spec_hash: specHash("A", "b", "factory", false, [3, 5]) });
+    expect((await edit({ version: 3, after: [] })).status).toBe(200);
+    expect(w.ticket(9)).toMatchObject({ version: 4, after: [], spec_hash: specHash("A", "b") });
+  });
+
+  test("the second of two approved first is blocked and not leased; once the first merges and main is read, after a restart it is leased", async () => {
+    const w = await world();
+    const t1 = (await call(w, "POST", "/tickets", { body: { title: "first", body: "b" } })).body.ticket;
+    const t2 = (await call(w, "POST", "/tickets", { body: { title: "second", body: "b", after: [t1] } })).body.ticket;
+    const approve = (t: number) => call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: w.ticket(t).spec_hash } });
+    const waiting = async () => (await call(w, "GET", `/tickets/${t2}`)).body.ticket.waiting;
+    const job = () => w.state.jobs[w.ticket(t2).job_id!]!;
+    expect((await approve(t2)).status).toBe(200);
+    expect(await waiting()).toEqual({ on: "ticket:blocked", detail: `T${t1} not approved` });
+    await w.lease(t2);
+    expect(lastEvent(w)).toMatchObject({ kind: "LeaseGranted", rejected: "not-enabled" });
+    expect(job().state).toBe("queued");
+    await w.toMerging(t1);
+    await w.alarm();
+    expect(w.ticket(t1).phase).toBe("merged");
+    w.github.main = { main_sha: sha("m1"), ci: "pass" };
+    w.clock.advance(60_000);
+    await w.alarm();
+    expect(w.state.factory.main_sha).toBe(sha("m1"));
+    w.restart();
+    await w.factory.start();
+    await w.lease(t2);
+    expect(lastEvent(w)).toMatchObject({ kind: "LeaseGranted", rejected: null });
+    expect(job().state).toBe("leased");
   });
 
   test("a runner is refused for a name or a credential already registered, or a hash that is not SHA-256 hex", async () => {
