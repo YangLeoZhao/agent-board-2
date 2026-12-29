@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { countProblems, readFloor, readReports } from "../../scripts/test-count.ts";
 import { DOOR_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
+import { STORIES } from "./stories.ts";
 
 const STARTS = [1, 251, 501, 751] as const;
 const DEFAULT_CHUNK_SEEDS = 250;
@@ -97,6 +98,12 @@ export function checkAggregate(dir: string, expectedChunkSeeds: number = parseEx
     if (!isPlainObject(raw.actions)) {
       failures.push(`${file}.actions must be an object`);
     } else {
+      // The first chunk tells the stories (sim-chunk.ts addStories).
+      if (start === STARTS[0]) {
+        for (const name of Object.keys(STORIES)) {
+          if (!((raw.actions[`Story.${name}`] as number) > 0)) failures.push(`${file} did not tell the story ${name}`);
+        }
+      }
       for (const a of Object.keys(raw.actions)) {
         const n = readCount(raw.actions, a, `${file}.actions`, failures);
         if (n !== null) fired.set(a, (fired.get(a) ?? 0) + n);

@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import type { Clock, GitHubPort } from "../../core/ports.ts";
 import type {
   ChangedFile, EffectPayloads, EventPayloads, GitHubGrant, Hash, JobKind,
-  Observation, ObservedCiState, Sha, TicketId, Ts,
+  Observation, ObservedCiState, RunnerId, Sha, TicketId, Ts,
 } from "../../core/types.ts";
 import { updateMade } from "../github/calls.ts";
 import { EMPTY_DIFF_FP, EMPTY_SETTLE_MS, EmptyCompares, listUnverified } from "../github/fingerprint.ts";
@@ -121,6 +121,7 @@ export class SimGitHub implements GitHubPort {
   // Approving reviews the factory accepted, by job, with the diff each reviewed (its lease's head).
   readonly acceptedApprovals: { job: number; diff_fp: Hash }[] = [];
   readonly fpOfHead = new Map<Sha, Hash>();
+  readonly builtBy = new Map<Sha, RunnerId>(); // by head: the runner whose accepted build report pushed it
   readonly haltedWriteCalls: HaltedWriteCall[] = [];
   readonly postedReviews = new Set<number>();
 
@@ -221,7 +222,7 @@ export class SimGitHub implements GitHubPort {
 
   readonly rules: "github" | "spec";
   private readonly isMerging: (ticket: TicketId) => boolean;
-  private readonly mergingPushRate: number; // once per PR, in the drain too
+  mergingPushRate: number; // once per PR, in the drain too
   private readonly raced = new Set<number>();
   private readonly once = new Set<string>();
 
