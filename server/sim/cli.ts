@@ -1,14 +1,18 @@
-// CLI entrypoint for `npm run sim -- --seeds N [--start S] [--seed S] [--steps K] [--outside]`.
+// CLI entrypoint for `npm run sim -- --seeds N [--start S] [--seed S] [--steps K] [--outside] [--story NAME]`.
 import { pathToFileURL } from "node:url";
 import { TICKET_ACTIONS } from "./check.ts";
+import { STORIES, isStory, type StoryName } from "./stories.ts";
 import { runSeed, runSeeds } from "./world.ts";
 
-export function parseArgs(argv: string[]): { seeds: number; start: number; seed: number | null; steps: number | undefined; outside: true | undefined } {
+export function parseArgs(argv: string[]): {
+  seeds: number; start: number; seed: number | null; steps: number | undefined; outside: true | undefined; story: StoryName | undefined;
+} {
   let seeds = 1000;
   let start = 1;
   let seed: number | null = null;
   let steps: number | undefined;
   let outside: true | undefined;
+  let story: StoryName | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--seeds" && i + 1 < argv.length) {
@@ -21,6 +25,10 @@ export function parseArgs(argv: string[]): { seeds: number; start: number; seed:
       steps = Number(argv[++i]);
     } else if (a === "--outside") {
       outside = true;
+    } else if (a === "--story") {
+      const name = argv[++i] ?? "";
+      if (!isStory(name)) throw new Error(`--story must name one of ${Object.keys(STORIES).join(", ")}, got ${JSON.stringify(name)}`);
+      story = name;
     }
   }
   if (!Number.isInteger(seeds) || seeds <= 0) {
@@ -35,15 +43,23 @@ export function parseArgs(argv: string[]): { seeds: number; start: number; seed:
   if (steps !== undefined && (!Number.isInteger(steps) || steps <= 0)) {
     throw new Error(`--steps must be a positive integer, got ${steps}`);
   }
-  return { seeds, start, seed, steps, outside };
+  return { seeds, start, seed, steps, outside, story };
 }
 
 const outsideCounts = (actions: Record<string, number>): string =>
   Object.entries(actions).filter(([k]) => k.startsWith("Outside.")).map(([k, v]) => `${k.slice("Outside.".length)} ${v}`).join(", ");
 
 async function main(): Promise<void> {
-  const { seeds, start, seed, steps, outside } = parseArgs(process.argv.slice(2));
+  const { seeds, start, seed, steps, outside, story } = parseArgs(process.argv.slice(2));
   const t0 = performance.now();
+
+  if (story !== undefined) {
+    const r = await runSeed(seed ?? 1, { story });
+    const ms = Math.round(performance.now() - t0);
+    const told = Object.entries(r.actions).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${v}`).join(", ");
+    console.log(`sim: PASS story=${story} seed=${r.seed} events=${r.events} merged=${r.mergedByFactory} (${ms}ms)\n${told}`);
+    return;
+  }
 
   if (seed !== null) {
     const r = await runSeed(seed, { steps, outside });

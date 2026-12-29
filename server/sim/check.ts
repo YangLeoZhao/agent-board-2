@@ -391,8 +391,13 @@ export function checkStep(
     }
     if (kind === "InvariantViolated") tracker.halted = true;
     if (kind === "LeaseGranted") {
-      const payload = JSON.parse(ev.payload as string) as { job: number; token: number; head_at_lease: Sha | null };
+      const payload = JSON.parse(ev.payload as string) as { job: number; runner: number; token: number; head_at_lease: Sha | null };
       tracker.leasedTokens.set(payload.job, { token: payload.token, head_at_lease: payload.head_at_lease });
+      // OwnWork (T280): a review of the seat claude is never leased to the runner that built its head, by the fake's record.
+      const j = jobs.find((x) => x.id === payload.job);
+      if (j?.kind === "review" && j.seat === "claude" && payload.head_at_lease !== null && github.builtBy.get(payload.head_at_lease) === payload.runner) {
+        fail(seed, step, "OwnWork", `event ${seq} leased review J${payload.job} of ${payload.head_at_lease} to runner ${payload.runner}, which built that head`);
+      }
       continue;
     }
     if (kind === "LeaseExpired") {
@@ -462,8 +467,9 @@ export function checkStep(
 }
 
 // SeatsMerge (T324): a merged diff has, for each seat required when its merge was called, a review of that seat that
-// approved this very diff under the ticket's approval then. By the log and the jobs, not the ticket's rev_yes; and by
-// GitHub's record of each head's diff, as a clean branch update keeps the diff and moves the head.
+// approved this very diff under the ticket's approval then. By the log and the jobs, not the ticket's rev_yes; and an
+// approval only as the reviewer itself gave it (`acceptedApprovals`: the job, and the diff of the head it approved), not as
+// the job says, so that a clean branch update keeps the diff and moves the head (T399).
 function checkSeats(seed: number, step: number, db: Sql, github: SimGitHub, m: MergedTreeRecord): void {
   const called = db.exec(
     `SELECT seq, json_extract(ticket_after, '$.approval_no') AS approval_no FROM events
@@ -475,10 +481,9 @@ function checkSeats(seed: number, step: number, db: Sql, github: SimGitHub, m: M
   const set = db.exec("SELECT payload FROM events WHERE kind = 'SeatsSet' AND rejected IS NULL AND seq < ? ORDER BY seq DESC LIMIT 1", [called.seq!])[0];
   const seats = set === undefined ? ["claude"] : (JSON.parse(set.payload as string) as EventPayloads["SeatsSet"]).seats;
   const approved = db.exec(
-    `SELECT seat, json_extract(result, '$.sha') AS sha FROM jobs
-      WHERE ticket_id = ? AND kind = 'review' AND approval_no = ? AND outcome = 'approve'`,
+    "SELECT id, seat FROM jobs WHERE ticket_id = ? AND kind = 'review' AND approval_no = ?",
     [m.ticket_id, called.approval_no!],
-  ).filter((j) => github.fpOfHead.get(j.sha as Sha) === m.diff_fp).map((j) => j.seat as string);
+  ).filter((j) => github.acceptedApprovals.some((a) => a.job === j.id && a.diff_fp === m.diff_fp)).map((j) => j.seat as string);
   const missing = seats.filter((s) => !approved.includes(s));
   if (missing.length > 0) {
     fail(seed, step, "SeatsMerge", `PR #${m.pr_number} (T${m.ticket_id}) merged a diff no review of ${missing.join(", ")} approved under approval ${called.approval_no}, of seats ${seats.join(", ")} (event ${called.seq})`);

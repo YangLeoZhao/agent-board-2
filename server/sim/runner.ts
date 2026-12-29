@@ -8,6 +8,7 @@ import {
 import type { RunnerApi } from "../runner-api.ts";
 import { injected, type SimGitHub } from "./github.ts";
 import type { Rng } from "./rng.ts";
+import type { Told } from "./stories.ts";
 
 export interface ZombieGrant {
   grant: LeaseGrant;
@@ -124,19 +125,21 @@ export class SimRunner {
     return true;
   }
 
-  // Complete the active job and POST /runner/report.
-  async finish(api: RunnerApi, opts: { forceSuccess?: boolean } = {}): Promise<ReportReply | null> {
+  // Complete the active job and POST /runner/report. A review reports what it is `told`, if it is (stories.ts); an
+  // accepted build with a push is the fake's record of who built that head (OwnWork).
+  async finish(api: RunnerApi, opts: { forceSuccess?: boolean; told?: Told } = {}): Promise<ReportReply | null> {
     if (this.active === null) return null;
     const grant = this.active;
     const result = grant.kind === "build"
       ? this.runBuild(grant, opts.forceSuccess ?? !this.chaos)
-      : this.runReview(grant, opts.forceSuccess ?? !this.chaos);
+      : this.runReview(grant, opts.forceSuccess ?? !this.chaos, opts.told);
     const body: ReportRequest = { job: grant.job, token: grant.token, result };
     this.lastReport = body;
     this.active = null;
     const reply = await this.report(api, body);
     // A report refused as invalid leaves the lease live on the server, until its TTL (core/step.ts JobReported).
     if (reply !== null && (reply.accepted || reply.reason !== "invalid")) this.ended.add(`${grant.job}:${grant.token}`);
+    if (reply?.accepted === true && "pushed" in result && result.pushed !== null) this.github.builtBy.set(result.pushed, this.id);
     return reply;
   }
 
@@ -292,9 +295,13 @@ export class SimRunner {
     };
   }
 
-  private runReview(grant: LeaseGrant, forceSuccess: boolean): ReviewResult {
+  private runReview(grant: LeaseGrant, forceSuccess: boolean, told?: Told): ReviewResult {
     const sha = grant.head_at_lease!;
-    if (!forceSuccess) {
+    if (told === "leak") return { sha, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
+    if (told === "changes") {
+      return { sha, verdict: "changes", findings: [{ path: "src/a.ts", line: 2, text: "sim review finding" }], failed_step: null, note: null, usage: { input: 80, output: 40, cache_read: 0, cache_write: 0, turns: 1 }, leak: false };
+    }
+    if (!forceSuccess && told === undefined) {
       const r = this.rng.next();
       if (r < 0.02) {
         return { sha, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };

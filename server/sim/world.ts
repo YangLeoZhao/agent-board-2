@@ -27,6 +27,7 @@ import { SimReviewer } from "./reviewer.ts";
 import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
 import { SimRunner } from "./runner.ts";
+import { STORIES, type Stage, type StoryName, type Told } from "./stories.ts";
 
 const SCHEMA = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
 const OWNER_TOKEN = "sim-owner-token";
@@ -139,6 +140,9 @@ export interface SimOptions {
   // a seed without it runs as it did.
   outside?: boolean | undefined;
   onPausedPoll?: ((runner: RunnerId) => void) | undefined; // a paused runner's poll, refused
+  // T399: one ticket, no chaos, no doctor, the reviewer outside only if the story has both seats. The story is told where
+  // the drain begins (stories.ts), and the drain and the end checks follow.
+  story?: StoryName | undefined;
 }
 
 export interface SeedResult {
@@ -234,9 +238,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   // A broken factory needs a longer chaos for tickets to run out of build attempts in a row and be polled for after.
   const brokenBuilds = opts.brokenBuilds ?? false;
   const conflictAtOpen = opts.conflictAtOpen ?? false;
-  const withDoor = opts.door ?? (!brokenBuilds && !conflictAtOpen && seed % 4 === 2);
-  const withReviewer = opts.outside ?? (!brokenBuilds && !conflictAtOpen && seed % 8 === 0);
-  const chaosSteps = opts.steps ?? (conflictAtOpen ? 0 : brokenBuilds ? 300 : 110);
+  const story = opts.story === undefined ? null : STORIES[opts.story];
+  const withDoor = story === null && (opts.door ?? (!brokenBuilds && !conflictAtOpen && seed % 4 === 2));
+  const withReviewer = story !== null ? story.outside : opts.outside ?? (!brokenBuilds && !conflictAtOpen && seed % 8 === 0);
+  const chaosSteps = story !== null ? 0 : opts.steps ?? (conflictAtOpen ? 0 : brokenBuilds ? 300 : 110);
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
   const clock = new SimClock(1_000_000);
@@ -270,6 +275,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   alerts.injectedKeys = github.injectedKeys;
   github.writeOutageRate = 0.1;
   github.conflictAtOpen = conflictAtOpen;
+  if (story !== null) {
+    github.mergingPushRate = 0; // the fake's own push would take back the approvals a story is about
+    github.compareLagRate = 0; // a refused reading would leave a build waiting
+  }
 
   let initialFactory: FactoryRow | null = null;
   let rebuildChecker: RebuildChecker | null = null;
@@ -393,10 +402,12 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   }
   // The reviewer outside (reviewer.ts): an approval taken is a review the factory accepted, of the diff at its head.
   let outside: SimReviewer | null = null;
+  let outsideId: RunnerId | null = null;
   if (withReviewer) {
     const credential = `cred-${seed}-instinct`;
     const r = await ownerCmd("POST", "/runners", { name: "instinct", token_hash: createHash("sha256").update(credential).digest("hex"), can: ["review:instinct"] });
-    outside = new SimReviewer(seed, { id: r.data.runner as RunnerId, credential }, () => clock.now(), (job, head) => {
+    outsideId = r.data.runner as RunnerId;
+    outside = new SimReviewer(seed, { id: outsideId, credential }, () => clock.now(), (job, head) => {
       const diff_fp = github.fpOfHead.get(head);
       if (diff_fp !== undefined) github.acceptedApprovals.push({ job, diff_fp });
     });
@@ -544,12 +555,87 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     }
   };
   await createTicket(true);
-  await createTicket(true);
+  if (story === null) await createTicket(true);
 
   const tracker = new InvariantTracker();
   checkStep(seed, 0, rawDb, github, tracker, alerts.sent);
   if (opts.onStep !== undefined) {
     await opts.onStep(0, { ownerFetch: (req) => owner(factory, OWNER_AUTH, req), ownerToken: OWNER_TOKEN });
+  }
+
+  // The stage a story is told on (stories.ts), with every check after each of its steps.
+  function stage(): Stage {
+    const name = opts.story!;
+    const ticket = (): TicketRow => Object.values(byId<TicketRow>(rawDb, "tickets"))[0]!;
+    const queued = (kind: string, seat: string): boolean =>
+      rawDb.exec("SELECT 1 FROM jobs WHERE state = 'queued' AND kind = ? AND COALESCE(seat, 'claude') = ?", [kind, seat]).length > 0;
+    const checks = (): void => {
+      for (const r of runners) if (r.violations.length > 0) fail(seed, at.step, "NoStaleAccept", r.violations[0]!);
+      checkOutside(at.step);
+      checkStep(seed, at.step, rawDb, github, tracker, alerts.sent, door);
+    };
+    // The clock to the next alarm, or by ALARM_MS, and the alarm, until `met`. A factory halted for the reason `owner`, as
+    // the fake halts around a merge call or a branch update, is resumed.
+    const until: Stage["until"] = async (what, met) => {
+      for (let i = 0; !met(ticket(), factoryRow(rawDb)); i++) {
+        if (i === 60) fail(seed, at.step, "Story", `${name}: ${what}, not after 60 ticks (T${ticket().id} is ${ticket().phase})`);
+        at.step++;
+        const f = factoryRow(rawDb);
+        if (f.halted && f.halt_reason === "owner") await ownerCmd("POST", "/factory/resume", {});
+        clock.advance(nextAlarm !== null && nextAlarm > clock.now() ? nextAlarm - clock.now() : ALARM_MS);
+        await runAlarm();
+        checks();
+      }
+    };
+    // The job is offered to each runner in turn, the builder of the head first: a server that forgot who built it gives
+    // it the review, and OwnWork sees it.
+    const offer = async (kind: "build" | "review", told?: Told): Promise<void> => {
+      await until(`a ${kind} to lease`, () => queued(kind, "claude") && runners.some((r) => canPollWork(r.id)));
+      const head = ticket().head_sha;
+      const builder = head === null ? undefined : github.builtBy.get(head);
+      for (const r of [...runners].sort((a, b) => Number(b.id === builder) - Number(a.id === builder))) {
+        if (!canPollWork(r.id)) continue;
+        const g = await pollWork(r);
+        if (g === null) continue;
+        if (g.kind !== kind) fail(seed, at.step, "Story", `${name}: runner ${r.name} was leased a ${g.kind}, not the ${kind} told`);
+        await r.finish(runnerApi, { forceSuccess: true, ...(told === undefined ? {} : { told }) });
+        checks();
+        return;
+      }
+      fail(seed, at.step, "Story", `${name}: no runner was leased the ${kind}`);
+    };
+    const pr = (): SimPr | undefined => {
+      const n = ticket().pr_number;
+      return n === null ? undefined : github.prs.get(n);
+    };
+    return {
+      github,
+      build: () => offer("build"),
+      review: (told) => offer("review", told),
+      ci: async (outcome) => {
+        await until("CI to run on the ticket's pull request", () => pr()?.ci.state === "pending");
+        github.ciComplete(pr()!, outcome);
+      },
+      outside: async (act) => {
+        if (outside === null || outsideId === null) fail(seed, at.step, "Story", `${name}: no reviewer outside`);
+        if (act !== "again") await until("a review for the seat outside", () => queued("review", "instinct"));
+        const played = await outside.play(doorApi, act);
+        if (played === null) fail(seed, at.step, "Story", `${name}: the reviewer outside had nothing to ${act}`);
+        checkOutside(at.step);
+        if (act === "old") {
+          // The door refused the answer about the old head; `step` must refuse the same verdict too.
+          const payload = { runner: outsideId, job: played.job, head: played.head, verdict: played.verdict, findings: [...played.findings], diff: null };
+          const a = await factory.submit({ ts: clock.now(), actor: `runner:${outsideId}`, ticket_id: null, dedup: null, kind: "SeatReported", payload });
+          if (a.rejected === null) fail(seed, at.step, "SeatAnswer", `step took the reviewer's ${played.verdict} of J${played.job} about the old head ${played.head.slice(0, 7)}`);
+        }
+        checks();
+      },
+      resume: async () => {
+        await ownerCmd("POST", "/factory/resume", {}); // one that finds the factory running already is no failure
+        checks();
+      },
+      until,
+    };
   }
 
   // ------------------------------------------------------------------ chaos phase
@@ -812,6 +898,9 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     sr.zombies.length = 0;
   }
 
+  if (story !== null) await story.tell(stage());
+  const drainFrom = at.step;
+
   // The drain resumes a halted factory, so the run ends unhalted and every ticket is checked at rest.
   const settled = (): boolean => {
     if (factoryRow(rawDb).halted) return false;
@@ -827,7 +916,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   let drainEditInjected = false;
   let drainParentInjected = false;
   for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
-    at.step = chaosSteps + d;
+    at.step = drainFrom + d;
     if (github.mainCi !== "pass") github.setMainCi("pass");
     // Main is green on GitHub now, and the owner resumes. An invariant halt has already failed the seed.
     if (factoryRow(rawDb).halted) await ownerCmd("POST", "/factory/resume", {});
@@ -916,8 +1005,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       clock.advance(ALARM_MS);
     }
     await runAlarm();
-    for (const r of runners) if (r.violations.length > 0) fail(seed, chaosSteps + d, "NoStaleAccept", r.violations[0]!);
-    checkStep(seed, chaosSteps + d, rawDb, github, tracker, alerts.sent, door);
+    for (const r of runners) if (r.violations.length > 0) fail(seed, drainFrom + d, "NoStaleAccept", r.violations[0]!);
+    checkStep(seed, drainFrom + d, rawDb, github, tracker, alerts.sent, door);
   }
 
   // Reaching the drain's bound is not settling.

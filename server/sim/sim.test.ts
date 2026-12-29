@@ -9,6 +9,7 @@ import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { SimGitHub } from "./github.ts";
 import { registerSimChunk } from "./sim-chunk.ts";
+import { STORIES } from "./stories.ts";
 import type { Sql } from "../sql.ts";
 import { runSeed } from "./world.ts";
 
@@ -125,6 +126,7 @@ describe("checkAggregate", () => {
   const validChunk = () => {
     const actions: Record<string, number> = {};
     for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS]) actions[a] = 1;
+    for (const name of Object.keys(STORIES)) actions[`Story.${name}`] = 1;
     return {
       seeds: 250,
       webhookReads: 1,
@@ -188,6 +190,19 @@ describe("checkAggregate", () => {
       expect(res.failures).toContain("Outside.changes fired 0 times");
       expect(res.failures).toContain("Outside.refused fired 0 times");
     }
+  });
+
+  // T399: the first chunk tells the stories (sim-chunk.ts addStories), and the floors of the rare cases rest on them.
+  it("rejects a first chunk that did not tell a story, and asks no other chunk for one", () => {
+    const dir = makeDir();
+    writeAll(dir, (start, chunk) => {
+      const actions = chunk.actions as Record<string, number>;
+      if (start === 1) delete actions["Story.lost-update"];
+      else for (const name of Object.keys(STORIES)) delete actions[`Story.${name}`];
+    });
+    const res = checkAggregate(dir, 250);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.failures).toEqual(["sim-1.json did not tell the story lost-update"]);
   });
 
   it("rejects missing shard summary files", () => {
