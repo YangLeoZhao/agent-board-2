@@ -8,7 +8,6 @@ import {
 import type { RunnerApi } from "../runner-api.ts";
 import { injected, type SimGitHub } from "./github.ts";
 import type { Rng } from "./rng.ts";
-import type { Told } from "./stories.ts";
 
 export interface ZombieGrant {
   grant: LeaseGrant;
@@ -126,12 +125,12 @@ export class SimRunner {
   }
 
   // Complete the active job and POST /runner/report.
-  async finish(api: RunnerApi, opts: { forceSuccess?: boolean; told?: Told | undefined } = {}): Promise<ReportReply | null> {
+  async finish(api: RunnerApi, opts: { forceSuccess?: boolean } = {}): Promise<ReportReply | null> {
     if (this.active === null) return null;
     const grant = this.active;
     const result = grant.kind === "build"
       ? this.runBuild(grant, opts.forceSuccess ?? !this.chaos)
-      : this.runReview(grant, opts.forceSuccess ?? !this.chaos, opts.told);
+      : this.runReview(grant, opts.forceSuccess ?? !this.chaos);
     const body: ReportRequest = { job: grant.job, token: grant.token, result };
     this.lastReport = body;
     this.active = null;
@@ -152,7 +151,6 @@ export class SimRunner {
     }
     const r = body.result;
     const grant = this.granted.get(`${body.job}:${body.token}`);
-    if (reply.accepted && "pushed" in r && r.pushed !== null) this.github.builtBy.set(r.pushed, this.id);
     if (honest && reply.accepted && "verdict" in r && r.verdict === "approve" && grant !== undefined && r.sha === grant.head_at_lease) {
       const fp = this.github.fpOfHead.get(r.sha);
       if (fp !== undefined) this.github.acceptedApprovals.push({ job: body.job, diff_fp: fp });
@@ -294,23 +292,13 @@ export class SimRunner {
     };
   }
 
-  private runReview(grant: LeaseGrant, forceSuccess: boolean, told?: Told): ReviewResult {
+  private runReview(grant: LeaseGrant, forceSuccess: boolean): ReviewResult {
     const sha = grant.head_at_lease!;
-    const leak: ReviewResult = { sha, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
-    const changes: ReviewResult = {
-      sha,
-      verdict: "changes",
-      findings: [{ path: "src/a.ts", line: 2, text: "sim review finding" }],
-      failed_step: null,
-      note: null,
-      usage: { input: 80, output: 40, cache_read: 0, cache_write: 0, turns: 1 },
-      leak: false,
-    };
-    if (told === "leak") return leak;
-    if (told === "changes") return changes;
     if (!forceSuccess) {
       const r = this.rng.next();
-      if (r < 0.02) return leak;
+      if (r < 0.02) {
+        return { sha, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
+      }
       if (r < 0.14) {
         const step = this.rng.pick(["clone", "model", "account"] as const);
         return { sha, verdict: null, findings: [], failed_step: step, note: `sim review ${step}`, usage: null, leak: false };
@@ -328,7 +316,17 @@ export class SimRunner {
           leak: false,
         };
       }
-      if (r < 0.48) return changes;
+      if (r < 0.48) {
+        return {
+          sha,
+          verdict: "changes",
+          findings: [{ path: "src/a.ts", line: 2, text: "sim review finding" }],
+          failed_step: null,
+          note: null,
+          usage: { input: 80, output: 40, cache_read: 0, cache_write: 0, turns: 1 },
+          leak: false,
+        };
+      }
     }
     return {
       sha,
