@@ -75,8 +75,17 @@ describe("imageMark", () => {
   test("IMAGE_FILES is the template and the list build-image stages", () => {
     const script = readFileSync(join(LIMA, "build-image"), "utf8");
     const staged = /^for f in (.*); do$/m.exec(script)?.[1]?.split(" ");
-    const template = /^limactl create --name "\$NAME" "\$HERE\/([^"]+)"$/m.exec(script)?.[1];
+    const template = /^limactl create (?:--tty=false )?--name "\$NAME" "\$HERE\/([^"]+)"$/m.exec(script)?.[1];
     expect([template, ...staged!]).toEqual([...IMAGE_FILES]);
+  });
+
+  test("build-image calls limactl create and start with --tty=false, so Lima asks nothing at a terminal", () => {
+    const lines = readFileSync(join(LIMA, "build-image"), "utf8").split("\n");
+    for (const sub of ["create", "start"]) {
+      const calls = lines.filter((l) => new RegExp(`^\\s*limactl ${sub}\\b`).test(l));
+      expect(calls.length, sub).toBeGreaterThan(0);
+      for (const l of calls) expect(l.split(/\s+/), l).toContain("--tty=false");
+    }
   });
 
   test("node runner/image.ts mark prints it", async () => {
