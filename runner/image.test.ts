@@ -230,5 +230,45 @@ test("lease requests report old Lima images while limited and keep the last news
   expect(looks).toEqual([]);
   expect(w.limitedFlags).toEqual([false, true, false, false, false]);
   expect(w.oldImageFlags).toEqual([true, true, true, undefined, undefined]);
-  expect(w.log).toEqual([`runner: ${old}`, "runner: the Lima image is the one this commit's runner/lima makes"]);
+  expect(w.log).toEqual([
+    `runner: ${old}`,
+    "runner: the Lima image could not be compared with this commit's runner/lima: Error: cannot compare the image",
+    "runner: the Lima image is the one this commit's runner/lima makes",
+  ]);
+});
+
+test("a look at the Lima image that fails is logged once for each thing it says, on one line", async () => {
+  const w = await world();
+  const config = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
+  const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as { server: string };
+  const old = `the Lima image ${OLD}`;
+  const [a, b] = [new Error("no record of the image"), new Error("runner/lima cannot be read")];
+  const long = new Error(`the record is odd\n${"x".repeat(400)}`);
+  const looks = [a, a, b, old, b, b, long, null];
+  const d: LeaseDeps = {
+    server: new HttpServer(runner.server, "runner-credential", config),
+    config,
+    configHash: "a".repeat(64),
+    log: (l) => w.log.push(l),
+    oldImage: async () => {
+      const next = looks.shift();
+      if (next instanceof Error) throw next;
+      return next ?? null;
+    },
+    saidOfImage: null,
+    imageUnread: null,
+  };
+  const worker = { run: async () => { throw new Error("unexpected grant"); }, probe: async () => null };
+  for (let i = 0; i < 8; i++) expect(await leaseOnce(d, worker, new AbortController().signal)).toBe(true);
+  expect(looks).toEqual([]);
+  expect(w.oldImageFlags).toEqual([undefined, undefined, undefined, true, true, true, true, undefined]);
+  const unread = (e: string) => `runner: the Lima image could not be compared with this commit's runner/lima: ${e}`;
+  expect(w.log).toEqual([
+    unread("Error: no record of the image"),
+    unread("Error: runner/lima cannot be read"),
+    `runner: ${old}`,
+    unread("Error: runner/lima cannot be read"),
+    unread(`Error: the record is odd ${"x".repeat(400)}`.slice(0, 300)),
+    "runner: the Lima image is the one this commit's runner/lima makes",
+  ]);
 });
