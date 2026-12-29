@@ -252,6 +252,14 @@ test("cleaning takes time in proportion to the length", () => {
     const words = best(filled("word ", n));
     for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);
   }
+  for (const [name, text] of [
+    ["repeated underscore and short token starts", filled("_cog_a", 1_000_000)],
+    ["cog_ half a million times", "cog_".repeat(500_000)],
+    ["a million CSI starts", "\x1b[".repeat(1_000_000)],
+    ["a million CSI parameter digits", `\x1b[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
+  ] as const) {
+    expect(best(text), name).toBeLessThanOrEqual(50 * best(filled("word ", text.length)));
+  }
 }, 60_000);
 
 test("the place loses its query, its fragment and a token, and is cut, in the entry and in the fixed line", () => {
@@ -376,6 +384,65 @@ test.each(BEGINNINGS)("a token beginning %s, its rest in parts joined by each ch
 test.each(BEGINNINGS)("a token beginning %s goes with 20 characters after it, and stays with 19", (begin) => {
   expect(scrubText(`token ${begin}${"a1".repeat(10)} ok`)).toBe("token [redacted] ok");
   expect(scrubText(`token ${begin}${"a1".repeat(9)}a ok`)).toBe(`token ${begin}${"a1".repeat(9)}a ok`);
+});
+
+test.each(BEGINNINGS)("a token beginning %s goes after a terminal sequence, which stays", (begin) => {
+  for (const sequence of ["\x1b[1;31m", "\x1b[1", "\x1b(B"]) {
+    expect(scrubText(`token${sequence}${begin}${PARTS.join("")} ok`), JSON.stringify(sequence)).toBe(`token${sequence}[redacted] ok`);
+  }
+});
+
+test("a token at the start goes, but not after a word character", () => {
+  const token = `ghp_${PARTS.join("")}`;
+  expect(scrubText(token)).toBe("[redacted]");
+  for (const before of ["x", "1"]) {
+    expect(scrubText(before + token)).toBe(before + token);
+  }
+  const word = `recog_${PARTS.join("")}`;
+  expect(scrubText(word)).toBe(word);
+});
+
+test.each(BEGINNINGS)("a token beginning %s goes after a written escape or underscore, which stays", (begin) => {
+  const token = begin + PARTS.join("");
+  for (const before of ["_", ...[..."bfnrt"].map((letter) => `\\${letter}`), "%20", "%aF"]) {
+    expect(scrubText(`token${before}${token} ok`), JSON.stringify(before)).toBe(`token${before}[redacted] ok`);
+  }
+  for (const escape of ["\\u001b", "\\u001B", "\\x1b", "\\x1B", "\\033", "\\e"]) {
+    for (const end of ["m", ""]) {
+      const before = `${escape}[1;32${end}`;
+      expect(scrubText(`token${before}${token} ok`), JSON.stringify(before)).toBe(`token${before}[redacted] ok`);
+    }
+  }
+});
+
+test("a token beginning stays after an incomplete percent escape or an unrelated written escape", () => {
+  const token = `ghp_${PARTS.join("")}`;
+  for (const before of ["%2", "%2G", "\\v"]) {
+    const text = `token${before}${token} ok`;
+    expect(scrubText(text)).toBe(text);
+  }
+  const word = `task-ant-${PARTS.join("")}`;
+  expect(scrubText(word)).toBe(word);
+});
+
+test("written newlines, colours and encoded spaces stay when their tokens go", () => {
+  const token = `ghp_${PARTS.join("")}`;
+  expect(scrubText(JSON.stringify({ text: `line\n${token} \x1b[32m${token}` })))
+    .toBe(JSON.stringify({ text: "line\n[redacted] \x1b[32m[redacted]" }));
+  expect(scrubText(encodeURIComponent(`space ${token}`))).toBe(`${encodeURIComponent("space ")}[redacted]`);
+});
+
+test.each(["cog_teeth_per_revolution_max", "is_cog_wheel_diameter_in_millimetres"])("the name %s, in small letters, stays", (name) => {
+  expect(scrubText(`set ${name} to 4`)).toBe(`set ${name} to 4`);
+});
+
+test("a cog_ token goes with a digit or a capital among its first 41 characters, and stays with the first at place 42", () => {
+  for (const mark of ["1", "A"]) {
+    const token = (place: number) => `cog_${"a".repeat(place - 1)}${mark}${"a".repeat(20)}`;
+    for (const place of [1, 41]) expect(scrubText(`key ${token(place)} ok`), `${mark} at ${place}`).toBe("key [redacted] ok");
+    expect(scrubText(`key ${token(42)} ok`), `${mark} at 42`).toBe(`key ${token(42)} ok`);
+  }
+  expect(scrubText(`key cog_${"0123456789abcdef".repeat(4)} ok`)).toBe("key [redacted] ok");
 });
 
 test("an installation token of today's form goes whole, its last full stop the sentence's", () => {

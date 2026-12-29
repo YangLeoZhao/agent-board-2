@@ -141,6 +141,11 @@ function childEnv(home: string): NodeJS.ProcessEnv {
   return { ...process.env, HOME: home, LIMA_HOME: join(home, ".lima") };
 }
 
+// How long a killed command's output is still read: what was on its way
+// when it died (an agent's last lines) arrives, and a process it left
+// holding the output does not hold the call past it (T392).
+export const KILLED_OUTPUT_MS = 2_000;
+
 export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise<CmdResult> {
   const [cmd, ...args] = argv;
   return new Promise((resolve, reject) => {
@@ -153,12 +158,17 @@ export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise
     } finally {
       if (errFd !== null) closeSync(errFd);
     }
-    const kill = () => void child.kill("SIGKILL");
+    let closer: NodeJS.Timeout | null = null;
+    const kill = () => {
+      child.kill("SIGKILL");
+      closer ??= setTimeout(() => child.stdout.destroy(), KILLED_OUTPUT_MS);
+    };
     const timer = opts.timeoutMs === undefined ? null : setTimeout(kill, opts.timeoutMs);
     opts.signal?.addEventListener("abort", kill);
     if (opts.signal?.aborted) kill();
     const settled = () => {
       if (timer !== null) clearTimeout(timer);
+      if (closer !== null) clearTimeout(closer);
       opts.signal?.removeEventListener("abort", kill);
     };
     const fail = (e: Error) => {

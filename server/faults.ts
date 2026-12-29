@@ -334,13 +334,15 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   // Raised on demand by RunnerApi when a runner's config_hash differs from the server's
   // or from a queued job's. Acknowledging stops alerts without resolving it (otherwise
   // the runner's next poll would raise a fresh fault): a runner mismatch resolves when
-  // that runner reconnects with the matching hash or is disabled, and a job mismatch
-  // when the job is no longer queued.
+  // that runner reconnects without the mismatch (including an old image) or is disabled,
+  // and a job mismatch when the job is no longer queued.
   "config-mismatch": {
     raise: () => [],
-    ended: (f, v) =>
-      (f.subject.startsWith("J") && !v.jobs.some((j) => `J${j.id}` === f.subject && j.state === "queued")) ||
-      (f.subject.startsWith("R") && !v.runners.some((r) => `R${r.id}` === f.subject && r.enabled)),
+    ended: (f, v) => {
+      const subject = f.subject.replace(/^image:/, "");
+      return (f.subject.startsWith("J") && !v.jobs.some((j) => `J${j.id}` === f.subject && j.state === "queued")) ||
+        (subject.startsWith("R") && !v.runners.some((r) => `R${r.id}` === subject && r.enabled));
+    },
   },
   // Raised on demand by Factory.scheduledExport when an export fails, and resolved
   // on the next successful export. Acknowledging stops alerts without resolving it.
@@ -542,6 +544,10 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
     const sp = f.detail.server_protocol ?? "?";
     const sc = typeof f.detail.server_commit === "string" ? ` (server commit ${f.detail.server_commit.slice(0, 10)})` : "";
     return `Runner ${id} sent protocol ${rp}, but the server requires protocol ${sp}${sc}. Reinstall the runner from the deployed commit (scripts/runner-service/install.sh).`;
+  }
+  if (f.class === "config-mismatch" && f.detail.reason === "old-image") {
+    const id = Number.isSafeInteger(f.detail.runner) ? `R${f.detail.runner}` : "?";
+    return `Runner ${id} has an older Lima image and still takes work. After the rollout, run runner/lima/build-image on its Mac as the runner user.`;
   }
   if (f.class === "export-failed" && typeof f.detail.error === "string" && Object.hasOwn(EXPORT_REFUSALS, f.detail.error)) {
     return EXPORT_REFUSALS[f.detail.error as keyof typeof EXPORT_REFUSALS];

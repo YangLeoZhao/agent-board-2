@@ -25,7 +25,7 @@ import { WORK_DROPPED, isWork, workOr } from "../core/work.ts";
 import { readOrder, waitsFor } from "./after.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
-import { EXPECTS_RETRY_MS, asks, missingAt, missingOf } from "./expects.ts";
+import { asks, missingAt, missingOf, retryAfter } from "./expects.ts";
 import { missingDetail } from "./faults.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
 import { logError } from "./log.ts";
@@ -86,8 +86,8 @@ function settledWork(body: Record<string, unknown>): Record<string, unknown> {
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
   "/runner/lease": shaped(
-    { limited: flag, config_hash: nonEmpty, version: maybe(sha40), protocol: positive },
-    ["version", "protocol"],
+    { limited: flag, config_hash: nonEmpty, version: maybe(sha40), protocol: positive, old_image: flag },
+    ["version", "protocol", "old_image"],
   ),
   "/runner/heartbeat": shaped({ job: positive, token: positive }),
   "/runner/report": shaped({ job: positive, token: positive, result }),
@@ -114,10 +114,12 @@ export async function keyRunner(db: Sql, req: Request): Promise<RunnerRow | null
 }
 
 // What is known of a queued job's expects of main (server/expects.ts), on the main they are read at: being read, found
-// right, or unread for a failure, until when the job waits before they are read again.
+// right, or unread for a failure, until when the job waits before they are read again. `failures` counts the readings
+// in a row that failed, which the next wait doubles with (`retryAfter`).
 type Look =
-  | { readonly state: "reading" | "fits"; readonly main: Sha }
-  | { readonly state: "unread"; readonly main: Sha; readonly until: Ts };
+  | { readonly state: "fits"; readonly main: Sha }
+  | { readonly state: "reading"; readonly main: Sha; readonly failures: number }
+  | { readonly state: "unread"; readonly main: Sha; readonly until: Ts; readonly failures: number };
 
 export class RunnerApi {
   private readonly f: Factory;
@@ -157,6 +159,7 @@ export class RunnerApi {
         body.config_hash as Hash,
         body.version as string | null | undefined,
         body.protocol as number | undefined,
+        body.old_image === true,
         by,
       );
     }
@@ -213,6 +216,7 @@ export class RunnerApi {
     configHash: Hash,
     version: string | null | undefined,
     protocol: number | undefined,
+    oldImage: boolean,
     by: Ts,
   ): Promise<Response> {
     this.f.seen(r.id, version);
@@ -237,6 +241,9 @@ export class RunnerApi {
         return json(409, { error: "config_hash mismatch", runner_config_hash: configHash, server_config_hash: serverHash });
       }
       await this.resolveMismatch(r.id, `R${r.id}`);
+      const subject = `image:R${r.id}`;
+      if (oldImage) await this.raiseMismatch(r.id, subject, { runner: r.id, reason: "old-image" });
+      else await this.resolveMismatch(r.id, subject);
     }
     if (limited) return noContent();
     const until = this.now() + LEASE_WAIT_MS;
@@ -314,7 +321,8 @@ export class RunnerApi {
 
   // Whether the queued job may be leased on main as it is now: its ticket expects nothing of main, or main was found to
   // have it. Else the files are read beside the requests, once however many ask, and the job is passed over until the
-  // reading ends; one that failed is read again EXPECTS_RETRY_MS later. With no way to read files, nothing is looked at.
+  // reading ends; one that failed is read again `retryAfter` the failures in a row later. With no way to read files,
+  // nothing is looked at.
   private fits(j: JobRow): boolean {
     const { db, files } = this.f.x;
     const t = row<TicketRow>(db, "tickets", j.ticket_id)!;
@@ -324,8 +332,9 @@ export class RunnerApi {
     const look = this.looks.get(j.id);
     if (look?.state === "fits" && look.main === main) return true;
     if (look?.state === "reading" || (look?.state === "unread" && this.now() < look.until)) return false;
-    this.looks.set(j.id, { state: "reading", main });
-    this.f.aside(() => this.read(j, t.id, main, expects));
+    const failures = look?.state === "unread" ? look.failures : 0;
+    this.looks.set(j.id, { state: "reading", main, failures });
+    this.f.aside(() => this.read(j, t.id, main, expects, failures));
     return false;
   }
 
@@ -339,15 +348,16 @@ export class RunnerApi {
 
   // Reads the files `expects` names at `main`. All there: the job is right on that main. Something missing: the server
   // stops the ticket, if the job is still in line and main has not moved, and the owner's alarm is raised at once;
-  // otherwise it is read again at the next look. A reading that fails is no missing file: the job waits a minute.
-  private async read(j: JobRow, ticket: TicketId, main: Sha, expects: readonly Expect[]): Promise<void> {
+  // otherwise it is read again at the next look. A reading that fails is no missing file: the job waits, longer for each
+  // of the `failures` before it in a row.
+  private async read(j: JobRow, ticket: TicketId, main: Sha, expects: readonly Expect[], failures: number): Promise<void> {
     const { db, files } = this.f.x;
     let missing: Expect[];
     try {
       missing = await missingAt(files!, main, expects);
     } catch (err) {
       logError("expects", err);
-      this.looks.set(j.id, { state: "unread", main, until: this.now() + EXPECTS_RETRY_MS });
+      this.looks.set(j.id, { state: "unread", main, until: this.now() + retryAfter(failures + 1), failures: failures + 1 });
       this.readings += 1;
       return;
     }

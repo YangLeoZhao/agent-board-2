@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseConfig } from "../core/config.ts";
 import { RUNNER_PROTOCOL, type BuildResult, type Config, type Hash, type LeaseGrant, type ReviewResult } from "../core/types.ts";
+import { shown } from "../server/log.ts";
 import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
 import { CheckMemory, checkOnce } from "./check.ts";
 import { oldImage } from "./image.ts";
@@ -83,6 +84,10 @@ export interface Deps {
   limited?: Limited | null;
   checks?: CheckMemory;
   version?: string | null;
+  oldImage?: () => Promise<string | null>;
+  saidOfImage?: string | null;
+  // Why the last look at the image failed, or null after one that did not.
+  imageUnread?: string | null;
 }
 
 // When the next probe is due, and the model it probes: the failed session's.
@@ -132,15 +137,13 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const helpers = templateRefusals(parsed.config.agent);
   if (helpers.length > 0) throw new Error(helpers.join("; "));
   await readToken(runner.token_file);
+  const limaMode = env["RUNNER_SANDBOX"] === "lima";
   let sandboxes: Sandboxes;
-  if (env["RUNNER_SANDBOX"] === "lima") {
+  if (limaMode) {
     const lima = new LimaSandboxes({ log });
     // Before any lease: a runner killed mid-job left its machine behind.
     await lima.reclaim();
     sandboxes = lima;
-    // An older image is news, not a reason to stop: most jobs need nothing new.
-    const old = await oldImage().catch((e: unknown) => `the Lima image could not be compared with this commit's runner/lima: ${String(e)}`);
-    if (old !== null) log(`runner: ${old}`);
   } else {
     sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
   }
@@ -149,7 +152,10 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   // Anything else fails in the header, and the error would quote it.
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
-  return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, log, version };
+  return {
+    server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, log, version,
+    ...(limaMode ? { oldImage, saidOfImage: null, imageUnread: null } : {}),
+  };
 }
 
 // A job's folder, or a check's, that a killed runner left in work_dir. One not changed for a day is no live job's.
@@ -197,7 +203,7 @@ export interface LeasedJob {
 }
 
 // No Checker: what only leases (the Devin adapter) checks nothing.
-export type LeaseDeps = { server: Server } & Pick<Deps, "config" | "configHash" | "log" | "limited" | "version">;
+export type LeaseDeps = { server: Server } & Pick<Deps, "config" | "configHash" | "log" | "limited" | "version" | "oldImage" | "saidOfImage" | "imageUnread">;
 
 // One lease request, and the job it brings. Then one check at most, if the
 // server took the request and the report of any job it brought: it has just
@@ -243,12 +249,38 @@ export function limit(d: LeaseDeps, model: string): void {
   d.log("runner: the model account failed its probe: limited");
 }
 
+async function leaseRequest(d: LeaseDeps, limited: boolean): Promise<LeaseGrant | null> {
+  const last = d.saidOfImage ?? null;
+  let old: string | null = null;
+  if (d.oldImage !== undefined) {
+    let unread: string | null = null;
+    try {
+      old = await d.oldImage();
+    } catch (e) {
+      unread = shown(String(e), 300, " ").text;
+      old = last;
+    }
+    if (unread !== null && unread !== (d.imageUnread ?? null)) {
+      d.log(`runner: the Lima image could not be compared with this commit's runner/lima: ${unread}`);
+    }
+    d.imageUnread = unread;
+  }
+  if (old !== last) {
+    d.log(`runner: ${old ?? "the Lima image is the one this commit's runner/lima makes"}`);
+    d.saidOfImage = old;
+  }
+  return d.server.lease({
+    limited, config_hash: d.configHash, version: d.version ?? null, protocol: RUNNER_PROTOCOL,
+    ...(old !== null ? { old_image: true } : {}),
+  });
+}
+
 // True if the server took the request, and the report of any job it brought, and the worker is not limited.
 export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal): Promise<boolean> {
   if (d.limited) return limitedOnce(d, d.limited, worker, stop).then(() => false);
   let grant: LeaseGrant | null;
   try {
-    grant = await d.server.lease({ limited: false, config_hash: d.configHash, version: d.version ?? null, protocol: RUNNER_PROTOCOL });
+    grant = await leaseRequest(d, false);
   } catch (e) {
     d.log(`runner: lease: ${String(e)}`);
     return sleep(5_000, stop).then(() => false);
@@ -312,7 +344,7 @@ function undelivered(err: unknown): string {
 
 // A limited runner takes no work, even if offered: the lease expires.
 async function limitedOnce(d: LeaseDeps, limited: Limited, worker: Worker, stop: AbortSignal): Promise<void> {
-  const grant = await d.server.lease({ limited: true, config_hash: d.configHash, version: d.version ?? null, protocol: RUNNER_PROTOCOL }).catch((e: unknown) => (d.log(`runner: lease: ${String(e)}`), null));
+  const grant = await leaseRequest(d, true).catch((e: unknown) => (d.log(`runner: lease: ${String(e)}`), null));
   if (grant !== null) d.log(`runner: J${grant.job}: offered while limited, not taken`);
   if (Date.now() >= limited.probeAt) {
     if ((await worker.probe(limited.model, stop)) === true) {

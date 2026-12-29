@@ -731,7 +731,15 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
           }
         }
         const faults = listOf(await getJson("/faults?open=1"), "faults");
-        const mismatches = faults.filter((x) => x.class === "config-mismatch" && x.resolved_seq == null);
+        const mismatches = faults.filter((x) => {
+          if (x.class !== "config-mismatch" || x.resolved_seq != null) return false;
+          const image = /^image:(R[0-9]+)$/.exec(x.subject);
+          if (!image) return true;
+          const runner = fac.runners.find((r) => `R${r.id}` === image[1]);
+          const name = runner ? `${runner.name} (${image[1]})` : image[1];
+          console.error(`deploy.sh: runner ${name} still takes work on an older Lima image; after the rollout, run runner/lima/build-image on its Mac as the runner user`);
+          return false;
+        });
         if (mismatches.length > 0) {
           problems.push(`open config-mismatch fault(s): ${mismatches.map((x) => `#${x.id}(${x.subject})`).join(", ")}`);
         }
