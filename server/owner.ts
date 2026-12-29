@@ -9,7 +9,7 @@
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
 // the required seats is logged when taken only (`setSeats`).
 import { CAPS } from "../core/door.ts";
-import { MAX_AFTER, mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
+import { MAX_AFTER, MAX_EXPECTS, expectsOk, mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
 import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Config, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
@@ -24,6 +24,7 @@ import { OUTSIDE_WAIT_MS, faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, positive, shaped, text, type Check } from "./http.ts";
 import { afterWait, readOrder, type Order } from "./after.ts";
+import { scrubText, shown } from "./log.ts";
 import { holdsBy, pausedDetail, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Holds, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
@@ -77,11 +78,27 @@ function refuseAfter(b: Record<string, unknown>): string | null {
   const after = (b.after ?? []) as number[];
   return after.length > MAX_AFTER || new Set(after).size !== after.length ? `after: at most ${MAX_AFTER} tickets, each once` : null;
 }
+// What main must hold before the ticket is built: each a path and a line in it, or the path alone (its text left out,
+// null in the event). Left out of an edit, the ticket's stays.
+const expectsList = list(shaped({ path: text, text: maybe(text) }, ["text"]));
+const expectsOf = (b: Record<string, unknown>) =>
+  b.expects === undefined ? {} : { expects: (b.expects as { path: string; text?: string | null }[]).map((x) => ({ path: x.path, text: x.text ?? null })) };
+// Its words stand in rows, alarms and the page, and stay in the log: what server/log.ts would scrub or not show is
+// refused here, by its own rules, and no refusal repeats the value. Entries are counted from 1.
+function refuseExpects(b: Record<string, unknown>): string | null {
+  const { expects = [] } = expectsOf(b);
+  if (!expectsOk(expects)) return `expects: at most ${MAX_EXPECTS} files, each by its path in the repository, up to 200 letters, with a text of one line, up to 200 letters, or none`;
+  const fields = expects.flatMap((x, i) => [[`the path of entry ${i + 1}`, x.path], [`the text of entry ${i + 1}`, x.text ?? ""]] as const);
+  for (const [name, value] of fields) if (scrubText(value) !== value) return `expects: ${name} looks like a credential or an address: name something else`;
+  for (const [name, value] of fields) if (shown(value, Infinity, " ").text !== value) return `expects: ${name} has a character that is not seen, a tab or a line break`;
+  return null;
+}
+const refuseTicket = (b: Record<string, unknown>) => refuseAfter(b) ?? refuseExpects(b);
 const COMMANDS: readonly Command[] = [
-  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag, after: afterList }, ["lane", "hard", "after"]), refuse: refuseAfter,
-    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b) } }) },
-  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane, hard: flag, after: afterList }, ["lane", "hard", "after"]), refuse: refuseAfter,
-    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b) } }) },
+  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicket,
+    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b), ...expectsOf(b) } }) },
+  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicket,
+    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b), ...expectsOf(b) } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/approve$/, ticket: true, body: shaped({ spec_hash: text }),
     build: (id, b) => ({ kind: "Approved", payload: { ticket: id, spec_hash: b.spec_hash as string } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/stop$/, ticket: true, body: none,
