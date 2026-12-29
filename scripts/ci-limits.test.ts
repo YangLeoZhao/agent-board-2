@@ -14,3 +14,12 @@ test("the conformance and model-check jobs have time for a run without their cac
   expect(limit("conformance")).toBeGreaterThanOrEqual(30);
   expect(limit("model-check")).toBeGreaterThanOrEqual(45);
 });
+
+// Main's red halts the factory, so what a pull request passes is what main runs. The one difference left makes a pull
+// request run more: it does not trust the pass markers when it changes the workflow or the key.
+test("a pull request runs what main runs: the workflow asks which of the two it is only for the pass markers", () => {
+  expect(WORKFLOW).not.toContain("SIM_CHUNK_SEEDS");
+  const asks = WORKFLOW.split("\n").filter((l) => /github\.(event_name|ref_name|head_ref|base_ref)|GITHUB_(EVENT_NAME|REF|HEAD_REF|BASE_REF)/.test(l));
+  expect(asks).toEqual(Array(2).fill('          if [ "${{ github.event_name }}" = "pull_request" ]; then'));
+  for (const block of WORKFLOW.split(asks[0]!).slice(1)) expect(block.trimStart()).toMatch(/^if scripts\/ci-key\.sh trust-markers /);
+});
