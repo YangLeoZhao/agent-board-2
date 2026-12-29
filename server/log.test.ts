@@ -254,6 +254,7 @@ test("cleaning takes time in proportion to the length", () => {
   }
   for (const [name, text] of [
     ["repeated underscore and short token starts", filled("_cog_a", 1_000_000)],
+    ["cog_ half a million times", "cog_".repeat(500_000)],
     ["a million CSI starts", "\x1b[".repeat(1_000_000)],
     ["a million CSI parameter digits", `\x1b[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
   ] as const) {
@@ -429,6 +430,19 @@ test("written newlines, colours and encoded spaces stay when their tokens go", (
   expect(scrubText(JSON.stringify({ text: `line\n${token} \x1b[32m${token}` })))
     .toBe(JSON.stringify({ text: "line\n[redacted] \x1b[32m[redacted]" }));
   expect(scrubText(encodeURIComponent(`space ${token}`))).toBe(`${encodeURIComponent("space ")}[redacted]`);
+});
+
+test.each(["cog_teeth_per_revolution_max", "is_cog_wheel_diameter_in_millimetres"])("the name %s, in small letters, stays", (name) => {
+  expect(scrubText(`set ${name} to 4`)).toBe(`set ${name} to 4`);
+});
+
+test("a cog_ token goes with a digit or a capital among its first 41 characters, and stays with the first at place 42", () => {
+  for (const mark of ["1", "A"]) {
+    const token = (place: number) => `cog_${"a".repeat(place - 1)}${mark}${"a".repeat(20)}`;
+    for (const place of [1, 41]) expect(scrubText(`key ${token(place)} ok`), `${mark} at ${place}`).toBe("key [redacted] ok");
+    expect(scrubText(`key ${token(42)} ok`), `${mark} at 42`).toBe(`key ${token(42)} ok`);
+  }
+  expect(scrubText(`key cog_${"0123456789abcdef".repeat(4)} ok`)).toBe("key [redacted] ok");
 });
 
 test("an installation token of today's form goes whole, its last full stop the sentence's", () => {
