@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { RunnerId } from "../../../core/types.ts";
 import { RECOVERY, type RecoveryStatus } from "../../../server/recovery.ts";
 import { OWNER_TOKEN } from "../../../server/test/access.ts";
+import { MemoryBucket } from "../../../server/test/bucket.ts";
 import { Platform } from "../../../server/test/platform.ts";
 import { pointOf, writePoint } from "../point.ts";
 import { serve, type Served } from "./serve.ts";
@@ -16,7 +17,7 @@ export const DEAD = "the Worker is dead, go back to commit aaaaaaa";
 export const INSTALL = "scripts/runner-service/install.sh";
 export const WRANGLER = ["--yes", "wrangler@4.116.0", "deploy", "--var", `BUILD_COMMIT:${OLD}`];
 const DEPLOY = new URL("../deploy.sh", import.meta.url).pathname;
-const headers = { authorization: `Bearer ${OWNER_TOKEN}`, "content-type": "application/json" };
+export const HEADERS = { authorization: `Bearer ${OWNER_TOKEN}`, "content-type": "application/json" };
 
 interface Command {
   tool: string;
@@ -29,11 +30,13 @@ export class Back {
   readonly dir = mkdtempSync(join(tmpdir(), "rollback-test-"));
   readonly points = join(this.dir, "points");
   readonly file = join(this.points, "2026-07-20T00-00-00Z-aaaaaaa.json");
-  readonly platform = new Platform({ commit: OLD });
+  readonly bucket = new MemoryBucket();
+  readonly platform = new Platform({ commit: OLD }, this.bucket);
   readonly requests: string[] = [];
   readonly arrivals: Command[][] = [];
   readonly launchd = join(this.dir, "LaunchDaemons");
   private readonly log = join(this.dir, "commands");
+  private readonly lookupLog = join(this.dir, "lookups");
   private readonly sudoV = join(this.dir, "passwords");
   private readonly token = join(this.dir, "owner-token");
   private readonly stub = join(this.dir, "stub");
@@ -42,6 +45,7 @@ export class Back {
   private seenDeploys = 0;
   private pendingReads = 0;
   private commit = OLD;
+  private readonly newer = new Set<string>();
   private readonly installed = new Map<string, string>();
   arrive = true;
   arrivalDelay = 0;
@@ -53,7 +57,7 @@ export class Back {
   sudoMs = 0; // how long a password and an install take
   after?: ((request: Request, response: Response) => void | Promise<void>) | undefined;
 
-  async start(newer = false): Promise<void> {
+  async start(newer = false, before?: (b: Back) => void | Promise<void>): Promise<void> {
     writeFileSync(this.token, OWNER_TOKEN, { mode: 0o600 });
     mkdirSync(this.launchd);
     writeFileSync(this.stub, `#!/usr/bin/env node
@@ -61,6 +65,18 @@ const { appendFileSync, mkdirSync, rmSync } = require("node:fs");
 const { basename } = require("node:path");
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
+const version = "00000000-0000-0000-0000-000000000001";
+if (tool === "npx" && (args[2] === "deployments" || args[2] === "versions")) appendFileSync(process.env.BACK_LOOKUPS, args[2] + "\\n");
+if (tool === "npx" && args.slice(2).join(" ") === "deployments status --json") {
+  console.log(JSON.stringify({ versions: [{ version_id: version, percentage: 100 }] }));
+  process.exit(0);
+}
+if (tool === "npx" && args.slice(2).join(" ") === "versions view " + version + " --json") {
+  const commit = process.env.BACK_DEPLOYED_COMMIT;
+  const bindings = commit ? [{ type: "plain_text", name: "BUILD_COMMIT", text: commit }] : [];
+  console.log(JSON.stringify({ resources: { bindings } }));
+  process.exit(0);
+}
 const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.BACK_SUDO_MS));
 if (tool === "sudo" && args.join(" ") === "-v") {
   appendFileSync(process.env.BACK_PASSWORDS, "-v\\n");
@@ -81,16 +97,15 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
 `, { mode: 0o700 });
     for (const name of ["git", "npx", "sudo"]) symlinkSync(this.stub, join(this.dir, name));
     await this.post("/factory/halt");
-    const point = pointOf(await this.status(), NEW);
-    if (typeof point === "string") throw new Error(point);
-    writePoint(this.file, point);
-    this.deploy(NEW, newer);
-    await this.status();
+    await before?.(this);
+    await this.rolloutTo(NEW, newer, this.file);
     this.served = await serve(this.platform, async (request, answer) => {
-      if (this.commit === OLD && new URL(request.url).pathname === "/factory" && answer.ok) {
-        for (const cmd of this.commands.filter((c) => c.tool === "sudo" && !c.failed)) {
+      if (new URL(request.url).pathname === "/factory" && answer.ok) {
+        const commands = this.commands;
+        for (const cmd of commands.filter((c) => c.tool === "sudo" && !c.failed)) {
           const name = this.installed.get(cmd.args.join(" "));
-          if (name !== undefined) this.report(name);
+          const commit = commands.find((c) => c.tool === "git" && c.args[1] === "add" && c.args[3] === cmd.cwd)?.args[4];
+          if (name !== undefined && commit !== undefined) this.report(name, commit);
         }
       }
       await this.after?.(request, answer);
@@ -99,26 +114,41 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
       const path = new URL(request.url).pathname;
       this.requests.push(`${request.method} ${path}`);
       const commands = this.commands;
-      const deploys = commands.filter((c) => c.tool === "npx").length;
-      if (deploys > this.seenDeploys) {
-        this.seenDeploys = deploys;
+      const deploys = commands.filter((c) => c.tool === "npx");
+      if (deploys.length > this.seenDeploys) {
+        this.seenDeploys = deploys.length;
         this.pendingReads = this.arrive && !this.fail ? this.arrivalDelay + 1 : 0;
       }
       if ((path === RECOVERY || this.arrivalDelay === 0) && this.pendingReads > 0 && --this.pendingReads === 0) {
         this.arrivals.push(commands);
-        this.deploy(OLD);
+        const commit = deploys.at(-1)!.args.find((a) => a.startsWith("BUILD_COMMIT:"))!.slice("BUILD_COMMIT:".length);
+        this.deploy(commit);
       }
       if (this.dead && this.commit !== OLD) return new Response("internal error", { status: 500 });
     });
   }
 
-  private deploy(commit: string, newer = false): void {
+  async rolloutTo(commit: string, newer: boolean, file: string): Promise<void> {
+    const point = pointOf(await this.status(), commit);
+    if (typeof point === "string") throw new Error(point);
+    writePoint(file, point);
+    if (newer) this.newer.add(commit);
+    this.deploy(commit);
+    await this.status();
+  }
+
+  private deploy(commit: string): void {
     this.commit = commit;
-    this.platform.deploy({ commit, newer });
+    this.platform.deploy({ commit, newer: this.newer.has(commit) });
   }
 
   get commands(): Command[] {
-    return existsSync(this.log) ? readFileSync(this.log, "utf8").trimEnd().split("\n").map((s) => JSON.parse(s) as Command) : [];
+    return existsSync(this.log) ? readFileSync(this.log, "utf8").split("\n").slice(0, -1).map((s) => JSON.parse(s) as Command) : [];
+  }
+
+  // What Wrangler was asked (`deployments`, `versions`), apart from `commands`, which counts each `npx` as a deploy.
+  get lookups(): string[] {
+    return existsSync(this.lookupLog) ? readFileSync(this.lookupLog, "utf8").split("\n").slice(0, -1) : [];
   }
 
   // How often `sudo -v` ran.
@@ -134,13 +164,13 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
 
   async post(path: string, body: unknown = {}, method = "POST"): Promise<void> {
     const r = await this.platform.fetch(new Request(`http://factory${path}`, {
-      method, headers: { ...headers, "idempotency-key": `back-${++this.key}` }, body: JSON.stringify(body),
+      method, headers: { ...HEADERS, "idempotency-key": `back-${++this.key}` }, body: JSON.stringify(body),
     }));
     if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
   }
 
   async status(): Promise<RecoveryStatus> {
-    const response = await this.platform.fetch(new Request(`http://factory${RECOVERY}`, { headers }));
+    const response = await this.platform.fetch(new Request(`http://factory${RECOVERY}`, { headers: HEADERS }));
     if (!response.ok) throw new Error(`GET ${RECOVERY}: ${response.status}`);
     return await response.json() as RecoveryStatus;
   }
@@ -180,15 +210,16 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
     const child = spawn(command, commandArgs, {
       env: {
         ...process.env, PATH: `${this.dir}:${process.env.PATH}`, HOME: this.dir, TMPDIR: this.dir,
-        BACK_LOG: this.log, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
+        BACK_LOG: this.log, BACK_LOOKUPS: this.lookupLog, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
+        BACK_DEPLOYED_COMMIT: this.commit,
         BACK_KEEP: String(Number(this.keep)), BACK_NO_INSTALL: this.noInstall ?? "",
         BACK_PASSWORDS: this.sudoV, BACK_SUDO_MS: String(this.sudoMs),
         FACTORY_URL: this.served!.url, FACTORY_TOKEN_FILE: this.token, FACTORY_RECOVERY_DIR: this.points,
         DEPLOY_WAIT_S: "0.35", ROLLOUT_POLL_S: "0.025", ROLLOUT_RUNNER_WAIT_S: "0.35",
         ROLLOUT_DEVIN_PLIST: join(this.launchd, "com.agentboard2.devin.plist"), ROLLOUT_LAUNCHD_DIR: this.launchd,
-        ROLLBACK_DEAD_S: "0.1", ...env,
+        ROLLBACK_DEAD_S: "0.1", ROLLBACK_LEASE_S: "0.6", ROLLBACK_DATABASE_S: "2.5", ROLLBACK_RUNNER_S: "0.2", ...env,
       },
-      timeout: 5_000,
+      timeout: 20_000,
     });
     let out = "", err = "", since = 0;
     const type = typed ?? (terminal ? (o: string) => o.includes("to confirm:") ? input ?? "" : null : undefined);
