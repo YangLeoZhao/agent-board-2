@@ -1,15 +1,40 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { FactoryRow, RunnerRow } from "../../core/types.ts";
+import type { FactoryRow, RunnerRow, Seq, Ts } from "../../core/types.ts";
 import type { RecoveryStatus } from "../../server/recovery.ts";
 import { call, COMMIT, points, pointsDir, readPoint, recovery, silent, type Point } from "./point.ts";
 
-const USAGE = "scripts/deploy/deploy.sh rollback [--point <file>] [--install-by-hand]";
+const USAGE = "scripts/deploy/deploy.sh rollback [--point <file>] [--install-by-hand] [--database] [--without-undo] | rollback --undo [--install-by-hand]";
+const RECOVERY = "/factory/recovery";
+
+export interface Undo extends Pick<Point, "commit" | "migration" | "seq" | "ts" | "to"> {
+  readonly point: Point["point"] | null;
+  readonly saved_at: Ts;
+  readonly base: Seq;
+  readonly database: boolean;
+}
+
+export const undoFile = (file: string): string => file.endsWith(".json") ? file.slice(0, -5) + ".undo" : file + ".undo";
+
+export function readUndo(file: string): Undo | null {
+  try {
+    const u = JSON.parse(readFileSync(file, "utf8")) as Undo;
+    const seq = (n: unknown): boolean => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+    if (u === null || typeof u !== "object" || (u.commit !== null && (typeof u.commit !== "string" || !COMMIT.test(u.commit)))
+      || typeof u.to !== "string" || !COMMIT.test(u.to) || !seq(u.migration) || !seq(u.seq) || !seq(u.base) || u.base > u.seq
+      || (u.ts !== null && !Number.isFinite(u.ts)) || !Number.isFinite(u.saved_at) || typeof u.database !== "boolean"
+      || (u.point !== null && (u.point?.seq !== u.seq || typeof u.point.bookmark !== "string"
+        || typeof u.point.proof !== "string" || !/^[0-9a-f]{64}$/.test(u.point.proof)))) return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
 
 export class Stop extends Error {}
 
@@ -55,8 +80,8 @@ async function reread<T extends object>(ms: number, read: () => Promise<T>): Pro
   return value ?? last;
 }
 
-async function status(): Promise<RecoveryStatus> {
-  const s = await recovery();
+async function status(seq?: Seq): Promise<RecoveryStatus> {
+  const s = await recovery(seq);
   if (typeof s === "string") throw new Stop(`${s}; check FACTORY_URL, the owner token and that the Worker answers`);
   return s;
 }
@@ -79,18 +104,90 @@ async function alive(ms: number): Promise<RecoveryStatus | null> {
   return s;
 }
 
-function unchangedDatabase(point: Point, s: RecoveryStatus): string[] {
-  return s.migration !== point.migration || s.too_new
-    ? [`the database changed (point migration ${point.migration}, live migration ${s.migration}, code migration ${s.code_migration}); use a database recovery procedure, not rollback`]
-    : [];
-}
-
-function ready(point: Point, s: RecoveryStatus): void {
-  const reasons = [...unchangedDatabase(point, s), ...s.refusals];
+function ready(s: RecoveryStatus, point?: Pick<Point, "migration">): void {
+  const reasons = [...s.refusals];
+  if (point !== undefined && (s.migration !== point.migration || s.too_new)) {
+    reasons.push(`the database is at migration ${s.migration}, not the point's ${point.migration} with a Worker that knows it`);
+  }
   if (!s.halted && !s.refusals.some((r) => r.startsWith("the factory is not halted"))) {
     reasons.push("the factory is not halted: halt it yourself before rollback");
   }
   if (reasons.length) throw new Stop(reasons.join("\n"));
+}
+
+type Destination = Pick<Undo, "migration" | "seq" | "ts" | "point">;
+type Options = { database?: boolean; withoutUndo?: boolean };
+
+function isAt(to: Destination, since: Ts): (s: RecoveryStatus) => boolean {
+  return (s) => s.migration === to.migration && s.after.seq === to.seq && s.after.ts === to.ts
+    && s.last_seq >= to.seq && (s.after.next_ts === null || s.after.next_ts >= since);
+}
+
+async function loss(to: Destination, base: Seq, ts: Ts | null, read: (seq: Seq) => Promise<RecoveryStatus>) {
+  let s = await read(base);
+  if (s.after.ts !== ts) {
+    base = 0;
+    s = await read(base);
+  }
+  return { s, base, phrase: `go back to seq ${to.seq}` };
+}
+
+function showLoss(s: RecoveryStatus): void {
+  console.log(`${s.after.events} events will be forgotten (${s.after.tickets.length ? s.after.tickets.map((t) => `T${t}`).join(", ") : "no tickets"}).`);
+}
+
+function saveUndo(file: string, s: RecoveryStatus, commit: string | null, to: string, base: Seq, database: boolean, provable = true): Undo {
+  const u: Undo = { commit, to, base, database, migration: s.migration, seq: s.last_seq, ts: s.after.ts,
+    saved_at: s.now, point: provable && s.point?.seq === s.last_seq && s.point.proof !== null ? s.point : null };
+  const path = undoFile(file);
+  const temporary = `${path}.${crypto.randomUUID()}`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(u, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+  return u;
+}
+
+async function putBack(to: Destination, commit: string, phrase: string, read: (seq?: Seq) => Promise<RecoveryStatus>,
+  prepare: () => Promise<Ts>): Promise<RecoveryStatus> {
+  if (to.point === null) throw new Stop("the server gave no point: this way back could not be undone");
+  let refusals: readonly string[] = [];
+  const idle = await until(time("ROLLBACK_LEASE_S", 180), async () => {
+    const s = await read();
+    if (s.commit !== commit) throw new Stop("the Worker changed before the database could go back");
+    refusals = s.refusals;
+    return refusals.length === 0 ? s : null;
+  });
+  if (idle === null) throw new Stop(`timed out waiting to put back the database: ${refusals.join("; ")}`);
+  const since = await prepare();
+  let last = "not yet at the recovery point";
+  let answer: Awaited<ReturnType<typeof call>> | undefined;
+  try {
+    answer = await call("POST", RECOVERY, { point: to.point, confirm: phrase });
+  } catch (err) {
+    last = (err as Error).message;
+  }
+  if (answer !== undefined) {
+    if (answer.status === 200) {
+      const backups = (answer.body as { backups_to?: string | null } | null)?.backups_to;
+      if (backups) console.log(`The next backups go to ${backups}.`);
+    } else {
+      last = `POST ${RECOVERY} answered HTTP ${answer.status}`;
+      if (answer.status < 500) {
+        const reasons = (answer.body as { refused?: string[] } | null)?.refused;
+        throw new Stop(`${last}${reasons?.length ? `: ${reasons.join("; ")}` : ""}`);
+      }
+    }
+  }
+  const at = isAt(to, since);
+  const restored = await until(time("ROLLBACK_DATABASE_S", 300), async () => {
+    const s = await recovery(to.seq);
+    return typeof s !== "string" && s.commit === commit && s.refusals.length === 0 && at(s) ? s : null;
+  });
+  if (restored === null) throw new Stop(`timed out waiting for the database to go back to seq ${to.seq} (${last})`);
+  return restored;
 }
 
 async function request(method: string, path: string, body?: unknown): Promise<unknown> {
@@ -152,15 +249,62 @@ async function stranded(hash: string): Promise<void> {
   ].join("\n"));
 }
 
-export async function goBack(point: Point, hands: Hands): Promise<void> {
-  const commit = point.commit;
-  if (commit === null || !COMMIT.test(commit)) throw new Stop("this point does not name the older commit; select another point with --point");
+export async function goBack(file: string, point: Point, hands: Hands, options: Options = {}): Promise<void> {
+  await rollback(file, point, hands, options, null);
+}
+
+async function rollback(file: string, point: Point, hands: Hands, options: Options, undo: Undo | null): Promise<void> {
+  const to = undo ?? point;
+  const commit = to.commit;
+  if (commit === null || !COMMIT.test(commit)) throw new Stop(`this point does not name the ${undo === null ? "older" : "newer"} commit; select another point with --point`);
   const deployMs = time("DEPLOY_WAIT_S", 600);
   const runnerMs = time("ROLLOUT_RUNNER_WAIT_S", 600);
   const readMs = Math.min(60_000, deployMs);
-  const before = await alive(time("ROLLBACK_DEAD_S", 60));
-  if (before !== null) ready(point, before);
-  const phrase = `${before === null ? "the Worker is dead, " : ""}go back to commit ${commit.slice(0, 7)}`;
+  const read = async (seq?: Seq): Promise<RecoveryStatus> => {
+    const s = await reread(readMs, () => status(seq));
+    if (typeof s === "string") throw new Stop(s);
+    return s;
+  };
+  const halt = async (): Promise<RecoveryStatus> => {
+    const s = await reread(readMs, stillHalted);
+    if (typeof s === "string") throw new Stop(`the older Worker does not say whether the factory is halted: nothing was installed (${s})`);
+    return s;
+  };
+  let saved = undo ?? readUndo(undoFile(file));
+  const base = undo?.base ?? point.seq;
+  const baseTs = base === 0 ? null : point.ts;
+  const database = (s: RecoveryStatus): boolean => undo?.database
+    ?? (options.database === true || saved?.database === true || s.migration !== point.migration || s.too_new);
+  const at = async (s: RecoveryStatus, readAt: (seq: Seq) => Promise<RecoveryStatus>): Promise<boolean> =>
+    saved?.database === true && s.migration === to.migration
+    && (undo !== null || s.commit === commit) && isAt(to, saved.saved_at)(await readAt(to.seq));
+  const mayForget = (s: RecoveryStatus): void => {
+    const provable = s.halted && s.point?.seq === s.last_seq && s.point.proof !== null && saved?.point !== null;
+    if (undo === null && !provable) {
+      const why = "this way back could not be undone: the server gave no point of the database to return to";
+      if (!options.withoutUndo) throw new Stop(`${why}; to go on, run rollback with --without-undo`);
+      console.log(why);
+    }
+  };
+  const check = (s: RecoveryStatus): void => {
+    if (s.too_new && (s.commit === point.commit || undo !== null)) return;
+    ready(s);
+  };
+  let before = await alive(time("ROLLBACK_DEAD_S", 60));
+  if (before?.refusals.some((r) => r.startsWith("the database is being put back"))) {
+    before = await until(time("ROLLBACK_DATABASE_S", 300), async () => {
+      const s = await recovery();
+      return typeof s !== "string" && !s.refusals.some((r) => r.startsWith("the database is being put back")) ? s : null;
+    });
+    if (before === null) throw new Stop("timed out waiting for the database to finish being put back");
+  }
+  if (before !== null) check(before);
+  const restored = before !== null && await at(before, status);
+  const back = before !== null && database(before) && !restored;
+  if (undo?.database && undo.point === null) throw new Stop("this way back could not be undone: the server gave no point");
+  let disclosed = back ? await loss(to, base, baseTs, status) : null;
+  if (disclosed !== null) showLoss(disclosed.s);
+  const phrase = disclosed?.phrase ?? `${before === null ? "the Worker is dead, " : ""}go back to commit ${commit.slice(0, 7)}`;
   if (!await hands.confirm(phrase, before?.commit ?? null, commit)) {
     throw new Stop("confirmation did not match; nothing changed");
   }
@@ -172,12 +316,16 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
     }
   } else {
     live = await status();
-    ready(point, live);
+    check(live);
     if (live.commit !== before.commit) throw new Stop("the Worker changed during confirmation; check its commit before trying again");
+    if (database(live) !== database(before)) throw new Stop("the database changed during confirmation; run rollback again");
+    if (undo === null && (live.commit !== commit || (saved === null && back))) {
+      if (back) mayForget(live);
+      saved = saveUndo(file, live, live.commit === commit ? point.to : live.commit, commit, disclosed?.base ?? base, back);
+    }
   }
 
   try {
-    // A dead Worker's commit is not known: the older one is deployed.
     if (live === null || live.commit !== commit) {
       await hands.deploy(commit);
       let last = "not yet seen";
@@ -189,24 +337,67 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
       if (arrived === null) throw new Stop(`the Worker at ${commit} did not arrive (last answer: ${last}); check the Wrangler deployment`);
       live = arrived;
     }
-    const migration = unchangedDatabase(point, live);
-    if (migration.length) throw new Stop(migration.join("\n"));
-
-    // Someone may have resumed it while it deployed, and a runner taken a job that an install would end.
-    const halted = await reread(readMs, stillHalted);
-    if (typeof halted === "string") throw new Stop(`the older Worker does not say whether the factory is halted: nothing was installed (${halted})`);
-    ready(point, halted);
-    const f = await reread(readMs, factory);
+    const arrived = await read();
+    if (arrived.commit !== commit) throw new Stop("the Worker changed after the deploy");
+    const replacing = (before === null ? database(arrived) && !await at(arrived, read) : back);
+    let since = live.now;
+    if (replacing) {
+      const halted = await halt();
+      if (undo === null && saved === null) {
+        const preview = await loss(to, base, baseTs, read);
+        saved = saveUndo(file, halted, point.to, commit, preview.base, true, before !== null || arrived.halted);
+      }
+      if (disclosed === null) {
+        disclosed = await loss(to, base, baseTs, read);
+        showLoss(disclosed.s);
+        if (!await hands.confirm(disclosed.phrase, before?.commit ?? null, commit)) {
+          throw new Stop("confirmation did not match; the database was not changed");
+        }
+      }
+      mayForget(halted);
+      const confirmed = disclosed;
+      const result = await putBack(to, commit, confirmed.phrase, read, async () => {
+        const current = await loss(to, base, baseTs, read);
+        const s = current.s;
+        if (s.commit !== commit || s.refusals.length || (!s.too_new && !s.halted)) {
+          throw new Stop(`the Worker is not ready to put back the database: ${s.refusals.join("; ")}`);
+        }
+        if (current.base !== confirmed.base || JSON.stringify(s.after) !== JSON.stringify(confirmed.s.after)) {
+          throw new Stop("the log changed after the loss was shown; run rollback again to see what would be forgotten");
+        }
+        if (undo === null) {
+          const end = await read();
+          if (end.last_seq !== s.last_seq || end.migration !== s.migration || end.commit !== commit || end.refusals.length) {
+            throw new Stop("the database changed before its undo was saved; run rollback again");
+          }
+          mayForget(end);
+          saved = saveUndo(file, end, saved === null ? point.to : saved.commit, commit, current.base, true, saved?.point !== null);
+        }
+        return s.now;
+      });
+      since = result.now;
+    }
+    const halted = await halt();
+    if (undo === null && saved === null) {
+      saved = saveUndo(file, halted, point.to, commit, base, false);
+    }
+    ready(halted, to);
+    const fresh = replacing || restored;
+    const behindAt = (f: Factory) => f.runners.filter((r) => takesJobs(r) &&
+      (r.version !== commit || (fresh && (typeof r.last_seen_at !== "number" || r.last_seen_at <= since))));
+    const f = fresh ? await until(time("ROLLBACK_RUNNER_S", 60), async () => {
+      const current = await reread(readMs, factory);
+      if (typeof current === "string") return null;
+      return current.runners.some((r) => takesJobs(r) && (typeof r.last_seen_at !== "number" || r.last_seen_at <= since)) ? null : current;
+    }) ?? await reread(readMs, factory) : await reread(readMs, factory);
     if (typeof f === "string") throw new Stop(`${f}; no runner was installed`);
-    const behind = f.runners.filter((r) => takesJobs(r) && r.version !== commit);
+    const behind = behindAt(f);
     // Someone may resume it during an install, which ends the job of its runner: it is looked at before each.
     if (behind.length) await hands.runners(commit, names(behind), async () => {
       const halted = await reread(readMs, stillHalted);
       if (typeof halted === "string") throw new Stop(`the older Worker does not say whether the factory is halted: no further runner was installed (${halted})`);
-      ready(point, halted);
+      ready(halted, to);
     });
-    // A new observation is also safe on a retry: it cannot count a heartbeat from before this Worker.
-    const since = live.now;
     let waiting = "unknown";
     const verified = await until(runnerMs, async () => {
       let current: Factory;
@@ -235,15 +426,16 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
     await stranded(verified.factory.config_hash);
   } catch (err) {
     try {
-      await stillHalted();
+      await halt();
     } catch (halt) {
       throw new Stop(`${(err as Error).message}\nCould not verify or restore the halt: ${(halt as Error).message}; check that the factory is halted yourself`);
     }
     throw err;
   }
-  const last = await stillHalted();
-  ready(point, last);
+  const last = await halt();
+  ready(last, to);
   if (last.commit !== commit) throw new Stop(`the Worker changed to ${last.commit ?? "unknown"}; check the Wrangler deployment`);
+  if (undo !== null) rmSync(undoFile(file));
 }
 
 function run(command: string, args: readonly string[], cwd?: string): void {
@@ -271,17 +463,29 @@ const quote = (s: string): string => /^[\w./-]+$/.test(s) ? s : "'" + s.replaceA
 
 async function main(args: readonly string[]): Promise<void> {
   let file: string | undefined;
+  let undoing = false;
+  const options: Options = {};
   let manual = !process.stdin.isTTY || !process.stdout.isTTY;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--install-by-hand") manual = true;
+    else if (args[i] === "--undo" && !undoing) undoing = true;
+    else if (args[i] === "--database" && !options.database) options.database = true;
+    else if (args[i] === "--without-undo" && !options.withoutUndo) options.withoutUndo = true;
     else if (args[i] === "--point" && file === undefined && args[i + 1] && !args[i + 1]!.startsWith("--")) file = args[++i];
     else throw new Stop(`unknown or incomplete option ${args[i]}; usage: ${USAGE}`);
   }
-  const saved = file === undefined ? points().at(-1) : { file, point: readPoint(file) };
+  if (undoing && (file !== undefined || options.database || options.withoutUndo)) throw new Stop(`usage: ${USAGE}`);
+  const latestUndo = undoing ? points().flatMap((saved) => {
+    const undo = readUndo(undoFile(saved.file));
+    return undo === null ? [] : [{ ...saved, undo }];
+  }).sort((a, b) => a.undo.saved_at - b.undo.saved_at).at(-1) : undefined;
+  if (undoing && latestUndo === undefined) throw new Stop(`no rollback to undo in ${pointsDir()}`);
+  const undo = latestUndo?.undo ?? null;
+  const saved = latestUndo ?? (file === undefined ? points().at(-1) : { file, point: readPoint(file) });
   if (saved === undefined) throw new Stop(`no recovery point in ${pointsDir()}; select a saved point with --point`);
   const point = saved.point;
   if (typeof point === "string") throw new Stop(`${point}; select a valid recovery point with --point`);
-  const commit = point.commit;
+  const commit = (undo ?? point).commit;
   if (commit !== null) {
     const find = spawnSync("git", ["cat-file", "-e", `${commit}^{commit}`], { stdio: "ignore" });
     if (find.status !== 0) throw new Stop(`commit ${commit} is not in this checkout; fetch it first`);
@@ -298,17 +502,13 @@ async function main(args: readonly string[]): Promise<void> {
     }
     return checkout;
   }
+  const lines = createInterface({ input: process.stdin, terminal: false });
+  const input = lines[Symbol.asyncIterator]();
   try {
-    await goBack(point, {
+    const hands: Hands = {
       async confirm(phrase, current, older) {
-        console.log(`Recovery point: ${saved.file}\nCurrent Worker: ${current ?? "unknown"}\nOlder commit: ${older}\nType "${phrase}" to confirm:`);
-        const lines = createInterface({ input: process.stdin, terminal: false });
-        try {
-          for await (const line of lines) return line === phrase;
-          return false;
-        } finally {
-          lines.close();
-        }
+        console.log(`Recovery point: ${saved.file}\nCurrent Worker: ${current ?? "unknown"}\n${undoing ? "Newer" : "Older"} commit: ${older}\nType "${phrase}" to confirm:`);
+        return (await input.next()).value === phrase;
       },
       async deploy(older) {
         run("npx", ["--yes", "wrangler@4.116.0", "deploy", "--var", `BUILD_COMMIT:${older}`], worktree(older));
@@ -335,8 +535,11 @@ async function main(args: readonly string[]): Promise<void> {
           "On other runner Macs, use the same older commit and include the install commands for the services there: none where com.agentboard2.runner.plist is installed, --devin where com.agentboard2.devin.plist is, --name N where com.agentboard2.runner-N.plist is.",
         ].join("\n"));
       },
-    });
+    };
+    if (undo === null) await goBack(saved.file, point, hands, options);
+    else await rollback(saved.file, point, hands, options, undo);
   } finally {
+    lines.close();
     // A checkout left behind must not hide why the rollback stopped, or that it is complete.
     if (checkout !== undefined && spawnSync("git", ["worktree", "remove", "--force", checkout], { stdio: "inherit" }).status !== 0) {
       console.error(`deploy.sh: the temporary checkout is still there: git worktree remove --force ${quote(checkout)}`);
@@ -344,7 +547,7 @@ async function main(args: readonly string[]): Promise<void> {
     }
     if (root !== undefined) rmSync(root, { recursive: true, force: true });
   }
-  console.log(`Rollback complete: ${commit}; the factory is halted. Leave it halted until ready to resume.`);
+  console.log(`${undoing ? "Undo" : "Rollback"} complete: ${commit}; the factory is halted. Leave it halted until ready to resume.`);
 }
 
 function started(): boolean {

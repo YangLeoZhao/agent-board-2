@@ -5,6 +5,7 @@ import { setTimeout } from "node:timers/promises";
 import { afterEach, describe, expect, test } from "vitest";
 import { LATEST_MIGRATION } from "../../server/migrations.ts";
 import { RECOVERY } from "../../server/recovery.ts";
+import { readUndo, undoFile } from "./rollback.ts";
 import { Back, DEAD, INSTALL, NEW, OLD, PHRASE, WRANGLER } from "./test/back.ts";
 
 const OTHER = "c".repeat(40);
@@ -46,6 +47,17 @@ async function lease(b: Back, t: Ticket, runner: string): Promise<number> {
 }
 
 describe("deploy.sh rollback", () => {
+  test("readUndo returns no undo for an unreadable or invalid file", async () => {
+    const b = await rollout();
+    const file = undoFile(b.file);
+    expect(readUndo(file)).toBeNull();
+    expect(readUndo(b.points)).toBeNull();
+    writeFileSync(file, "not JSON");
+    expect(readUndo(file)).toBeNull();
+    writeFileSync(file, "{}");
+    expect(readUndo(file)).toBeNull();
+  });
+
   test.skipIf(process.platform !== "linux")("at a terminal", async () => {
     const b = await rollout();
     await b.runner("mac", { flags: [] });
@@ -378,15 +390,22 @@ describe("deploy.sh rollback", () => {
     expect(effects(b)).toEqual([]);
   });
 
-  test("a changed database", async () => {
-    const b = await rollout(true);
-    const r = await b.run();
-    expect(r.status, r.out + r.err).toBe(1);
-    expect(r.err).toContain(`the database changed (point migration ${LATEST_MIGRATION}, live migration ${LATEST_MIGRATION + 1}`);
-    expect(r.out).not.toContain("to confirm");
-    expect(effects(b)).toEqual([]);
-    expect(b.requests).toEqual(["GET /factory/recovery"]);
-    expect(await b.status()).toMatchObject({ commit: NEW, halted: true, migration: LATEST_MIGRATION + 1 });
+  test("--undo: the newer Worker again, and only once", async () => {
+    const b = await rollout();
+    await ticket(b);
+    const saved = await b.status();
+    const back = await b.run();
+    expect(back.status, back.out + back.err).toBe(0);
+    expect(readUndo(undoFile(b.file))).toMatchObject({ commit: NEW, to: OLD, database: false, seq: saved.last_seq });
+    const undo = await b.run({ args: ["--undo"], input: "go back to commit bbbbbbb" });
+    expect(undo.status, undo.out + undo.err).toBe(0);
+    expect(await b.status()).toMatchObject({ commit: NEW, halted: true, last_seq: saved.last_seq });
+    expect(b.requests).not.toContain(`POST ${RECOVERY}`);
+    expect(existsSync(undoFile(b.file))).toBe(false);
+    const again = await b.run({ args: ["--undo"] });
+    expect(again.status).toBe(1);
+    expect(again.err).toContain("no rollback to undo");
+    expect(deploys(b)).toHaveLength(2);
   });
 
   describe("a Worker that answers nothing", () => {
@@ -406,6 +425,7 @@ describe("deploy.sh rollback", () => {
       expect(dead.status, dead.out + dead.err).toBe(0);
       expect(dead.out).toContain("Rollback complete");
       expect(deploys(b)).toHaveLength(1);
+      expect(readUndo(undoFile(b.file))).toMatchObject({ commit: NEW, database: false });
       expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
     });
 
@@ -474,6 +494,7 @@ describe("deploy.sh rollback", () => {
       expect(again.out).toContain("Rollback complete");
       expect(installs(b)).toEqual([[INSTALL]]);
       expect(deploys(b)).toHaveLength(1);
+      expect(readUndo(undoFile(b.file))).toMatchObject({ commit: NEW, database: false });
       expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
     });
 
@@ -523,18 +544,6 @@ describe("deploy.sh rollback", () => {
       }
     });
 
-    test("dead, on a database the rollout changed", async () => {
-      const b = await rollout(true);
-      await b.post("/factory/resume"); // the newer Worker ran it: the older one would refuse a halt
-      b.dead = true;
-      const r = await b.run({ input: DEAD });
-      expect(r.status, r.out + r.err).toBe(1);
-      expect(r.err).toContain(`the database changed (point migration ${LATEST_MIGRATION}, live migration ${LATEST_MIGRATION + 1}`);
-      expect(r.err).not.toContain("Could not verify");
-      expect(b.requests).not.toContain("POST /factory/halt");
-      expect(deploys(b)).toHaveLength(1);
-      expect(await b.status()).toMatchObject({ commit: OLD, too_new: true, halted: false });
-    });
   });
 
   test.skipIf(process.platform !== "linux")("resumed while sudo waits for the password, or during an install", async () => {
