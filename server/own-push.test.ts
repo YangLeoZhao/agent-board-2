@@ -690,4 +690,21 @@ describe("a branch update that got no answer is read as one (T398)", () => {
     expect(s.w.events("BranchAnswered").at(-1)!.payload).toMatchObject({ own_update: true, observation: { head_sha: sha("h2") } });
     for (const k of ["own_update", "reviewer"]) expect(read(s, "h4")).not.toHaveProperty(k);
   });
+
+  test("prObserved after updates given up on with the old head, then a build that pushed and was read: another head is nobody's", async () => {
+    const s = await toUpdate();
+    while (s.w.ticket(s.t).phase === "merge") await givenUp(s);
+    const answer = s.w.events("BranchAnswered").at(-1)!;
+    expect(answer).toMatchObject({ payload: { own_update: true, observation: { head_sha: sha("h1") } } });
+    expect(answer.actions).not.toContain("OtherPush");
+    await s.w.approve(s.t);
+    const b = await s.lease(3);
+    expect(b).toMatchObject({ kind: "build", head_at_lease: sha("h1") });
+    s.push(sha("h3"));
+    expect(await s.report(b.job, b.token, { pushed: sha("h3"), pr_number: s.pr, failed_step: null, note: null, usage: null, leak: false }, 3)).toEqual({ accepted: true });
+    await s.w.ciPass(s.t);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h3"), built_by: 3 });
+    expect(s.w.events("BranchAnswered").at(-1)).toEqual(answer);
+    for (const k of ["own_update", "reviewer"]) expect(read(s, "h4")).not.toHaveProperty(k);
+  });
 });
