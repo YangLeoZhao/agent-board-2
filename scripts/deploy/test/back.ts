@@ -36,6 +36,7 @@ export class Back {
   readonly arrivals: Command[][] = [];
   readonly launchd = join(this.dir, "LaunchDaemons");
   private readonly log = join(this.dir, "commands");
+  private readonly lookupLog = join(this.dir, "lookups");
   private readonly sudoV = join(this.dir, "passwords");
   private readonly token = join(this.dir, "owner-token");
   private readonly stub = join(this.dir, "stub");
@@ -65,6 +66,7 @@ const { basename } = require("node:path");
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
 const version = "00000000-0000-0000-0000-000000000001";
+if (tool === "npx" && (args[2] === "deployments" || args[2] === "versions")) appendFileSync(process.env.BACK_LOOKUPS, args[2] + "\\n");
 if (tool === "npx" && args.slice(2).join(" ") === "deployments status --json") {
   console.log(JSON.stringify({ versions: [{ version_id: version, percentage: 100 }] }));
   process.exit(0);
@@ -144,6 +146,11 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
     return existsSync(this.log) ? readFileSync(this.log, "utf8").split("\n").slice(0, -1).map((s) => JSON.parse(s) as Command) : [];
   }
 
+  // What Wrangler was asked (`deployments`, `versions`), apart from `commands`, which counts each `npx` as a deploy.
+  get lookups(): string[] {
+    return existsSync(this.lookupLog) ? readFileSync(this.lookupLog, "utf8").split("\n").slice(0, -1) : [];
+  }
+
   // How often `sudo -v` ran.
   get passwords(): number {
     return existsSync(this.sudoV) ? readFileSync(this.sudoV, "utf8").trimEnd().split("\n").length : 0;
@@ -203,7 +210,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
     const child = spawn(command, commandArgs, {
       env: {
         ...process.env, PATH: `${this.dir}:${process.env.PATH}`, HOME: this.dir, TMPDIR: this.dir,
-        BACK_LOG: this.log, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
+        BACK_LOG: this.log, BACK_LOOKUPS: this.lookupLog, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
         BACK_DEPLOYED_COMMIT: this.commit,
         BACK_KEEP: String(Number(this.keep)), BACK_NO_INSTALL: this.noInstall ?? "",
         BACK_PASSWORDS: this.sudoV, BACK_SUDO_MS: String(this.sudoMs),

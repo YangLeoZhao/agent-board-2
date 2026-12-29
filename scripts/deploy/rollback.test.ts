@@ -438,6 +438,7 @@ describe("deploy.sh rollback", () => {
     const undo = await b.run({ args: ["--undo"], input: "the Worker is dead, go back to commit bbbbbbb" });
     expect(undo.status, undo.out + undo.err).toBe(1);
     expect(undo.err).toContain("cannot check the database for this code-only undo");
+    expect(undo.err).toContain("run rollback first");
     expect(undo.out).not.toContain("to confirm:");
     expect(deploys(b)).toHaveLength(1);
     expect(existsSync(undoFile(b.file))).toBe(true);

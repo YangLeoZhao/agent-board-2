@@ -230,14 +230,64 @@ test.each([false, true])("an older point undoes back to the Worker actually repl
   expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "on the latest Worker" }]);
 });
 
-test("a dead Worker with no deployed commit is not replaced", async () => {
-  const { b } = await rollout(false);
+test.each(["", "not a commit"])("a dead Worker is replaced though Wrangler does not name its commit (%j)", async (named) => {
+  const { b, point, phrase } = await rollout();
+  await ticket(b);
+  const newer = await b.status();
   b.dead = true;
-  const back = await b.run({ input: DEAD, env: { BACK_DEPLOYED_COMMIT: "" } });
-  expect(back.status, back.out + back.err).toBe(1);
-  expect(back.err).toContain("could not identify the deployed Worker commit with Wrangler; nothing changed");
-  expect(deploys(b)).toEqual([]);
+  const back = await b.run({ input: `${DEAD}\n${phrase}`, env: { BACK_DEPLOYED_COMMIT: named } });
+  expect(back.status, back.out + back.err).toBe(0);
+  const line = `Wrangler does not name the commit that is replaced: rollback --undo will deploy ${NEW}.`;
+  expect(back.out).toContain(`${line}\n`);
+  expect(back.out.indexOf(line)).toBeLessThan(back.out.indexOf(`Type "${DEAD}"`));
+  expect(deploys(b)).toEqual([`BUILD_COMMIT:${OLD}`]);
+  expect(await b.status()).toMatchObject({ commit: OLD, last_seq: point.seq, halted: true });
+  expect(readUndo(undoFile(b.file))).toMatchObject({ commit: NEW, database: true, seq: newer.last_seq });
+});
+
+test.each([false, true])("a dead Worker's way back that did not arrive, then once more: its undo has the newer commit (changed database: %s)", async (changed) => {
+  const { b, phrase } = await rollout(changed);
+  await ticket(b, "on the newer Worker");
+  const newer = await b.status();
+  b.dead = true;
+  const input = changed ? `${DEAD}\n${phrase}` : DEAD;
+  b.arrive = false;
+  const lost = await b.run({ input });
+  expect(lost.status, lost.out + lost.err).toBe(1);
+  expect(lost.err).toContain("did not arrive");
   expect(existsSync(undoFile(b.file))).toBe(false);
+
+  b.arrive = true;
+  const again = await b.run({ input, env: { BACK_DEPLOYED_COMMIT: OLD } });
+  expect(again.status, again.out + again.err).toBe(0);
+  expect(again.out).toContain(`Wrangler does not name the commit that is replaced: rollback --undo will deploy ${NEW}.`);
+  expect(readUndo(undoFile(b.file))).toMatchObject({ commit: NEW, database: changed, seq: newer.last_seq });
+
+  b.dead = false;
+  const undo = await b.run({ args: ["--undo"], input: changed ? `go back to seq ${newer.last_seq}` : "go back to commit bbbbbbb" });
+  expect(undo.status, undo.out + undo.err).toBe(0);
+  expect(deploys(b)).toEqual([`BUILD_COMMIT:${OLD}`, `BUILD_COMMIT:${OLD}`, `BUILD_COMMIT:${NEW}`]);
+  expect(await b.status()).toMatchObject({ commit: NEW, halted: true, migration: newer.migration, last_seq: newer.last_seq });
+  expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "on the newer Worker" }]);
+}, 20_000);
+
+test("Wrangler is asked before the question: a Worker that answers after it is not replaced", async () => {
+  const { b } = await rollout();
+  await b.post("/factory/resume");
+  b.dead = true;
+  let atQuestion: string[] | undefined;
+  const r = await b.run({ typed: (out) => {
+    if (!out.includes(`Type "${DEAD}"`)) return null;
+    atQuestion = b.lookups;
+    b.dead = false;
+    return DEAD;
+  } });
+  expect(r.status, r.out + r.err).toBe(1);
+  expect(atQuestion).toEqual(["deployments", "versions"]);
+  expect(r.err).toContain("the Worker answers again");
+  expect(deploys(b)).toEqual([]);
+  expect(b.lookups).toEqual(["deployments", "versions"]);
+  expect(await b.status()).toMatchObject({ commit: NEW, halted: false });
 });
 
 test("and the factory ran: nothing is forgotten without --without-undo", async () => {

@@ -41,7 +41,7 @@ export class Stop extends Error {}
 
 export interface Hands {
   confirm(phrase: string, current: string | null, older: string): Promise<boolean>;
-  deployed(): string;
+  deployed(): string | null; // the commit Wrangler names as deployed, or null
   deploy(commit: string): Promise<void>;
   // `idle`: halts the factory if it runs, and throws if a job is leased (an install would end it); asked before each install.
   runners(commit: string, behind: readonly string[], idle: () => Promise<void>): Promise<void>;
@@ -313,7 +313,9 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     if (before === null) throw new Stop("timed out waiting for the database to finish being put back");
   }
   if (before !== null) check(before);
-  else if (undo?.database === false) throw new Stop("cannot check the database for this code-only undo while the Worker is dead");
+  else if (undo?.database === false) {
+    throw new Stop("cannot check the database for this code-only undo while the Worker is dead; run rollback first: it deploys the older Worker again, and this undo stays");
+  }
   const restored = before !== null && await at(before, status);
   const back = before !== null && database(before) && !restored;
   if (undo?.database && undo.point === null) throw new Stop("this way back could not be undone: the server gave no point");
@@ -322,18 +324,26 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     showLoss(disclosed.s);
     await showKept(disclosed.s, status);
   }
+  // Of a dead Worker, Wrangler is asked before the question: after it, nothing comes between the last look and the deploy.
+  let replaced = point.to;
+  if (before === null && undo === null) {
+    const named = hands.deployed();
+    if (named !== null && named !== commit) replaced = named;
+    else {
+      replaced = saved?.commit ?? point.to;
+      console.log(`Wrangler does not name the commit that is replaced: rollback --undo will deploy ${replaced}.`);
+    }
+  }
   const phrase = disclosed?.phrase ?? `${before === null ? "the Worker is dead, " : ""}go back to commit ${commit.slice(0, 7)}`;
   if (!await hands.confirm(phrase, before?.commit ?? null, commit)) {
     throw new Stop("confirmation did not match; nothing changed");
   }
   let live: RecoveryStatus | null = null;
-  let replaced = point.to;
   if (before === null) {
     const s = await recovery();
     if (typeof s !== "string" || !silent(s)) {
       throw new Stop(`the Worker answers again (${typeof s === "string" ? s : `commit ${s.commit ?? "unknown"}`}): nothing changed; run rollback again to read it`);
     }
-    if (undo === null) replaced = hands.deployed();
   } else {
     live = await status();
     check(live);
@@ -469,7 +479,7 @@ function wranglerJSON<T>(...args: string[]): T | null {
   }
 }
 
-function deployed(): string {
+function deployed(): string | null {
   const deployment = wranglerJSON<{ versions?: { version_id?: string; percentage?: number }[] }>("deployments", "status");
   const versions = deployment?.versions;
   if (Array.isArray(versions) && versions.length === 1 && versions[0]?.percentage === 100) {
@@ -481,7 +491,7 @@ function deployed(): string {
       if (typeof commit === "string" && COMMIT.test(commit)) return commit;
     }
   }
-  throw new Stop("could not identify the deployed Worker commit with Wrangler; nothing changed");
+  return null;
 }
 
 function run(command: string, args: readonly string[], cwd?: string): void {
