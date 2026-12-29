@@ -12,6 +12,7 @@
 // probe is one sweep of its sessions (endStray), which passes once the API takes the key.
 // A session suspended because the account has nothing left needs more: the probe
 // passes only once a tiny session has run (Quota, askQuota), asked once an hour.
+// A file in work_dir, quota-<name>, keeps that across a restart.
 
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -81,7 +82,8 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
     if (e instanceof DevinApiError && (e.status === 401 || e.status === 403)) throw new Error(`the Devin API refused the key (${e.status})`);
     log(`devin: could not look for stray sessions: ${e instanceof Error ? e.message : String(e)}`);
   });
-  const quota = new Quota(quotaMs);
+  // While the account has nothing left, this file says so: a restart is limited from its first lease request.
+  const quota = new Quota(quotaMs, join(c.work_dir, `quota-${c.name}`), log);
   const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
   const deps: LeaseDeps = {
     server: new HttpServer(c.server, credential, config),
@@ -89,7 +91,9 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
     configHash: createHash("sha256").update(rawConfig).digest("hex"),
     log,
     version,
+    ...(quota.out ? { limited: { probeAt: 0, model: config.models.build } } : {}),
   };
+  if (quota.out) log(`devin: the account had nothing left: limited, asking ${Date.now() < quota.askAt ? `at ${new Date(quota.askAt).toISOString()}` : "at once"}`);
   const worker: Worker = {
     run: ({ grant, githubToken, githubTokens, signal }) => runDevinJob({
       grant, config, devin, apiKey, maxAcu: settings.max_acu_limit, mode: settings.devin_mode ?? DEFAULT_DEVIN_MODE,
@@ -110,7 +114,7 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
       if (Date.now() < quota.askAt) return false;
       quota.gone();
       const back = await askQuota({ devin, log, tag, ...(pollMs === undefined ? {} : { pollMs }) }, stop);
-      if (back === true) quota.out = false;
+      if (back === true) quota.back();
       return back;
     },
   };
