@@ -1,0 +1,117 @@
+import { execFile } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, expect, test } from "vitest";
+import { OWNER_TOKEN } from "../../server/test/access.ts";
+import { readPoint } from "./point.ts";
+import { readUndo, undoFile } from "./rollback.ts";
+import { Back } from "./test/back.ts";
+
+const CLI = new URL("../factory", import.meta.url).pathname;
+const run = promisify(execFile);
+
+const opened: Back[] = [];
+afterEach(async () => {
+  for (const b of opened.splice(0)) await b.close();
+});
+
+const id = (b: Back, table: string, name: string, column = "title") =>
+  b.platform.rows(`SELECT id FROM ${table} WHERE ${column} = ?`, name)[0]!.id as number;
+
+// Six tickets: T1 and T4 idle at the point, T2 and T3 waiting to be built; since: T3 stopped, T4 edited, T5 and T6
+// made. Two keys: `old`, a service on this host, disabled since; `new`, made since. Main has T1, T2 and T5 merged.
+async function since() {
+  const b = new Back();
+  opened.push(b);
+  await b.start(true, async (b) => {
+    await b.runner("old", { flags: ["--name", "old"] });
+    for (const title of ["first", "second", "third", "fourth"]) await b.post("/tickets", { title, body: "spec" });
+    for (const title of ["second", "third"]) {
+      const t = b.platform.rows("SELECT id, spec_hash FROM tickets WHERE title = ?", title)[0]!;
+      await b.post(`/tickets/${t.id}/approve`, { spec_hash: t.spec_hash });
+    }
+  });
+  const point = readPoint(b.file);
+  if (typeof point === "string") throw new Error(point);
+  await b.post(`/tickets/${id(b, "tickets", "third")}/stop`);
+  await b.post(`/tickets/${id(b, "tickets", "fourth")}`, { version: 1, title: "fourth, edited", body: "spec" }, "PUT");
+  for (const title of ["fifth", "sixth"]) await b.post("/tickets", { title, body: "spec" });
+  await b.post(`/runners/${id(b, "runners", "old", "name")}`, {}, "DELETE");
+  await b.runner("new");
+  b.merged = ["T5: fifth (#55)", "Bump the lock file", "T2: second (#52)", "T1: first (#51)"];
+  return { b, point, phrase: `go back to seq ${point.seq}` };
+}
+
+const listOf = (out: string): string[] => {
+  const from = out.indexOf("Before you resume:");
+  return from < 0 ? [] : out.slice(from, out.indexOf("Rollback complete", from)).trimEnd().split("\n");
+};
+
+const LAST = "- approvals, edits, pauses, the door and the review seats are as they were at the point: make again those made since";
+
+const noInstall = (b: Back, out: string) => {
+  expect(b.commands.filter((c) => c.tool === "sudo")).toEqual([]);
+  expect(b.passwords).toBe(0);
+  expect(out).not.toContain("Runners behind");
+};
+
+test("names the tickets merged since, what is built again, what is gone and the keys", async () => {
+  const { b, point, phrase } = await since();
+  const r = await b.run({ input: phrase });
+  expect(r.status, r.out + r.err).toBe(0);
+  expect(listOf(r.out)).toEqual([
+    "Before you resume:",
+    "- T1 was merged on main since: scripts/factory archive 1",
+    "- T2 was merged on main since: scripts/factory stop 2 && scripts/factory archive 2",
+    "- T3 moved on since and is built again from the start: first close its open pull request and delete its branches (factory/T3-*), or scripts/factory stop 3",
+    "- T5, T6 are gone; already merged: T5; to file again: T6; close their open pull requests and delete their branches (factory/T5-*, factory/T6-*): their numbers will be given again",
+    "- key R1 (old) was disabled since and works again: scripts/factory runner-disable 1",
+    "- key R2 (new) was added since and no longer works",
+    LAST,
+  ]);
+  expect(r.out.indexOf("Before you resume:")).toBeLessThan(r.out.indexOf("Rollback complete"));
+  noInstall(b, r.out);
+  expect(b.commands.filter((c) => c.tool === "git" && (c.args[0] === "fetch" || c.args[0] === "log")).map((c) => c.args)).toEqual([
+    ["fetch", "--quiet", "origin", "main"],
+    ["log", "--first-parent", `--since=${new Date(point.ts!).toISOString()}`, "--format=%s", "origin/main"],
+  ]);
+  expect(readUndo(undoFile(b.file))).toMatchObject({ tickets: [3, 4, 5, 6], runners: [{ id: 1, name: "old", enabled: false }, { id: 2, name: "new", enabled: true }] });
+
+  const token = join(b.dir, "cli-token");
+  writeFileSync(token, OWNER_TOKEN, { mode: 0o600 });
+  const commands = r.out.match(/scripts\/factory [a-z-]+ \d+/g)!;
+  expect(commands).toHaveLength(5);
+  for (const command of commands) {
+    await run(process.execPath, [CLI, ...command.split(" ").slice(1)], {
+      env: { PATH: process.env.PATH!, FACTORY_URL: b.served!.url, FACTORY_TOKEN_FILE: token },
+    });
+  }
+  expect(b.platform.rows("SELECT id, phase, archived FROM tickets ORDER BY id")).toEqual([
+    { id: 1, phase: "idle", archived: 1 }, { id: 2, phase: "hold", archived: 1 }, { id: 3, phase: "hold", archived: 0 }, { id: 4, phase: "idle", archived: 0 },
+  ]);
+  expect(b.platform.rows("SELECT id, enabled FROM runners")).toEqual([{ id: 1, enabled: 0 }]);
+  expect(await b.status()).toMatchObject({ halted: true });
+}, 20_000);
+
+test("the list comes again, and says first when git cannot say what was merged", async () => {
+  const { b, point, phrase } = await since();
+  const first = await b.run({ input: phrase });
+  expect(first.status, first.out + first.err).toBe(0);
+  b.merged = null;
+  const again = await b.run({ input: "go back to commit aaaaaaa" });
+  expect(again.status, again.out + again.err).toBe(0);
+  noInstall(b, again.out);
+  const list = listOf(again.out);
+  expect(list.slice(0, 2)).toEqual([
+    "Before you resume:",
+    `- git cannot say what was merged on main since ${new Date(point.ts!).toISOString()}: this list takes no ticket as merged; look at main yourself`,
+  ]);
+  const merged = (l: string) => / was merged on main since: /.test(l);
+  expect(list.filter(merged)).toEqual([]);
+  const gone = (l: string) => / gone; /.test(l);
+  expect(list.find(gone)).toContain("; already merged: git cannot say; to file again: those not merged; ");
+  // The rest is the first run's: what git says changes nothing else.
+  expect(list.slice(2).filter((l) => !gone(l))).toEqual(listOf(first.out).slice(1).filter((l) => !gone(l) && !merged(l)));
+  expect(list.at(-1)).toBe(LAST);
+}, 20_000);

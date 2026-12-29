@@ -55,6 +55,7 @@ export class Back {
   noInstall: string | undefined; // the installer's arguments, joined by spaces, that fail
   dead = false; // the newer Worker answers a 500 until the older one is there
   sudoMs = 0; // how long a password and an install take
+  merged: string[] | null = []; // the titles `git log` gives of main, or null: it fails
   after?: ((request: Request, response: Response) => void | Promise<void>) | undefined;
 
   async start(newer = false, before?: (b: Back) => void | Promise<void>): Promise<void> {
@@ -87,6 +88,12 @@ const failed = tool === "sudo" && args.join(" ") === process.env.BACK_NO_INSTALL
 appendFileSync(process.env.BACK_LOG, JSON.stringify({ tool, args, cwd: process.cwd(), ...(failed ? { failed } : {}) }) + "\\n");
 if (tool === "sudo") wait();
 if (failed) process.exit(1);
+if (tool === "git" && args[0] === "log") {
+  const titles = JSON.parse(process.env.BACK_MERGED);
+  if (titles === null) process.exit(1);
+  console.log(titles.join("\\n"));
+  process.exit(0);
+}
 if (tool === "git" && args[0] === "cat-file") process.exit(Number(process.env.BACK_MISSING));
 if (tool === "git" && args[0] === "worktree" && args[1] === "add") mkdirSync(args[3]);
 if (tool === "git" && args[0] === "worktree" && args[1] === "remove") {
@@ -213,7 +220,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
         BACK_LOG: this.log, BACK_LOOKUPS: this.lookupLog, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
         BACK_DEPLOYED_COMMIT: this.commit,
         BACK_KEEP: String(Number(this.keep)), BACK_NO_INSTALL: this.noInstall ?? "",
-        BACK_PASSWORDS: this.sudoV, BACK_SUDO_MS: String(this.sudoMs),
+        BACK_PASSWORDS: this.sudoV, BACK_MERGED: JSON.stringify(this.merged), BACK_SUDO_MS: String(this.sudoMs),
         FACTORY_URL: this.served!.url, FACTORY_TOKEN_FILE: this.token, FACTORY_RECOVERY_DIR: this.points,
         DEPLOY_WAIT_S: "0.35", ROLLOUT_POLL_S: "0.025", ROLLOUT_RUNNER_WAIT_S: "0.35",
         ROLLOUT_DEVIN_PLIST: join(this.launchd, "com.agentboard2.devin.plist"), ROLLOUT_LAUNCHD_DIR: this.launchd,
