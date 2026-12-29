@@ -252,6 +252,12 @@ test("cleaning takes time in proportion to the length", () => {
     const words = best(filled("word ", n));
     for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);
   }
+  for (const [name, text] of [
+    ["a million CSI starts", "\x1b[".repeat(1_000_000)],
+    ["a million CSI parameter digits", `\x1b[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
+  ] as const) {
+    expect(best(text), name).toBeLessThanOrEqual(50 * best(filled("word ", text.length)));
+  }
 }, 60_000);
 
 test("the place loses its query, its fragment and a token, and is cut, in the entry and in the fixed line", () => {
@@ -376,6 +382,22 @@ test.each(BEGINNINGS)("a token beginning %s, its rest in parts joined by each ch
 test.each(BEGINNINGS)("a token beginning %s goes with 20 characters after it, and stays with 19", (begin) => {
   expect(scrubText(`token ${begin}${"a1".repeat(10)} ok`)).toBe("token [redacted] ok");
   expect(scrubText(`token ${begin}${"a1".repeat(9)}a ok`)).toBe(`token ${begin}${"a1".repeat(9)}a ok`);
+});
+
+test.each(BEGINNINGS)("a token beginning %s goes after a terminal sequence, which stays", (begin) => {
+  for (const sequence of ["\x1b[1;31m", "\x1b[1", "\x1b(B"]) {
+    expect(scrubText(`token${sequence}${begin}${PARTS.join("")} ok`), JSON.stringify(sequence)).toBe(`token${sequence}[redacted] ok`);
+  }
+});
+
+test("a token at the start goes, but not after a word character", () => {
+  const token = `ghp_${PARTS.join("")}`;
+  expect(scrubText(token)).toBe("[redacted]");
+  for (const before of ["x", "1", "_"]) {
+    expect(scrubText(before + token)).toBe(before + token);
+  }
+  const word = `recog_${PARTS.join("")}`;
+  expect(scrubText(word)).toBe(word);
 });
 
 test("an installation token of today's form goes whole, its last full stop the sentence's", () => {
