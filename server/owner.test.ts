@@ -8,6 +8,7 @@ import type { JsonWebKey } from "./auth.ts";
 import { OUTSIDE_WAIT_MS } from "./faults.ts";
 import { limitsOf, owner, type OwnerAuth } from "./owner.ts";
 import { MAX_BODY } from "./http.ts";
+import { shown } from "./log.ts";
 import { CLAIMS, EMAIL, NOW, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
 import { WINDOW_MS } from "./metrics.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -388,6 +389,171 @@ describe("commands that are taken", () => {
       expect((await call(w, "POST", "/runners", { body })).body).toMatchObject({ rejected: "invalid", why: null });
     }
     expect(Object.keys(w.state.runners)).toEqual(["1"]);
+  });
+});
+
+// T354: what main must hold before a ticket is built. Its words stand in rows, alarms and the page and stay in the log,
+// so what server/log.ts would scrub or not show is refused at the door, and no refusal repeats the value.
+describe("what a ticket expects of main", () => {
+  const FIELDS = { status: 400, body: { error: "body does not have this command's fields" } };
+  const LIST = { status: 400, body: { error: "expects: at most 8 files, each by its path in the repository, up to 200 letters, with a text of one line, up to 200 letters, or none" } };
+  const credentialIn = (field: string) => ({ status: 400, body: { error: `expects: ${field} looks like a credential or an address: name something else` } });
+  const unseenIn = (field: string) => ({ status: 400, body: { error: `expects: ${field} has a character that is not seen, a tab or a line break` } });
+  const files = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `server/f${i}.ts`, text: `const F${i}` }));
+
+  // The same body, on create and on an edit of ticket 1: both answers.
+  const both = async (w: World, expects: unknown, extra: object = {}) => [
+    await call(w, "POST", "/tickets", { body: { title: "A", body: "b", expects, ...extra } }),
+    await call(w, "PUT", "/tickets/1", { body: { version: 1, title: "A", body: "b", expects, ...extra } }),
+  ];
+
+  test("entries of another shape are a 400, as any wrong field, on create and edit", async () => {
+    const w = await world();
+    await w.create();
+    const events = w.events().length;
+    for (const expects of [null, "server/a.ts", {}, [null], ["server/a.ts"], [["server/a.ts"]], [{}], [{ text: "const A" }], [{ path: 1 }],
+      [{ path: null }], [{ path: "server/a.ts", text: 1 }], [{ path: "server/a.ts", text: false }], [{ path: "server/a.ts", line: 1 }]]) {
+      for (const r of await both(w, expects)) expect([expects, r]).toEqual([expects, FIELDS]);
+    }
+    expect(w.events()).toHaveLength(events);
+  });
+
+  test("a list expectsOk refuses is a 400 of its own, on create and edit", async () => {
+    const w = await world();
+    await w.create();
+    const events = w.events().length;
+    for (const expects of [files(9), [{ path: "" }], [{ path: "/server/a.ts" }], [{ path: "server//a.ts" }], [{ path: "server/../a.ts" }], [{ path: "./a.ts" }],
+      [{ path: "a/" }], [{ path: "a".repeat(201) }], [{ path: "a.ts", text: "" }], [{ path: "a.ts", text: "   " }], [{ path: "a.ts", text: "a".repeat(201) }],
+      [{ path: "a.ts", text: "one\ntwo" }], [{ path: "a.ts", text: "one\rtwo" }], [...files(2), { path: "a.ts", text: "" }]]) {
+      for (const r of await both(w, expects)) expect([expects, r]).toEqual([expects, LIST]);
+    }
+    expect(w.events()).toHaveLength(events);
+  });
+
+  // In a path and in a text, the third entry each time: the whole answer is compared, so nothing of the value is in it.
+  const CREDENTIALS = [
+    `ghp_${"A1b2C3d4E5".repeat(4)}`,
+    `ghp_${"A1b2C3d4E5".repeat(2)}\u200b${"A1b2C3d4E5".repeat(2)}`,
+    "Bearer abcdefghijklmnop0123456789",
+    "owner@example.com",
+  ];
+  const UNSEEN = ["a\u0000b", "a\tb", "a\u200bb", "a\u200fb", "a\u2028b", "\u001b[31mred\u001b[0m", "half \ud83d emoji"];
+
+  test("a path or a text that scrubText would change is refused, naming the entry from 1, on create and edit; nothing is logged", async () => {
+    const w = await world();
+    await w.create();
+    const events = w.events().length;
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m));
+    for (const value of CREDENTIALS) {
+      for (const r of await both(w, [...files(2), { path: value }])) expect([value, r]).toEqual([value, credentialIn("the path of entry 3")]);
+      for (const r of await both(w, [...files(2), { path: "server/a.ts", text: value }])) expect([value, r]).toEqual([value, credentialIn("the text of entry 3")]);
+      // A credential is told before what is not seen, wherever either stands.
+      for (const r of await both(w, [{ path: "a\tb" }, { path: "a.ts", text: value }])) expect([value, r]).toEqual([value, credentialIn("the text of entry 2")]);
+    }
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    expect(w.events()).toHaveLength(events);
+  });
+
+  test("a path or a text with a line break, a tab or a character that is not seen is refused, on create and edit; nothing is logged", async () => {
+    const w = await world();
+    await w.create();
+    const events = w.events().length;
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m));
+    for (const value of ["a\nb", "a\r\nb", ...UNSEEN]) {
+      for (const r of await both(w, [{ path: value }])) expect([value, r]).toEqual([value, unseenIn("the path of entry 1")]);
+    }
+    for (const value of UNSEEN) {
+      for (const r of await both(w, [...files(2), { path: "server/a.ts", text: value }])) expect([value, r]).toEqual([value, unseenIn("the text of entry 3")]);
+    }
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    expect(w.events()).toHaveLength(events);
+  });
+
+  // The door's rule is server/log.ts's own: today, and once its list there is longer. Every code point of the
+  // Basic Multilingual Plane and of U+E0000 to U+E0FFF (tags, variation selectors); past it, planes 15 and 16 are private use.
+  test("every code point that shown would change is refused in a path", async () => {
+    const w = await world();
+    const changed: string[] = [];
+    const points = [...Array.from({ length: 0x10000 }, (_, i) => i), ...Array.from({ length: 0x1000 }, (_, i) => 0xe0000 + i)];
+    for (const p of points) {
+      const path = `a${String.fromCodePoint(p)}b`;
+      if (shown(path, Infinity, " ").text !== path) changed.push(path);
+    }
+    expect(changed.length).toBeGreaterThan(2048); // the lone surrogates alone are that many
+    for (const c of ["\u0000", "\n", "\t", "\u007f", "\u00ad", "\u200b", "\u2028", "\ufeff", "\udc00", "\u{e0001}", "\u{e0100}"]) expect(changed).toContain(`a${c}b`);
+    // A refusal takes no lock (server/owner.ts command): the requests go together.
+    const answers = await Promise.all(changed.map((path) => call(w, "POST", "/tickets", { body: { title: "A", body: "b", expects: [{ path }] } })));
+    const wrong = answers.flatMap((r, i) => (r.status === 400 && r.body.error === unseenIn("the path of entry 1").body.error ? [] : [[changed[i]!.codePointAt(1), r]]));
+    expect(wrong).toEqual([]);
+    expect(w.events().filter((e) => e.kind === "TicketCreated")).toHaveLength(0);
+  }, 60_000);
+
+  test("letters of other scripts, an emoji, quotes, a written \\n and signs of code are taken", async () => {
+    const w = await world();
+    const expects = [
+      { path: "docs/日本語/Ελληνικά.md", text: "Привет, мир — עברית" },
+      { path: "assets/🚀.svg", text: "launch 🚀" },
+      { path: "server/a.ts", text: `const A = "a" + 'b' + \`c\`;` },
+      { path: "server/b.ts", text: String.raw`split("\n")` },
+      { path: "server/c-1_2.ts", text: "<script>if (a && b || c[0] !== {}) $x = @y % 2;</script>" },
+    ];
+    const r = await call(w, "POST", "/tickets", { body: { title: "A", body: "b", expects } });
+    expect(r.status).toBe(200);
+    expect(w.ticket(r.body.ticket).expects).toEqual(expects);
+  });
+
+  const EIGHT = [
+    { path: "server/a.ts", text: "const A" }, { path: "server/b.ts" }, { path: "core/c.ts", text: "export function c" }, { path: "d.json" },
+    { path: "server/page/e.js", text: "function e(" }, { path: "spec/f.tla", text: "F ==" }, { path: "g/h/i.md", text: "# I" }, { path: "j.txt", text: "j" },
+  ];
+  const NINE = [...EIGHT, { path: "k.ts" }];
+  const held = (sent: { path: string; text?: string }[]) => sent.map((x) => ({ path: x.path, text: x.text ?? null }));
+
+  test("eight are taken and nine are not, on create and edit; seven are taken by an edit", async () => {
+    const w = await world();
+    await w.create();
+    expect(await both(w, NINE)).toEqual([LIST, LIST]);
+    const [create, edit] = await both(w, EIGHT);
+    expect([create!.status, edit!.status]).toEqual([200, 200]);
+    expect(w.ticket(create!.body.ticket).expects).toEqual(held(EIGHT));
+    expect(w.ticket(1)).toMatchObject({ version: 2, expects: held(EIGHT) });
+    expect((await call(w, "PUT", "/tickets/1", { body: { version: 2, title: "A", body: "b", expects: EIGHT.slice(1) } })).status).toBe(200);
+    expect(w.ticket(1)).toMatchObject({ version: 3, expects: held(EIGHT.slice(1)) });
+  });
+
+  test("nine with an after that step refuses get the list's message; eight or fewer get the 409 after", async () => {
+    const w = await world();
+    await w.create();
+    const events = w.events().length;
+    expect(await both(w, NINE, { after: [9] })).toEqual([LIST, LIST]);
+    expect(w.events()).toHaveLength(events);
+    const after = { status: 409, body: { rejected: "not-enabled", why: "after" } };
+    for (const expects of [[], EIGHT.slice(0, 1), EIGHT]) {
+      for (const r of await both(w, expects, { after: [9] })) expect([expects, r]).toMatchObject([expects, after]);
+    }
+    expect(w.events().map((e) => e.rejected).slice(events)).toEqual(Array(6).fill("not-enabled"));
+  });
+
+  test("a text left out is the file alone; an edit without the list keeps it, with the same one is unchanged, with [] clears it; the hash covers it", async () => {
+    const w = await world();
+    const sent = [{ path: "server/a.ts", text: "const A" }, { path: "server/b.ts" }];
+    const stored = [{ path: "server/a.ts", text: "const A" }, { path: "server/b.ts", text: null }];
+    const made = await call(w, "POST", "/tickets", { body: { title: "A", body: "b", expects: sent } });
+    expect(made.status).toBe(200);
+    const id = made.body.ticket;
+    expect(lastEvent(w)).toMatchObject({ kind: "TicketCreated", payload: { expects: stored } });
+    expect(w.ticket(id)).toMatchObject({ expects: stored, spec_hash: specHash("A", "b", "factory", false, [], stored) });
+    expect((await call(w, "GET", `/tickets/${id}`)).body.ticket.expects).toEqual(stored);
+    const edit = (body: object) => call(w, "PUT", `/tickets/${id}`, { body: { title: "A", body: "b", ...body } });
+    expect((await edit({ version: 1, title: "B" })).status).toBe(200);
+    expect(lastEvent(w).payload).not.toHaveProperty("expects");
+    expect(w.ticket(id)).toMatchObject({ version: 2, expects: stored, spec_hash: specHash("B", "b", "factory", false, [], stored) });
+    expect(await edit({ version: 2, title: "B", expects: sent })).toMatchObject({ status: 409, body: { why: "unchanged" } });
+    expect(await edit({ version: 2, title: "B", expects: stored })).toMatchObject({ status: 409, body: { why: "unchanged" } });
+    expect((await edit({ version: 2, title: "B", expects: [] })).status).toBe(200);
+    expect(w.ticket(id)).toMatchObject({ version: 3, expects: [], spec_hash: specHash("B", "b") });
   });
 });
 

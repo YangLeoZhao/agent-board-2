@@ -315,8 +315,8 @@ test("status page stays equal to the owner API across a moving simulation world 
   expect(sawRefused).toBe(true);
 });
 
-// The Approve button's hash covers a ticket's lane, hard mark and list (#337, #368): the page draws all from the same read.
-test("each ticket shows its lane, `hard` only when it is hard, and what it comes after only when it does", async () => {
+// The Approve button's hash covers a ticket's lane, hard mark and lists (#337, #368, T354): the page draws all from the same read.
+test("each ticket shows its lane, `hard` only when it is hard, and what it comes after and expects of main only when it does", async () => {
   let activeHandle!: SimStepHandle;
   const proxy = await startSimProxy(() => activeHandle);
   onTestFinished(() => proxy.close());
@@ -355,6 +355,8 @@ test("each ticket shows its lane, `hard` only when it is hard, and what it comes
     const hard = String((await cmd("/tickets", { title: "on devin", body: "hard one", lane: "devin", hard: true })).ticket);
     const plain = String((await cmd("/tickets", { title: "on factory", body: "plain one" })).ticket);
     const later = String((await cmd("/tickets", { title: "later", body: "comes last", after: [Number(plain), Number(hard)] })).ticket);
+    const markup = `<img src=x onerror="document.body.dataset.owned='yes'">`;
+    const expecting = String((await cmd("/tickets", { title: "expecting", body: "rests on main", expects: [{ path: "server/a.ts", text: markup }, { path: "b.ts" }] })).ticket);
 
     context = await browser!.newContext({ extraHTTPHeaders: { authorization: `Bearer ${handle.ownerToken}` } });
     context.setDefaultTimeout(5_000);
@@ -369,5 +371,12 @@ test("each ticket shows its lane, `hard` only when it is hard, and what it comes
     expect(await plainLi.locator(".hard").count()).toBe(0);
     expect(await page.locator(`#tickets li.ticket[data-ticket="${later}"] .after`).textContent()).toBe(`comes after T${hard}, T${plain}`);
     expect(await plainLi.locator(".after").count()).toBe(0);
+    // Under the body, each as text: the markup in a text is drawn, never run.
+    const expectingLi = page.locator(`#tickets li.ticket[data-ticket="${expecting}"]`);
+    expect(await expectingLi.locator("pre.body + .expects-head").textContent()).toBe("Before it is built, main must hold:");
+    expect(await expectingLi.locator(".expects-head + ul.expects > li").allTextContents()).toEqual([`"${markup}" in server/a.ts`, "the file b.ts"]);
+    expect(await expectingLi.locator(".expects img").count()).toBe(0);
+    expect(await page.locator("body").getAttribute("data-owned")).toBeNull();
+    for (const li of [plainLi, hardLi]) expect([await li.locator(".expects-head").count(), await li.locator(".expects").count()]).toEqual([0, 0]);
   }
 });
