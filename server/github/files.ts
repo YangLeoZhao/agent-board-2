@@ -1,5 +1,5 @@
-// Named files' texts at one commit. A file is said missing (null) only when GitHub says so and the
-// commit itself reads; whatever cannot be read rejects, never passing for missing.
+// Named files' texts at one commit. A file is said missing (null) only when the commit's own trees, read from
+// the root down, do not hold it; whatever cannot be read rejects, never passing for missing.
 
 import { type AppAuth, GitHubApiError } from "./auth.ts";
 import { splitRepo } from "./alert-helpers.ts";
@@ -42,23 +42,22 @@ export async function fileTexts(
   const read = await Promise.all(paths.map(async (file) => {
     const path = `${repoPath}/contents/${file.split("/").map(encodeURIComponent).join("/")}?ref=${sha}`;
     const res = await auth.request("GET", path);
-    if (res.status === 404) return { missing: true as const };
+    if (res.status === 404) return { missing: true as const, path };
     if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
     return { missing: false as const, text: textOf(path, res.body) };
   }));
-  if (read.some((r) => r.missing)) {
-    // A key that may not read the repository is also answered 404: the commit must read for a 404 to count.
-    const path = `${repoPath}/git/commits/${sha}`;
-    const res = await auth.request("GET", path);
-    if (res.status !== 200) throw new GitHubApiError("GET", path, res.status, "404 on a commit that does not read");
-  }
-  // The contents route answers a link to a file with the target's text, typed "file": the commit's tree,
+  // The commit's trees have the last word. A 404 is no proof: GitHub answers from several copies, and one that is behind
+  // may not know the commit yet (or the key may not read the repository). A tree is read by its hash, so it is right or
+  // it does not read. The contents route also answers a link to a file with the target's text, typed "file": the tree,
   // which follows nothing, says whether each such path is a file.
   const trees = treeReader(auth.request.bind(auth), repoPath, sha);
   return Promise.all(paths.map(async (file, i) => {
     const r = read[i]!;
-    if (r.missing || r.text === null) return null;
-    return (await isFileInTree(trees, file)) ? r.text : null;
+    // A directory, link or submodule the contents route names itself is no file, with no tree to read.
+    if (!r.missing && r.text === null) return null;
+    const held = await isFileInTree(trees, file);
+    if (r.missing && held) throw new GitHubApiError("GET", r.path, 404, "yet the commit's tree holds the file");
+    return r.missing || !held ? null : r.text;
   }));
 }
 

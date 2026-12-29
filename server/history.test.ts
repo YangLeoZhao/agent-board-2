@@ -159,6 +159,24 @@ describe("ticketHistory", () => {
     expect(h.entries.map((e) => Object.hasOwn(e, "work"))).toEqual([true, false, true, false, true]);
   });
 
+  test("a stored work that does not pass is shown as dropped, and nothing of it reaches the doctor", async () => {
+    const w = await HistoryWorld.open();
+    const t = await w.create();
+    await w.approve(t);
+    const MADE_UP = "MADE-UP-WORK-TEXT";
+    const ok: Work = { clone_s: 2, vm_s: 5, session_s: 300, load: [0.5, 0.75], more: 0, commands: [] };
+    // Straight to the factory: a runner's report is checked before it is stored (server/runner-api.ts).
+    const extra = await w.report(t, () => built({ failed_step: "clone", note: "clone: exit 128", work: { ...ok, [MADE_UP]: 1 } as never }));
+    const word = await w.report(t, () => built({ failed_step: "clone", note: "clone: exit 128", work: { ...ok, commands: [{ what: MADE_UP, s: 90, exit: 1, ended: true }] } as never }));
+    const plain = await w.report(t, () => built({ failed_step: "clone", note: "clone: exit 128", work: MADE_UP as never }));
+    expect(w.events("JobReported").filter((e) => JSON.stringify(e.payload.result.work).includes(MADE_UP))).toHaveLength(3); // stored as sent
+
+    const h = w.history(t);
+    const failed = { step: "clone", outcome: "failed", head: null, note: "clone: exit 128", work: WORK_DROPPED };
+    expect(h.entries).toEqual([{ kind: "build", ...extra, ...failed }, { kind: "build", ...word, ...failed }, { kind: "build", ...plain, ...failed }]);
+    expect(JSON.stringify(h)).not.toContain(MADE_UP);
+  });
+
   test("a new approval begins it again; a refused report and an outside reviewer's answer that does not count are none", async () => {
     const w = await HistoryWorld.open();
     const t = await w.create();

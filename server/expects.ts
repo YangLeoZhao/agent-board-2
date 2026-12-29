@@ -12,6 +12,12 @@ export type ReadFiles = (sha: Sha, paths: readonly string[]) => Promise<(string 
 // A reading that failed is tried again this long after.
 export const EXPECTS_RETRY_MS = 60_000;
 
+// The wait after `failures` failed readings of one job in a row: EXPECTS_RETRY_MS, doubled each time, to 8 times that
+// at most, so a file GitHub never lets us read does not spend its calls once a minute for ever.
+export function retryAfter(failures: number): number {
+  return EXPECTS_RETRY_MS * 2 ** Math.min(Math.max(failures - 1, 0), 3);
+}
+
 // What `job` must find in main before it is leased: the ticket's expects for the first build of an approval, as the
 // doctor's door starts one too; none for a rework, which builds on the ticket's own branch, or for a review.
 export function asks(job: Pick<JobRow, "kind" | "cause">, ticket: Pick<TicketRow, "expects">): readonly Expect[] {
