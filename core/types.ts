@@ -598,6 +598,7 @@ export interface LeaseRequest {
   config_hash: Hash;
   version?: string | null;
   protocol?: number;
+  old_image?: boolean;
 }
 
 // The 200 answer to a lease request. No work is a 204 with no body.

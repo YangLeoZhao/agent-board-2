@@ -1693,6 +1693,24 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
     });
   });
 
+  test("an older Lima image fault advises a rebuild after rollout without blocking resume", async () => {
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      faults: [{ id: 7, class: "config-mismatch", subject: "image:R1", resolved_seq: null }],
+      onDeploy: (s) => {
+        s.commit = NEW_COMMIT;
+        s.runners[0]!.version = NEW_COMMIT;
+        s.runners[0]!.last_seen_at = Date.now();
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(0);
+      expect(r.stderr).toMatch(/runner leo-mac \(R1\).*after the rollout, run runner\/lima\/build-image/);
+      expect(state.halted).toBe(false);
+      expect(log.resumes).toBe(1);
+    });
+  });
+
   describe("the recovery point (T315)", () => {
     // A directory for the points of this test; removed after it.
     function pointsDir(): string {

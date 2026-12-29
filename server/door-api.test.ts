@@ -331,6 +331,32 @@ describe("GET /doctor/parked", () => {
     expect(d.proposals).toEqual([{ id, parent: b, park: w.ticket(b).phase_seq, title: "Fix it", then: "retry", proposed_at: new Date(w.clock.t).toISOString(), state: "open", reason: null, ticket: null }]);
   });
 
+  test("only the parked tickets that are not archived: none in another phase, nor one merged by hand and archived", async () => {
+    const w = await ApiWorld.open();
+    const idle = await w.create();
+    const build = await w.create();
+    await w.approve(build);
+    const { t: review } = await w.reviewing();
+    const hold = await w.create();
+    await w.approve(hold);
+    await w.send("Stopped", { ticket: hold });
+    const parked = await w.parked();
+    const byHand = await w.create();
+    await w.approve(byHand);
+    await w.lease(byHand);
+    await w.push(byHand);
+    await w.send("PrObserved", w.sync(byHand, { state: "closed", merged: true, merge_sha: sha("by-hand") }), "github");
+    const all = [idle, build, review, hold, parked, byHand];
+    const set = () => all.map((t) => [w.ticket(t).phase, w.ticket(t).archived]);
+    const listed = async () => (await w.doctor()).parked.map((t: { id: number }) => t.id);
+    expect(set()).toEqual([["idle", false], ["build", false], ["review", false], ["hold", false], ["parked", false], ["parked", false]]);
+    expect(w.ticket(byHand).park_reason).toBe("merged-outside");
+    expect(await listed()).toEqual([parked, byHand]);
+    await w.send("TicketArchived", { ticket: byHand });
+    expect(set()).toEqual([["idle", false], ["build", false], ["review", false], ["hold", false], ["parked", false], ["parked", true]]);
+    expect(await listed()).toEqual([parked]);
+  });
+
   test("the door's state is the reason nothing may be proposed: shut, or held by a fault", async () => {
     const w = await ApiWorld.open();
     const t = await w.parked();
