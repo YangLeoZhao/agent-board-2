@@ -19,6 +19,7 @@ import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
+import { lacks, missingOf } from "./expects.ts";
 import { OUTSIDE_WAIT_MS, faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, positive, shaped, text, type Check } from "./http.ts";
@@ -233,6 +234,9 @@ function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: Enabled, now
   }
   const seen = enabled.runners.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
   const w = waitingOn(t, f, job, seen);
+  // Stopped by the server, as main lacks what the ticket expects (server/expects.ts): says what, while it still expects it.
+  const missing = missingOf(db, t);
+  if (missing.length > 0) return { ...t, waiting: { on: w.on, detail: `main lacks ${lacks(missing)}` } satisfies Waiting };
   const after = w.on.startsWith("runner:") && t.phase === "build" && t.after.length > 0 ? afterWait(enabled.order(), t.id) : null;
   if (after !== null) return { ...t, waiting: after };
   const paused = w.on.startsWith("runner:") ? pausedDetail(enabled.holds, job!, t, enabled.runners) : null;

@@ -138,6 +138,26 @@ export class FakeGitHub implements GitHubPort {
   }
 }
 
+// Main's files, by commit: each a path's text, with no entry for a path where the commit holds no file. A reading names the
+// commit and the paths it asks for; a gate holds it, and `failures` readings reject before the next is answered.
+export class FakeFiles {
+  readonly at = new Map<Sha, Record<string, string>>();
+  readonly calls: { sha: Sha; paths: string[] }[] = [];
+  gate: Promise<void> | undefined;
+  failures = 0;
+
+  async read(commit: Sha, paths: readonly string[]): Promise<(string | null)[]> {
+    this.calls.push({ sha: commit, paths: [...paths] });
+    await this.gate;
+    if (this.failures > 0) {
+      this.failures -= 1;
+      throw new Error("files failed");
+    }
+    const tree = this.at.get(commit) ?? {};
+    return paths.map((p) => (Object.hasOwn(tree, p) ? tree[p]! : null));
+  }
+}
+
 // The alert channel. An issue per open fault, found by its title before another is opened (core/ports.ts).
 export class FakeAlerts implements AlertPort {
   readonly sent: { fault: FaultRow; at: Ts }[] = [];
@@ -200,6 +220,7 @@ export const credentialHash = (i: number): string => createHash("sha256").update
 export class World {
   readonly clock = new VirtualClock();
   readonly github = new FakeGitHub();
+  readonly files = new FakeFiles();
   readonly alerts = new FakeAlerts(this.clock);
   readonly alarms: Ts[] = [];
   // What an import reads from GitHub (server/import.ts RecoveryReads).
@@ -217,7 +238,7 @@ export class World {
   // A new Factory on the same database: what a restart of the Durable Object gives; with `bucket`, its export bound.
   restart(db: Sql = this.db, bucket?: ObjectBucket): Factory {
     this.factory = new Factory(db, {
-      github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64), commit: this.commit,
+      github: this.github, files: (at, paths) => this.files.read(at, paths), alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64), commit: this.commit,
       recovery: { factoryRefs: async () => this.found.refs, openAlerts: async () => this.found.alerts },
       ...(bucket === undefined ? {} : { export: { bucket } }),
     }, async (at) => void this.alarms.push(at));
