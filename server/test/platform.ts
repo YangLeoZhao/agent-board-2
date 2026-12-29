@@ -2,7 +2,8 @@
 // build of the Worker, wired to fakes and a virtual clock. The object's `ctx` is the platform's, history and all:
 // a bookmark is a copy of the file. A bookmark taken for the next start is put back when the object starts again,
 // at the next request after it aborted or a build was deployed; the bookmark that undoes it is the file just before.
-// Switches: `down`, the history cannot be reached; `refuseBookmarks`, the platform takes no bookmark to go back to.
+// Switches: `down`, the history cannot be reached; `refuseBookmarks`, the platform takes no bookmark to go back to;
+// `forgetRestores`, it takes the bookmark and does not go back. `auth`, the owner's, may be set, as a deploy sets it.
 // `secret` proves the points to go back to (server/recovery.ts), each platform's its own; `naming`, if set, is called
 // while the platform names a moment, before it answers its bookmark.
 import { createHash, randomBytes } from "node:crypto";
@@ -49,6 +50,8 @@ export class Platform {
   readonly alerts = new FakeAlerts(this.clock);
   down = false;
   refuseBookmarks = false;
+  forgetRestores = false;
+  auth: OwnerAuth = AUTH;
   secret = randomBytes(32).toString("hex");
   naming: (() => Promise<unknown> | void) | null = null;
   alarmAt: Ts | null = null; // the alarm the object set last
@@ -131,6 +134,7 @@ export class Platform {
   private make(): Running {
     const build = this.build;
     const bucket = this.bucket;
+    const auth = (): OwnerAuth => this.auth;
     const Base = factoryObject<null>(() => ({
       github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, config_hash: "c".repeat(64), commit: build.commit,
       secret: async () => this.secret,
@@ -144,7 +148,7 @@ export class Platform {
         const path = new URL(req.url).pathname;
         const refused = onlyRecovery(this.factory.tooNew, req.method, path);
         if (refused !== null) return Promise.resolve(refused);
-        const answer = path.startsWith("/runner/") ? this.runners.handle(req) : owner(this.factory, AUTH, req);
+        const answer = path.startsWith("/runner/") ? this.runners.handle(req) : owner(this.factory, auth(), req);
         return answer.catch((err: unknown) => {
           if (err instanceof Refused) return json(503, { error: err.refusals.join("; ") });
           throw err;
@@ -199,8 +203,9 @@ export class Platform {
         onNextSessionRestoreBookmark: async (bookmark: string) => {
           history();
           if (this.refuseBookmarks || !/^bookmark-\d+$/.test(bookmark) || !existsSync(this.path(bookmark))) throw new Error(`no such bookmark: ${bookmark}`);
-          this.restore = { bookmark, undo: `bookmark-${++this.bookmarks}` };
-          return this.restore.undo;
+          const undo = `bookmark-${++this.bookmarks}`;
+          if (!this.forgetRestores) this.restore = { bookmark, undo };
+          return undo;
         },
       },
       blockConcurrencyWhile: <R>(fn: () => Promise<R>): Promise<R> => {
