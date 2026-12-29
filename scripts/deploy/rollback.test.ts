@@ -1,4 +1,5 @@
 import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { afterEach, describe, expect, test } from "vitest";
@@ -494,6 +495,34 @@ describe("deploy.sh rollback", () => {
       expect(effects(b)).toEqual([]);
     });
 
+    test("a server it does not reach is no dead Worker", async () => {
+      const b = await rollout();
+      await b.post("/factory/resume");
+      for (const url of ["http://factory.invalid", "http://127.0.0.1:1", b.served!.url.replace(/^http:/, "https:")]) {
+        const r = await b.run({ input: DEAD, env: { FACTORY_URL: url } });
+        expect(r.status, r.out + r.err).toBe(1);
+        expect(r.err).toContain(`GET ${RECOVERY} did not reach a server`);
+        expect(r.out).not.toContain("to confirm");
+        expect(effects(b)).toEqual([]);
+        expect(await b.status()).toMatchObject({ commit: NEW, halted: false });
+      }
+    });
+
+    test("a server that cuts the connection may be one", async () => {
+      const b = await rollout();
+      const server = createServer((socket) => socket.once("data", () => socket.destroy()));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const { port } = server.address() as { port: number };
+        const r = await b.run({ input: PHRASE, env: { FACTORY_URL: `http://127.0.0.1:${port}` } });
+        expect(r.status, r.out + r.err).toBe(1);
+        expect(r.out).toContain(`Type "${DEAD}" to confirm:`);
+        expect(effects(b)).toEqual([]);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
     test("dead, on a database the rollout changed", async () => {
       const b = await rollout(true);
       await b.post("/factory/resume"); // the newer Worker ran it: the older one would refuse a halt
@@ -526,6 +555,23 @@ describe("deploy.sh rollback", () => {
       expect(installs(b)).toEqual(during === "password" ? [] : [[INSTALL]]);
       expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
     }
+  });
+
+  test.skipIf(process.platform !== "linux")("a read missed before the second install is made again", async () => {
+    const b = await rollout();
+    await b.runner("mac", { flags: [] });
+    await b.runner("devin", { flags: ["--devin"] });
+    b.sudoMs = 200;
+    let done = false;
+    const running = b.run({ terminal: true }).finally(() => { done = true; });
+    while (!done && installs(b).length === 0) await setTimeout(5);
+    b.served!.dead = true;
+    const restore = setTimeout(300).then(() => { b.served!.dead = false; });
+    const r = await running;
+    await restore;
+    expect(r.status, r.out + r.err).toBe(0);
+    expect(installs(b)).toEqual([[INSTALL], [INSTALL, "--devin"]]);
+    expect(r.out).toContain("Rollback complete");
   });
 
   test("the runners' read is made again when it is missed", async () => {

@@ -200,7 +200,11 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
     if (typeof f === "string") throw new Stop(`${f}; no runner was installed`);
     const behind = f.runners.filter((r) => takesJobs(r) && r.version !== commit);
     // Someone may resume it during an install, which ends the job of its runner: it is looked at before each.
-    if (behind.length) await hands.runners(commit, names(behind), async () => ready(point, await stillHalted()));
+    if (behind.length) await hands.runners(commit, names(behind), async () => {
+      const halted = await reread(readMs, stillHalted);
+      if (typeof halted === "string") throw new Stop(`the older Worker does not say whether the factory is halted: no further runner was installed (${halted})`);
+      ready(point, halted);
+    });
     // A new observation is also safe on a retry: it cannot count a heartbeat from before this Worker.
     const since = live.now;
     let waiting = "unknown";

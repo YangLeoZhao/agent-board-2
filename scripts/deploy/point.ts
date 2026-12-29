@@ -95,7 +95,11 @@ export async function recovery(seq?: Seq): Promise<RecoveryStatus | string> {
     r = await call("GET", path);
   } catch (err) {
     if (err instanceof Unsent) return `GET ${RECOVERY} not sent: ${err.message}`;
-    return `GET ${RECOVERY} did not answer (${(err as Error).message})`;
+    const { name, message, cause } = err as Error & { cause?: { code?: string; message?: string } };
+    if (name === "TimeoutError" || cause?.code === "ECONNRESET" || cause?.code === "UND_ERR_SOCKET") {
+      return `GET ${RECOVERY} did not answer (${message})`;
+    }
+    return `GET ${RECOVERY} did not reach a server (${cause?.code ?? cause?.message ?? message})`;
   }
   const error = (r.body as { error?: unknown } | null)?.error;
   // Any other 404 is not the Worker's: a route, a proxy, a page of the platform's.
@@ -113,7 +117,7 @@ export async function recovery(seq?: Seq): Promise<RecoveryStatus | string> {
 }
 
 // Whether a text of `recovery` is silence: no answer, or a 5xx. Any other answer (a 401, a 404, a redirect, a 200
-// without its fields) is a Worker's or a proxy's word, and a request not sent says nothing of the Worker.
+// without its fields) is a Worker's or a proxy's word. A request not sent or that did not reach a server is not silence.
 const SILENT = new RegExp(`^GET ${RECOVERY} (?:did not answer|answered HTTP 5\\d\\d\\b)`);
 export const silent = (why: string): boolean => SILENT.test(why);
 
