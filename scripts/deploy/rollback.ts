@@ -143,15 +143,18 @@ async function loss(to: Destination, base: Seq, ts: Ts | null, read: (seq: Seq) 
   }
   return { s, base, phrase: `go back to seq ${to.seq}` };
 }
+type Loss = Awaited<ReturnType<typeof loss>>;
 
 function showLoss(s: RecoveryStatus): void {
   console.log(`${s.after.events} events will be forgotten (${s.after.tickets.length ? s.after.tickets.map((t) => `T${t}`).join(", ") : "no tickets"}).`);
 }
 
-// `at`: the status read at `base`. Its tickets and keys are kept even with an earlier undo: they are those of now.
-function saveUndo(file: string, s: RecoveryStatus, at: RecoveryStatus, commit: string | null, to: string, base: Seq, database: boolean,
+// `at`: the status read at its `base` (by `loss`): a read with no seq is of the log's end and names no ticket. Its
+// tickets and keys are kept even with an earlier undo: they are those of now.
+function saveUndo(file: string, s: RecoveryStatus, at: Loss, commit: string | null, to: string, database: boolean,
   provable = true, keep: Undo | null = null): Undo {
-  const since = { tickets: at.after.tickets, runners: at.runners };
+  const { base } = at;
+  const since = { tickets: at.s.after.tickets, runners: at.s.runners };
   const u: Undo = keep !== null ? { ...keep, ...since, saved_at: s.now, database: keep.database || database }
     : { commit, to, base, database, migration: s.migration, seq: s.last_seq, ts: s.after.ts,
     saved_at: s.now, point: provable && s.point?.seq === s.last_seq && s.point.proof !== null ? s.point : null, ...since };
@@ -426,7 +429,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     if (database(live) !== database(before)) throw new Stop("the database changed during confirmation; run rollback again");
     if (undo === null && (live.commit !== commit || (saved === null && back))) {
       if (back) mayForget(live);
-      saved = saveUndo(file, live, disclosed?.s ?? live, live.commit === commit ? point.to : live.commit, commit, disclosed?.base ?? base, back, true, await kept(status));
+      saved = saveUndo(file, live, disclosed ?? await loss(to, base, baseTs, status), live.commit === commit ? point.to : live.commit, commit, back, true, await kept(status));
     }
   }
 
@@ -451,7 +454,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
       const halted = await halt();
       if (undo === null && saved === null) {
         const preview = await loss(to, base, baseTs, read);
-        saved = saveUndo(file, halted, preview.s, replaced, commit, preview.base, true, before !== null || arrived.halted);
+        saved = saveUndo(file, halted, preview, replaced, commit, true, before !== null || arrived.halted);
       }
       if (disclosed === null) {
         disclosed = await loss(to, base, baseTs, read);
@@ -478,7 +481,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
             throw new Stop("the database changed before its undo was saved; run rollback again");
           }
           mayForget(end);
-          saved = saveUndo(file, end, s, saved === null ? replaced : saved.commit, commit, current.base, true, saved?.point !== null, await kept(read));
+          saved = saveUndo(file, end, current, saved === null ? replaced : saved.commit, commit, true, saved?.point !== null, await kept(read));
         }
         return s.now;
       });
@@ -486,7 +489,7 @@ async function rollback(file: string, point: Point, hands: Hands, options: Optio
     }
     const halted = await halt();
     if (undo === null && saved === null) {
-      saved = saveUndo(file, halted, halted, replaced, commit, base, false);
+      saved = saveUndo(file, halted, await loss(to, base, baseTs, read), replaced, commit, false);
     }
     ready(halted, to);
     fresh = replacing || restored;

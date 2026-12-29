@@ -21,10 +21,11 @@ const id = (b: Back, table: string, name: string, column = "title") =>
 
 // Six tickets: T1 and T4 idle at the point, T2 and T3 waiting to be built; since: T3 stopped, T4 edited, T5 and T6
 // made. Two keys: `old`, a service on this host, disabled since; `new`, made since. Main has T1, T2 and T5 merged.
-async function since() {
+// `newer`: the newer Worker changed the database, so the way back puts it back.
+async function since(newer = true) {
   const b = new Back();
   opened.push(b);
-  await b.start(true, async (b) => {
+  await b.start(newer, async (b) => {
     await b.runner("old", { flags: ["--name", "old"] });
     for (const title of ["first", "second", "third", "fourth"]) await b.post("/tickets", { title, body: "spec" });
     for (const title of ["second", "third"]) {
@@ -165,4 +166,17 @@ test("an undo saved by the release before still reads, and the list says it name
   const undone = await b.run({ args: ["--undo"], input: `go back to seq ${(older as { seq: number }).seq}` });
   expect(undone.status, undone.out + undone.err).toBe(0);
   expect(undone.out).toContain("Undo complete");
+}, 20_000);
+
+test("a way back that leaves the database keeps in its undo the tickets with an event since its base, and lists nothing", async () => {
+  const { b } = await since(false);
+  b.after = (req) => {
+    if (new URL(req.url).pathname === "/factory" && b.platform.rows("SELECT id FROM runners WHERE name = 'new'").length) b.report("new", OLD);
+  };
+  const r = await b.run();
+  expect(r.status, r.out + r.err).toBe(0);
+  expect(r.out).not.toContain("Before you resume:");
+  expect(readUndo(undoFile(b.file))).toMatchObject({
+    database: false, tickets: [3, 4, 5, 6], runners: [{ id: 1, name: "old", enabled: false }, { id: 2, name: "new", enabled: true }],
+  });
 }, 20_000);
