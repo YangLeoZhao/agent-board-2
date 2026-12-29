@@ -33,6 +33,9 @@ interface Finding {
   readonly text: string;
 }
 
+// One thing a story has the reviewer do (stories.ts).
+export type Act = "approve" | "changes" | "refused" | "old" | "again";
+
 const QUIET_MS = 2 * 3_600_000;
 const ON_DIFF: Finding = { path: "src/a.ts", line: 2, text: "this line wants another look" }; // every sim diff changes it
 const OFF_DIFF: Finding = { path: "docs/elsewhere.md", line: null, text: "a file this change does not touch" };
@@ -149,16 +152,39 @@ export class SimReviewer {
     } else if (roll < 0.75) {
       // Twice by the same key: an answer taken is sent again, the same request or another one.
       if (this.last !== null && rng.bool(0.5)) {
-        const { path, body, idempotency, answer } = this.last;
-        const again = JSON.stringify(await this.call(api, path, body, idempotency));
-        if (again !== answer) this.violations.push(`${path} sent again was answered ${again}, first ${answer}`);
-        this.counts.again++;
+        await this.resend(api, this.last);
       } else if (this.answered.size > 0) {
         const [job, head] = rng.pick([...this.answered.entries()]);
         await this.answer(api, job, head, rng.bool(0.5) ? "approve" : "changes", [ON_DIFF], [409]);
         this.counts.again++;
       }
     }
+  }
+
+  private async resend(api: DoorApi, { path, body, idempotency, answer }: Sent): Promise<void> {
+    const again = JSON.stringify(await this.call(api, path, body, idempotency));
+    if (again !== answer) this.violations.push(`${path} sent again was answered ${again}, first ${answer}`);
+    this.counts.again++;
+  }
+
+  // One act of a story, and the one answer the contract allows for it: it draws nothing. `old`: the review it
+  // answered about an old head, and that head.
+  async play(api: DoorApi, act: Act): Promise<{ job: JobId; head: Sha } | null> {
+    if (act === "again") {
+      if (this.last === null) this.violations.push("the reviewer has no answer to send again");
+      else await this.resend(api, this.last);
+      return null;
+    }
+    const l = (await this.list(api))[0];
+    const head = act === "old" ? [...this.heads].find((h) => h !== l?.head) : l?.head;
+    if (l === undefined || head === undefined) {
+      this.violations.push(`the reviewer has nothing to answer with ${act}`);
+      return null;
+    }
+    if (act === "refused") await this.answer(api, l.job, head, "approve", [OFF_DIFF], [400]);
+    else if (act === "changes") await this.answer(api, l.job, head, "changes", [ON_DIFF], [200]);
+    else await this.answer(api, l.job, head, "approve", [], [act === "old" ? 410 : 200]);
+    return act === "old" ? { job: l.job, head } : null;
   }
 
   // A draw of the reviewer's own, for what its owner does (world.ts).

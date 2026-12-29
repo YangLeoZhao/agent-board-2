@@ -27,6 +27,7 @@ import { SimReviewer } from "./reviewer.ts";
 import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
 import { SimRunner } from "./runner.ts";
+import { STORIES, type Stage, type StoryName, type Told } from "./stories.ts";
 
 const SCHEMA = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
 const OWNER_TOKEN = "sim-owner-token";
@@ -139,6 +140,8 @@ export interface SimOptions {
   // a seed without it runs as it did.
   outside?: boolean | undefined;
   onPausedPoll?: ((runner: RunnerId) => void) | undefined; // a paused runner's poll, refused
+  // One rare case told step by step (stories.ts), with one ticket and no chaos, where the drain begins.
+  story?: StoryName | undefined;
 }
 
 export interface SeedResult {
@@ -234,9 +237,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   // A broken factory needs a longer chaos for tickets to run out of build attempts in a row and be polled for after.
   const brokenBuilds = opts.brokenBuilds ?? false;
   const conflictAtOpen = opts.conflictAtOpen ?? false;
-  const withDoor = opts.door ?? (!brokenBuilds && !conflictAtOpen && seed % 4 === 2);
-  const withReviewer = opts.outside ?? (!brokenBuilds && !conflictAtOpen && seed % 8 === 0);
-  const chaosSteps = opts.steps ?? (conflictAtOpen ? 0 : brokenBuilds ? 300 : 110);
+  const story = opts.story;
+  const withDoor = story === undefined && (opts.door ?? (!brokenBuilds && !conflictAtOpen && seed % 4 === 2));
+  const withReviewer = story !== undefined ? STORIES[story].outside : opts.outside ?? (!brokenBuilds && !conflictAtOpen && seed % 8 === 0);
+  const chaosSteps = story !== undefined ? 0 : opts.steps ?? (conflictAtOpen ? 0 : brokenBuilds ? 300 : 110);
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
   const clock = new SimClock(1_000_000);
@@ -544,7 +548,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     }
   };
   await createTicket(true);
-  await createTicket(true);
+  if (story === undefined) await createTicket(true);
 
   const tracker = new InvariantTracker();
   checkStep(seed, 0, rawDb, github, tracker, alerts.sent);
@@ -823,6 +827,74 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   // With a doctor, its last look found nothing to propose, and the door owes no proposal a step.
   let doctorDone = door === null;
   const allAtRest = (): boolean => doctorDone && settled() && unalerted(rawDb, alerts.sent) === null;
+
+  // ------------------------------------------------------------------ the story
+  if (story !== undefined) {
+    github.mergingPushRate = 0; // its push would take back the approvals a story is about
+    github.compareLagRate = 0; // a refused PR read would leave a scripted build waiting
+    const ticket = (): TicketRow => Object.values(byId<TicketRow>(rawDb, "tickets"))[0]!;
+    const check = (): void => {
+      for (const r of runners) if (r.violations.length > 0) fail(seed, at.step, "NoStaleAccept", r.violations[0]!);
+      checkOutside(at.step);
+      checkStep(seed, at.step, rawDb, github, tracker, alerts.sent);
+    };
+    const until = async (what: string, met: () => boolean): Promise<void> => {
+      for (let ticks = 0; !met(); ticks++) {
+        if (ticks === 60) fail(seed, at.step, "Story", `${story} still waits for ${what} after ${ticks} ticks, T1 ${ticket().phase}`);
+        at.step++;
+        // The fake halts around a merge call, as the owner: a red main's halt is the story's to end.
+        if (factoryRow(rawDb).halted && factoryRow(rawDb).halt_reason === "owner") await ownerCmd("POST", "/factory/resume", {});
+        clock.advance(nextAlarm !== null && nextAlarm > clock.now() ? nextAlarm - clock.now() : ALARM_MS);
+        await runAlarm();
+        check();
+      }
+    };
+    const work = async (kind: JobRow["kind"], told?: Told): Promise<void> => {
+      let sr: SimRunner | undefined;
+      await until(`a runner to take the ${kind}`, () => (sr = runners.find((r) => canPollWork(r.id))) !== undefined &&
+        rawDb.exec("SELECT 1 FROM jobs WHERE state = 'queued' AND kind = ? AND COALESCE(seat, '') <> 'instinct'", [kind]).length > 0);
+      // The builder is refused the review of its own head: then the other runner takes it.
+      for (const r of [sr!, ...runners.filter((r) => r !== sr)]) {
+        if (await pollWork(r) === null) continue;
+        await r.finish(runnerApi, { forceSuccess: true, told });
+        return check();
+      }
+      fail(seed, at.step, "Story", `${story}: no runner was given the ${kind}`);
+    };
+    const stage: Stage = {
+      github,
+      build: () => work("build"),
+      review: (told) => work("review", told),
+      ci: async (outcome) => {
+        const pr = () => github.prs.get(ticket().pr_number ?? 0);
+        await until(`CI to run, then ${outcome}`, () => ticket().phase === "ci" && pr()?.ci.state === "pending");
+        github.ciComplete(pr()!, outcome);
+      },
+      outside: async (act) => {
+        if (act !== "again") {
+          await until(`the outside seat's review, then ${act}`, () => ticket().phase === "review" &&
+            rawDb.exec("SELECT 1 FROM jobs WHERE state = 'queued' AND seat = 'instinct'").length > 0);
+        }
+        const old = await outside!.play(doorApi, act);
+        check();
+        if (old === null) return;
+        // The door refused the old head: the same verdict as an event, for `step` to refuse by itself.
+        const runner = rawDb.exec("SELECT id FROM runners WHERE name = 'instinct'")[0]!.id as RunnerId;
+        const diff = await github.changedLines(github.mainSha, old.head);
+        const answer = await factory.submit({
+          ts: clock.now(), actor: `runner:${runner}`, ticket_id: null, dedup: null, kind: "SeatReported",
+          payload: { runner, job: old.job, head: old.head, verdict: "approve", findings: [], diff },
+        });
+        if (answer.rejected === null) fail(seed, at.step, "SeatAnswer", `step took an approval of J${old.job} at the old head ${old.head.slice(0, 7)}`);
+        check();
+      },
+      resume: async () => {
+        await ownerCmd("POST", "/factory/resume", {});
+      },
+      until: (what, met) => until(what, () => met(ticket(), factoryRow(rawDb).halted)),
+    };
+    await STORIES[story].tell(stage);
+  }
 
   let drainEditInjected = false;
   let drainParentInjected = false;
