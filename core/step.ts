@@ -1236,9 +1236,8 @@ function apply(c: Ctx): void {
       // main is red becomes the owner's, from this event (core/halt.ts Press); any other stays as it
       // is, the owner's with its `halt_seq`. The import's halt of a restored, halted factory is one (server/import.ts, issue #211).
       if (c.factory.halted && e.payload.reason === "owner") {
-        const before = H.haltOf(c.factory);
-        const next = H.Press(before);
-        if (next !== null && next.reason !== before.reason) c.factory = { ...c.factory, halt_reason: "owner", halt_seq: e.seq };
+        if (c.factory.halt_reason === "owner") return; // Press over the owner's halt changes nothing: `halt_seq` stays
+        if (H.Press(H.haltOf(c.factory)) !== null) c.factory = { ...c.factory, halt_reason: "owner", halt_seq: e.seq };
         return;
       }
       need(c.factoryAction("Halt", e.payload.reason));
