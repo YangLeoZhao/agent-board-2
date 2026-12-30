@@ -53,7 +53,7 @@ const post = async (p: Platform, path: string, body: unknown = {}): Promise<Answ
 const back = (p: Platform, point: RecoveryPoint, confirm = recoveryPhrase(point.seq)): Promise<Answer> => post(p, RECOVERY, { point, confirm });
 
 // The object restarts RESTART_MS after the answer: it is gone until the next request.
-const restarted = (p: Platform) => expect.poll(() => p.running(), { timeout: RESTART_MS * 5, interval: 50 }).toBeNull();
+const restarted = (p: Platform) => expect.poll(() => p.running(), { interval: 50 }).toBeNull();
 
 const migration = (p: Platform) => p.rows("SELECT MAX(version) AS v FROM schema_migrations")[0]!.v;
 const count = (p: Platform, table: string) => p.rows(`SELECT COUNT(*) AS n FROM ${table}`)[0]!.n;
