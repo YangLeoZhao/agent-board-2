@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
+import { hold, HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import type { BuildResult, JobContext, ReviewResult } from "../core/types.ts";
 import { LEAK_NOTE } from "./account.ts";
 import { main } from "./devin-main.ts";
@@ -1339,6 +1339,7 @@ test.each([
 
 test("askQuota stopped: null at once, the session ended", async () => {
   const { s, d } = await quotaStand({ detail: "working" });
+  hold(d.pollMs); // the wait between two reads: only the stop ends it
   const stop = new AbortController();
   setTimeout(() => stop.abort(), 200);
   const t0 = performance.now();

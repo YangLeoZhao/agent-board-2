@@ -3,7 +3,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
+import { HOUR_MS, STUCK_MS, waits } from "../core/test/load.ts";
 import type { LeaseGrant } from "../core/types.ts";
 import { HARD_LIMIT_GRACE_MS } from "../server/do.ts";
 import { END_MS, JOB_TEARDOWN_MS, type JobDeps, LeaseLost, runJob, START_MS } from "./job.ts";
@@ -77,8 +77,10 @@ describe("the job's own limit", () => {
     const w = await world();
     const grant = review(w, { sleep_ms: HOUR_MS }, 1);
     const m = machines(w, (n) => (n === 1 ? never() : undefined));
+    const asked = waits();
     const { r, ms } = await timedJob(deps(w, grant, m.local, new AbortController().signal));
     expect(ms).toBeLessThan(STUCK_MS);
+    expect(asked).toContain(5_000); // wall_s + endMs + teardownMs
     expect(r).toMatchObject({ failed_step: "model", verdict: null });
     expect(r.note).toMatch(/^session failed: timed out after 1 s/);
   });

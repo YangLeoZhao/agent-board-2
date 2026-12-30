@@ -3,7 +3,7 @@ import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { hold, STUCK_MS } from "../core/test/load.ts";
+import { hold, STUCK_MS, waits } from "../core/test/load.ts";
 import type { Config } from "../core/types.ts";
 import { DevinApi, type DevinJobDeps, Quota, runDevinJob } from "./devin.ts";
 import { LEAK_NOTE } from "./account.ts";
@@ -70,8 +70,10 @@ describe("the Devin job's own limit", () => {
   test("a session read that never answers reports a model failure in time", async () => {
     const { devin, d } = await stand(WORKING, 1);
     devin.get = never;
+    const asked = waits();
     const { r, ms } = await timedJob(d);
     expect(ms).toBeLessThan(STUCK_MS);
+    expect(asked).toContain(5_000); // wall_s + endMs + teardownMs
     expect(r).toMatchObject({ failed_step: "model", note: "model: step error (JOB_TIME_OVER)" });
   });
 

@@ -16,7 +16,7 @@ import type { Sandbox } from "./sandbox.ts";
 import { HttpServer, SERVER_TIMEOUTS_MS, ServerHttpError } from "./server.ts";
 import { local, nothingLeft, T, waitFor, watched, type Watch } from "./test/helpers.ts";
 import { FAKE_AGENT, world, type World } from "./test/world.ts";
-import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
+import { HOUR_MS, STUCK_MS, waits } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 
 const YES: Answers = { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "It removes the cause." };
@@ -253,6 +253,7 @@ describe("checkOnce", () => {
   }, T);
 
   test("a machine whose start hangs is ended at the limit; one that does not even end is left behind [local]", async () => {
+    const asked = waits();
     for (const ends of [true, false]) {
       const s = await stand({});
       let told = false;
@@ -269,6 +270,8 @@ describe("checkOnce", () => {
       expect(s.w.log).toContain("runner: check: its limit of 0.3 s has passed: it is ended");
       expect(probes(s.w)).toBe(0);
       expect(s.w.log.filter((l) => l.includes("goes on without waiting"))).toHaveLength(ends ? 0 : 1);
+      expect(asked).toContain(600); // wallMs + teardownMs
+      asked.splice(0);
     }
   });
 

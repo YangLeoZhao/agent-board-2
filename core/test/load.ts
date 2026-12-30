@@ -28,7 +28,8 @@ function ownTimers(): Timers {
   const t: Timers = { holds: [], lists: [], moved: new Map(), realSet, realClear }; // moved: a held wait, let go: its real timer
   globalThis.setTimeout = ((fn: (...a: unknown[]) => void, delay?: number, ...args: unknown[]) => {
     for (const list of t.lists) list.push(delay ?? 0);
-    const h = t.holds.find((h) => h.ms === delay);
+    const same = t.holds.filter((h) => h.ms === delay);
+    const h = same.find((h) => !h.released && !h.asked) ?? same.find((h) => !h.released) ?? same[0];
     if (h !== undefined) h.asked = true;
     if (h === undefined || h.released) return realSet(fn, delay, ...args);
     const handle = realSet(() => {}, 2 ** 31 - 1);
@@ -53,7 +54,8 @@ function ownTimers(): Timers {
 
 // Until the test ends, a setTimeout of exactly `ms`, a wait of the code's own, ends only when the function
 // returned is called; from then on, such a wait is as it was. A test in which the code asked for no such
-// wait fails when it ends.
+// wait fails when it ends. Of holds of one delay, a wait goes to the first not let go that has had none,
+// else to the first not let go, else to the first.
 export function hold(ms: number): () => void {
   const t = ownTimers();
   const h: Held = { ms, asked: false, released: false, waiting: new Map() };
