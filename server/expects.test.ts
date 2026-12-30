@@ -4,6 +4,7 @@
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { WINDOW_MS } from "../core/door.ts";
 import { sha } from "../core/test/fixture.ts";
+import { STUCK_MS } from "../core/test/load.ts";
 import { RUNNER_PROTOCOL, type Expect, type FaultRow, type JobRow, type TicketId } from "../core/types.ts";
 import { parseLeaseGrant } from "../runner/replies.ts";
 import { EXPECTS_RETRY_MS, asks, missingAt } from "./expects.ts";
@@ -29,23 +30,36 @@ const LACKS = `main lacks "const A" in server/a.ts, the file b.ts`;
 
 type Reply = { status: number; body: any };
 
-// Work that is out goes on: a few turns of the event loop.
-async function flush(): Promise<void> {
-  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
-}
-
 // The answer, which must come without the clock or an alarm moving.
 async function soon<T>(p: Promise<T>): Promise<T> {
-  return Promise.race([p, new Promise<never>((_, fail) => setTimeout(() => fail(new Error("not answered")), 1000))]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stuck = new Promise<never>((_, fail) => (timer = setTimeout(() => fail(new Error("not answered")), STUCK_MS)));
+  try {
+    return await Promise.race([p, stuck]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 class Line extends World {
   api!: RunnerApi;
   private asked = 0;
+  atWait = 0; // the lease requests waiting in `Factory.changed` now
+  waits = 0; // how often one has come to its wait
 
   static async open(runners = 2): Promise<Line> {
     const w = new Line();
     await w.start(runners);
+    const changed = w.factory.changed.bind(w.factory);
+    w.factory.changed = async (until) => {
+      w.atWait += 1;
+      w.waits += 1;
+      try {
+        await changed(until);
+      } finally {
+        w.atWait -= 1;
+      }
+    };
     w.api = new RunnerApi(w.factory);
     await w.send("MainObserved", w.github.main, "github");
     w.files.at.set(M0, { ...FITS });
@@ -78,10 +92,19 @@ class Line extends World {
     return parseLeaseGrant(r.body, ENV.config);
   }
 
+  // Until a lease request is at its wait, and stays there for a round: the work that is out, and one turn.
+  async still(): Promise<void> {
+    for (;;) {
+      const before = this.waits;
+      await this.factory.settled();
+      await new Promise((r) => setTimeout(r, 0));
+      if (this.atWait > 0 && this.waits === before) return;
+    }
+  }
+
   // The request's wait runs out: it is answered 204.
   async refused(reply: Promise<Reply>): Promise<void> {
-    await this.factory.settled();
-    await flush();
+    await this.still();
     this.clock.t = Math.max(this.clock.t, this.asked + LEASE_WAIT_MS);
     await this.alarm();
     expect((await reply).status).toBe(204);
@@ -126,10 +149,7 @@ async function stopped(): Promise<{ w: Line; t: TicketId }> {
   const w = await Line.open();
   w.files.at.set(M0, { "server/a.ts": "let B = 2;\n" });
   const t = await w.expecting();
-  const r = w.ask(1);
-  await w.factory.settled();
-  await flush();
-  await w.refused(r);
+  await w.refused(w.ask(1));
   expect(w.stops()).toEqual([{ ticket: t, missing: [A, B] }]);
   return { w, t };
 }
@@ -171,8 +191,7 @@ describe("as a build is leased", () => {
     const t = await w.expecting();
     const j = w.ticket(t).job_id!;
     const r = w.ask(1);
-    await w.factory.settled();
-    await flush();
+    await w.still();
     // At once: before any alarm.
     expect(w.events("LeaseGranted")).toEqual([]);
     expect(w.ticket(t)).toMatchObject({ phase: "hold", approved: false, work_used: 0, env_used: 0, job_id: null });
@@ -308,8 +327,7 @@ describe("the reading runs beside the lease requests", () => {
     expect((await w.leased(1)).job).toBe(w.ticket(y).job_id);
     w.clock.t = failed + EXPECTS_RETRY_MS - 1;
     const r = w.ask(2);
-    await w.factory.settled();
-    await flush();
+    await w.still();
     expect(w.files.calls).toHaveLength(1);
     w.clock.t = failed + EXPECTS_RETRY_MS;
     await w.alarm();
@@ -328,8 +346,7 @@ describe("the reading runs beside the lease requests", () => {
       const at = failed + minutes * EXPECTS_RETRY_MS;
       w.clock.t = at - 1;
       const r = w.ask(1);
-      await w.factory.settled();
-      await flush();
+      await w.still();
       expect(w.files.calls).toHaveLength(i + 1);
       w.clock.t = at;
       await w.alarm();
@@ -372,8 +389,7 @@ describe("the reading runs beside the lease requests", () => {
     const g2 = gate();
     w.files.gate = g2.promise;
     g1.open();
-    await vi.waitFor(() => expect(w.read()).toEqual([M0, M1]));
-    await flush();
+    await vi.waitFor(() => expect(w.read()).toEqual([M0, M1])); // the old reading was judged before the new began
     expect(w.stops()).toEqual([]);
     expect(w.ticket(x).phase).toBe("build");
     g2.open();
@@ -414,8 +430,10 @@ describe("the reading runs beside the lease requests", () => {
     const second = w.ticket(x).job_id!;
     expect(second).not.toBe(first);
     await vi.waitFor(() => expect(w.files.calls).toHaveLength(2)); // the new job's own reading
+    await vi.waitFor(() => expect(w.atWait).toBe(1));
+    const waits = w.waits;
     g1.open();
-    await flush();
+    await vi.waitFor(() => expect(w.waits).toBeGreaterThan(waits)); // the end of the first reading sends the request to look again
     expect(w.stops()).toEqual([]);
     expect(w.ticket(x)).toMatchObject({ phase: "build", job_id: second });
     g2.open();
