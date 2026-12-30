@@ -18,5 +18,5 @@ registerScenarioGroup([], (getStack) => {
     expect(stack.lines.filter((l) => l.endsWith(`runner: P${proposal}: answered: veto`))).toHaveLength(1);
     await eventually("the alert", told(parent, "was refused by a checker"), stack.patienceMs);
     expect((await o.ticket(parent)).phase).toBe("parked");
-  }, 240_000);
+  });
 });

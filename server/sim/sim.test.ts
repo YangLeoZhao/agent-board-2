@@ -33,7 +33,7 @@ describe("simulation harness", () => {
     const a = await runSeed(42);
     const b = await runSeed(42);
     expect(b).toEqual(a);
-  }, 120_000);
+  });
 
   // A ticket merged on two approvals: the seat `claude`'s and the reviewer's, of its head, under its current approval.
   const twoApprovals = (db: Sql): number => db.exec(`SELECT 1 FROM tickets t WHERE t.phase = 'merged' AND (SELECT count(DISTINCT j.seat) FROM jobs j
@@ -55,7 +55,7 @@ describe("simulation harness", () => {
     expect(await outsideKeys(1)).toEqual([]);
     expect(await outsideKeys(2)).toEqual([]);
     expect(await outsideKeys(8)).not.toEqual([]);
-  }, 300_000);
+  });
 
   it("deterministic Rng uses no Math.random() or Date.now() in server/sim/", () => {
     const r1 = new Rng(12345);

@@ -29,7 +29,7 @@ export function registerScenarioGroup(ids: readonly string[], extra?: (getStack:
     made.tickets = 0;
     stack = await LocalStack.start();
     start = await snapshotOf(stack.owner);
-  }, 60_000);
+  });
   afterAll(async () => {
     await stack?.close();
   });
@@ -40,7 +40,7 @@ export function registerScenarioGroup(ids: readonly string[], extra?: (getStack:
     test(`§${s.id} ${s.title}`, async () => {
       counted.asserts = 0;
       try {
-        await runnerOnline(stack);
+        await runnerOnline(stack, stack.patienceMs);
         await s.run(stack);
       } catch (e) {
         const gh = stack.gh.requests.slice(-40).map((r) => `${r.method} ${r.path} (${r.who})`).join("\n");
@@ -48,12 +48,18 @@ export function registerScenarioGroup(ids: readonly string[], extra?: (getStack:
       }
       expect(counted.asserts, "the assertions this scenario declares").toBe(s.asserts);
       if (s.id === "6.5") expect(stack.lines.some((l) => l.includes("asked again at the person's head")), "the review accepted the person's push").toBe(true);
-    }, 120_000);
+    });
   }
 
   test("the events of every run above, saved as main.ts saves them, replay to the same end state", async () => {
-    const end = await snapshotOf(stack.owner);
-    expect(logged(await snapshotOf(stack.owner, 7))).toEqual(logged(end)); // read in pages, the same snapshot
+    // Two reads are compared only when no event came between them: a third read still at `end`'s seq.
+    let end = await snapshotOf(stack.owner);
+    let paged = await snapshotOf(stack.owner, 7);
+    while ((await snapshotOf(stack.owner)).seq !== end.seq) {
+      end = await snapshotOf(stack.owner);
+      paged = await snapshotOf(stack.owner, 7);
+    }
+    expect(logged(paged)).toEqual(logged(end)); // read in pages, the same snapshot
     const r = replays(envFor(stack.configText), start, JSON.parse(JSON.stringify(end)));
     expect(r.tickets).toBe(made.tickets); // every ticket the scenarios made, and only those
   });

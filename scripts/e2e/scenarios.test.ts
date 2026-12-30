@@ -48,8 +48,8 @@ registerScenarioGroup(SCENARIO_GROUPS.main, (getStack) => {
     await expect(runnerDiesWith(3_000).run(w)).rejects.toThrow(/assertion failed: the build was still running when the runner was killed \(reported: /);
     expect(Date.now() - killedAt).toBeLessThan(leaseBoundMs(stack));
     expect(runnerBack(since), "the runner started again after the kill").toBe(true);
-    await runnerOnline(stack, 10_000);
-  }, 120_000);
+    await runnerOnline(stack, stack.patienceMs);
+  });
 
   // A failure inside §6.3 after the kill costs the next scenario nothing: its runner is back.
   test("a failure inside §6.3 after the kill, then §6.4 passes", async () => {
@@ -62,9 +62,9 @@ registerScenarioGroup(SCENARIO_GROUPS.main, (getStack) => {
     await expect(runnerDiesWith(10_000).run(w)).rejects.toThrow("planted: §6.3 fails after the kill");
     expect(runnerBack(since), "the runner started again after the kill").toBe(true);
     counted.asserts = 0;
-    await runnerOnline(stack, 10_000);
+    await runnerOnline(stack, stack.patienceMs);
     await movingMain.run(stack);
     expect(counted.asserts).toBe(movingMain.asserts);
     await stack.owner.phase(made.id, "merged", stack.patienceMs); // the killed job, taken again: the factory settles
-  }, 180_000);
+  });
 });

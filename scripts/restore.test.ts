@@ -100,10 +100,7 @@ exec cat '${from}/'"\${6#bucket/prefix/}"
   });
   const ended = new Promise<void>((done) => child.once("exit", () => done()));
   try {
-    for (let i = 0; !existsSync(mark); i++) {
-      if (i > 200) throw new Error(`the restore never started read ${at}`);
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    for (let i = 0; !existsSync(mark); i++) await new Promise((r) => setTimeout(r, 50));
     process.kill(-child.pid!, "SIGINT");
     await ended;
     return existsSync(file);

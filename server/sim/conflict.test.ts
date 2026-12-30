@@ -28,4 +28,4 @@ test("a PR that opens conflicting and gets no CI run is rebuilt and merged, not 
   }
   expect(timeouts).toBeGreaterThanOrEqual(20);
   expect(rebuilt).toBe(timeouts); // each timeout led to one rebuild
-}, 120_000);
+});

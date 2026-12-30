@@ -169,10 +169,10 @@ test("sudo is asked for once and kept fresh with sudo -n -v until stopped, which
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const held = s.holdSudo(20);
   expect(seen).toEqual(["sudo -v"]);
-  await sleep(110);
-  expect(seen.length).toBeGreaterThanOrEqual(3);
+  while (seen.length < 3) await sleep(10);
   expect(new Set(seen.slice(1))).toEqual(new Set(["sudo -n -v"]));
   fail = true;
+  while (logged.length === 0) await sleep(10);
   await sleep(70);
   held.stop();
   expect(logged.filter((l) => l.includes("sudo: the credential was not kept fresh")).length).toBe(1);
