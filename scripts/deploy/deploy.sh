@@ -10,7 +10,7 @@
 #   scripts/deploy/deploy.sh bucket          creates the R2 bucket for the export (R2: within the free tier)
 #   scripts/deploy/deploy.sh webhook-secret  makes the webhook secret and stores it (free)
 #   scripts/deploy/deploy.sh deploy          deploys the factory Worker
-#   scripts/deploy/deploy.sh rollout         full paired rollout (preflight, halt, drain, deploy, runner, verify, resume)
+#   scripts/deploy/deploy.sh rollout         full paired rollout (preflight, halt, drain, deploy, runner, verify, resume unless main is red)
 #   scripts/deploy/deploy.sh rollback [--point <file>] [--install-by-hand] [--database] [--without-undo] | rollback --undo [--install-by-hand]
 #   scripts/deploy/deploy.sh drill [--delete]  proves the way back on agent-board-2-drill, a Worker of its own, then deletes it
 #   scripts/deploy/deploy.sh worker-secrets  sets the owner's token hash (the command line's sign-in)
@@ -21,7 +21,8 @@
 # Paired rollout: run `scripts/deploy/deploy.sh rollout [--commit <sha>] [--by <name>] [--install-by-hand] [--without-recovery-point]`.
 # It checks preconditions before changing anything, halts, waits for leased jobs, saves a recovery point
 # (scripts/deploy/point.ts: or stops, unless --without-recovery-point), deploys the Worker,
-# installs or waits for every enabled runner, verifies commit/runners/faults/migrations, and resumes.
+# installs or waits for every enabled runner, verifies commit/runners/faults/migrations, and resumes unless main is red
+# (scripts/factory resume unless-red): on a red main the factory stays halted, and resumes by itself once main is green.
 # A key that may neither review nor build (runner-add --can propose or check) runs no commit: it is not waited for.
 # Step 7 also reinstalls the Devin adapter (install.sh --devin) and every runner installed by name
 # (install.sh --name N) where its service is installed.
@@ -357,6 +358,7 @@ EOF
         if (!f || typeof f !== "object") fail("GET /factory missing factory object");
         let haltedByUs = 0;
         if (f.halted) {
+          if (f.halt_reason === "baseline") fail("factory is already halted because main is red; run rollout once main is green: the factory then resumes by itself");
           if (f.halt_reason !== "owner" || f.halt_seq == null) {
             fail(`factory is already halted (reason: ${f.halt_reason ?? "unknown"}); resolve it before running rollout`);
           }
@@ -365,7 +367,7 @@ EOF
           try { haltNote = ev[0] ? JSON.parse(ev[0].payload).note ?? null : null; } catch {}
           if (haltNote !== note) {
             if (typeof haltNote === "string" && haltNote.startsWith("rollout ")) {
-              fail(`factory is already halted by an earlier rollout (note: ${JSON.stringify(haltNote)}); check its status and run \`scripts/factory resume\` before starting a new rollout`);
+              fail(`factory is already halted by an earlier rollout (note: ${JSON.stringify(haltNote)}); check its status and run \`scripts/factory resume unless-red\` before starting a new rollout`);
             }
             fail(`factory is already halted by someone else (note: ${JSON.stringify(haltNote)}); will not take over or resume another halt`);
           }
@@ -393,7 +395,7 @@ EOF
             }
             lines.push("Two ways out: wait for them to finish, or stop them (`scripts/factory stop <id>`).");
             if (haltedByUs === 1) {
-              console.error(`deploy.sh: rollout refused (the factory remains halted; undo with \`scripts/factory resume\`): ${lines.join("\n")}`);
+              console.error(`deploy.sh: rollout refused (the factory remains halted; undo with \`scripts/factory resume unless-red\`): ${lines.join("\n")}`);
               process.exit(1);
             }
             fail(lines.join("\n"));
@@ -788,14 +790,15 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
     ') || exit 1
     IFS=$'\t' read -r db_migration runner_summary <<<"$verify_out"
 
-    # Step 9: Resume, confirm unhalted + fresh tick, print summary.
+    # Step 9: Resume unless main is red, in one step on the server; confirm unhalted, or halted because main is red,
+    # + fresh tick, print summary.
     echo "deploy.sh: rollout step 9/9: resuming factory"
     if [[ $resumed -eq 1 ]]; then
       echo "deploy.sh: rollout step 9/9: already resumed by an earlier run, skipping"
     else
-      factory_call 9 resume
+      factory_call 9 resume unless-red
     fi
-    FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE TICK_FRESH_MS=$tick_fresh_ms node -e '
+    main_red=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE TICK_FRESH_MS=$tick_fresh_ms node -e '
       const { readFileSync } = require("node:fs");
       '"$answers"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
@@ -805,17 +808,21 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
         const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`GET /factory answered HTTP ${res.status}`);
         const f = factoryOf(await res.json()).factory;
-        if (f?.halted) throw new Error("factory is still halted after resume");
+        // Halted because main is red, at the resume or just after it: the factory ends that halt by itself. Any other halt fails.
+        const red = f.halted && f.halt_reason === "baseline";
+        if (f.halted && !red) throw new Error("factory is still halted after resume");
         if (typeof f?.tick_at !== "number" || Date.now() - f.tick_at > freshMs) {
           throw new Error(`factory tick_at is stale (${f?.tick_at ?? "none"})`);
         }
+        process.stdout.write(red ? "1" : "0");
       })().catch((e) => {
         console.error(`deploy.sh: rollout step 9/9 post-resume check failed: ${e.message}`);
         process.exit(1);
       });
-    ' || exit 1
+    ') || exit 1
     elapsed=$(($(date +%s) - rollout_start))
     echo "deploy.sh: rollout complete — commit ${head} (${head:0:7}), migration ${db_migration}, runners: ${runner_summary}, elapsed ${elapsed}s"
+    [[ $main_red != 1 ]] || echo "deploy.sh: rollout: main is red: the factory stays halted, and resumes by itself once main is green; there is nothing left to run"
     ;;
   rollback)
     shift

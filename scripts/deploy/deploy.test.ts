@@ -500,6 +500,10 @@ describe("deploy.sh rollout (#339)", () => {
     halt_reason: string | null;
     halt_seq: number | null;
     halt_note: string | null;
+    main_red: boolean; // main was read red, and not green since (core/halt.ts)
+    // The factory reads main's checks, as core/halt.ts Read and Go: red halts a factory not halted, because main is
+    // red; green ends that halt, and no other.
+    readMain: (ci: "pass" | "fail") => void;
     tick_at: number;
     jobs: FakeJob[];
     tickets: FakeTicket[];
@@ -510,6 +514,7 @@ describe("deploy.sh rollout (#339)", () => {
     hangTaken?: boolean; // ... though it is carried out
     onDeploy?: (state: FakeState) => void;
     onHalt?: (state: FakeState) => void;
+    onResume?: (state: FakeState) => void; // after a resume was taken, before it is answered
     onSqlLeasedPoll?: (poll: number, state: FakeState) => void;
     failLeased?: (poll: number) => boolean; // true: that query for leased jobs is answered HTTP 503
     onFactoryPoll?: (poll: number, state: FakeState) => void;
@@ -538,7 +543,7 @@ describe("deploy.sh rollout (#339)", () => {
 
   async function withRolloutFactory(
     init: Partial<FakeState>,
-    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number; sudo: string[]; order: string[]; pid: number; refreshes: number[] }) => Promise<void>,
+    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; resumeBodies: unknown[]; deploys: number; sudo: string[]; order: string[]; pid: number; refreshes: number[] }) => Promise<void>,
   ) {
     const { createServer } = await import("node:http");
     const now = Date.now();
@@ -549,6 +554,8 @@ describe("deploy.sh rollout (#339)", () => {
       halt_reason: null,
       halt_seq: null,
       halt_note: null,
+      main_red: false,
+      readMain: () => {},
       tick_at: now,
       jobs: [],
       tickets: [],
@@ -564,10 +571,21 @@ describe("deploy.sh rollout (#339)", () => {
       events.set(state.halt_seq, { payload: JSON.stringify({ reason: state.halt_reason, note: state.halt_note }) });
       seq = Math.max(seq, state.halt_seq);
     }
+    state.readMain = (ci) => {
+      state.main_red = ci === "fail";
+      if (ci === "fail" && !state.halted) {
+        seq++;
+        Object.assign(state, { halted: true, halt_reason: "baseline", halt_seq: seq, halt_note: null });
+        events.set(seq, { payload: JSON.stringify({ reason: "baseline" }) });
+      } else if (ci === "pass" && state.halted && state.halt_reason === "baseline") {
+        seq++;
+        Object.assign(state, { halted: false, halt_reason: null, halt_seq: null, halt_note: null, tick_at: Date.now() });
+      }
+    };
     const seenKeys = new Map<string, string>();
     // order: the halts and the fake sudo's calls, in the order they came; "ask sudo ..." when sudo asked for the password.
     // pid: the process that ran sudo -v (deploy.sh). refreshes: when each sudo -n -v began, in ms (0 or NaN: not known).
-    const log = { halts: [] as string[], resumes: 0, deploys: 0, sudo: [] as string[], order: [] as string[], pid: 0, refreshes: [] as number[] };
+    const log = { halts: [] as string[], resumes: 0, resumeBodies: [] as unknown[], deploys: 0, sudo: [] as string[], order: [] as string[], pid: 0, refreshes: [] as number[] };
     let leasedPolls = 0;
     let factoryPolls = 0;
 
@@ -600,6 +618,7 @@ describe("deploy.sh rollout (#339)", () => {
             halted: state.halted,
             halt_reason: state.halt_reason,
             halt_seq: state.halt_seq,
+            main_red: state.main_red,
             config_hash: state.config_hash,
             tick_at: state.tick_at,
           },
@@ -635,7 +654,10 @@ describe("deploy.sh rollout (#339)", () => {
         const note = body.note ?? null;
         log.halts.push(note ?? "");
         log.order.push("halt");
-        if (!state.halted) {
+        // As core/step.ts: a factory halted because main is red becomes the owner's, from this event (core/halt.ts Press);
+        // any other halt stays as it is. Either way the server answers that it was already halted.
+        const already = state.halted;
+        if (!state.halted || state.halt_reason === "baseline") {
           seq++;
           state.halted = true;
           state.halt_reason = "owner";
@@ -645,7 +667,7 @@ describe("deploy.sh rollout (#339)", () => {
         }
         state.onHalt?.(state);
         if (state.hang === "halt") return;
-        const out = JSON.stringify({ seq });
+        const out = JSON.stringify(already ? { seq, already: "the factory was already halted: it stays halted until you resume it" } : { seq });
         if (key) seenKeys.set(key, out);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(out);
@@ -658,17 +680,33 @@ describe("deploy.sh rollout (#339)", () => {
           res.end(seenKeys.get(key)!);
           return;
         }
+        const body = JSON.parse(await readBody(req) || "{}") as { unless_red?: boolean };
         log.resumes++;
+        log.resumeBodies.push(body);
         seq++;
-        state.halted = false;
-        state.halt_reason = null;
-        state.halt_seq = null;
-        state.halt_note = null;
-        state.tick_at = Date.now();
+        // As core/step.ts: a resume with no halt to end is refused. Unless main is red, only the owner's halt, and over a
+        // red main it becomes a halt because main is red, from this event (core/halt.ts ResumeUnlessRed).
+        const unlessRed = body.unless_red === true;
+        let status = 200;
+        let out: string;
+        if (!state.halted || (unlessRed && state.halt_reason !== "owner")) {
+          status = 409;
+          out = JSON.stringify({ seq, rejected: "not-enabled", why: null });
+        } else if (unlessRed && state.main_red) {
+          Object.assign(state, { halt_reason: "baseline", halt_seq: seq, halt_note: null });
+          out = JSON.stringify({ seq, halted: "main is red: the factory stays halted, and resumes by itself once main is green" });
+        } else {
+          state.halted = false;
+          state.halt_reason = null;
+          state.halt_seq = null;
+          state.halt_note = null;
+          state.tick_at = Date.now();
+          out = JSON.stringify({ seq });
+        }
+        if (status === 200) state.onResume?.(state);
         if (state.hang === "resume") return;
-        const out = JSON.stringify({ seq });
         if (key) seenKeys.set(key, out);
-        res.writeHead(200, { "content-type": "application/json" });
+        res.writeHead(status, { "content-type": "application/json" });
         res.end(out);
         return;
       }
@@ -2315,6 +2353,119 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(r.status).toBe(1);
       expect(r.stderr).toContain(`rollout stopped at step 8/9: the answer has no list of ${list}; the factory remains halted`);
       expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  // T417: step 9 resumes unless main is red, in one step on the server (scripts/factory resume unless-red). Main red,
+  // the rollout is complete: the factory stays halted, and resumes by itself once main is green.
+  const RED = "deploy.sh: rollout: main is red: the factory stays halted, and resumes by itself once main is green; there is nothing left to run\n";
+  const UNLESS_RED = { unless_red: true };
+  const NOTE = `rollout ${NEW_COMMIT.slice(0, 7)} by tester`;
+  test.each<[string, () => Partial<FakeState>]>([
+    // After the first check has read the factory not halted: the rollout's halt takes over the red main's.
+    ["between the first check and the halt", () => ({
+      onDeploy: fullDeploy,
+      answer: (what, body, s) => { if (what === "GET /factory" && !s.halted && !s.main_red) s.readMain("fail"); return body; },
+    })],
+    ["while it drains", () => ({
+      jobs: [{ id: 61, ticket_id: 121, kind: "build", state: "leased" }],
+      onSqlLeasedPoll: (poll, s) => { if (poll === 1) s.readMain("fail"); else s.jobs = []; },
+      onDeploy: fullDeploy,
+    })],
+    ["as it deploys", () => ({ onDeploy: (s) => { fullDeploy(s); s.readMain("fail"); } })],
+    ["just after the resume", () => ({ onDeploy: fullDeploy, onResume: (s) => s.readMain("fail") })],
+  ])("main turns red %s: the rollout is complete, and the factory stays halted because main is red", async (_name, init) => {
+    await withRolloutFactory(init(), async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("deploy.sh: rollout complete — commit");
+      expect(r.stdout.endsWith(RED)).toBe(true);
+      expect(log.halts).toEqual([NOTE]);
+      expect(log.deploys).toBe(1);
+      expect(log.resumeBodies).toEqual([UNLESS_RED]);
+      expect(state).toMatchObject({ halted: true, halt_reason: "baseline", main_red: true });
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("main red and green again before the end: the rollout resumes the factory, as on a green main", async () => {
+    await withRolloutFactory({
+      jobs: [{ id: 62, ticket_id: 122, kind: "build", state: "leased" }],
+      onSqlLeasedPoll: (poll, s) => { if (poll === 1) s.readMain("fail"); else s.jobs = []; },
+      onDeploy: (s) => { fullDeploy(s); s.readMain("pass"); },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+      expect(r.stdout).toMatch(/deploy\.sh: rollout complete — commit [^\n]*\n$/);
+      expect(r.stdout).not.toContain("main is red");
+      expect(log.resumeBodies).toEqual([UNLESS_RED]);
+      expect(state).toMatchObject({ halted: false, main_red: false });
+    });
+  });
+
+  test("stopped half way with main red: a second run completes, the factory halted because main is red; a third is refused", async () => {
+    await withRolloutFactory({ onDeploy: (s) => { fullDeploy(s); s.readMain("fail"); } }, async (url, state, log) => {
+      const first = await runRollout(url, { extraEnv: { WRANGLER_EXIT: "1" } });
+      expect(first.status).toBe(1);
+      expect(first.stderr).toContain("rollout stopped at step 6/9: the Worker deploy failed; the factory remains halted");
+      expect(state).toMatchObject({ halted: true, halt_reason: "owner", main_red: true });
+      expect(log.resumes).toBe(0);
+
+      const second = await runRollout(url);
+      expect(second.stderr).toBe("");
+      expect(second.status).toBe(0);
+      expect(second.stdout).toContain("step 4/9: already halted");
+      expect(second.stdout.endsWith(RED)).toBe(true);
+      expect(log.resumeBodies).toEqual([UNLESS_RED]);
+      expect(state).toMatchObject({ halted: true, halt_reason: "baseline" });
+
+      const third = await runRollout(url);
+      expect(third.status).toBe(1);
+      expect(third.stderr).toBe("deploy.sh: rollout refused (nothing changed): factory is already halted because main is red; run rollout once main is green: the factory then resumes by itself\n");
+      expect(log.halts).toEqual([NOTE]);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state).toMatchObject({ halted: true, halt_reason: "baseline" });
+    });
+  });
+
+  test.each<[string, (s: FakeState) => void, string]>([
+    ["by the owner", (s) => Object.assign(s, { halted: true, halt_reason: "owner", halt_seq: 500, halt_note: "investigating incident" }), "owner"],
+    ["for a broken invariant", (s) => Object.assign(s, { halted: true, halt_reason: "invariant", halt_seq: 500, halt_note: null }), "invariant"],
+  ])("step 9: halted %s just after the resume: fails, as before", async (_name, halt, reason) => {
+    await withRolloutFactory({ onDeploy: fullDeploy, onResume: halt }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("rollout step 9/9 post-resume check failed: factory is still halted after resume");
+      expect(r.stdout).not.toContain("rollout complete");
+      expect(log.resumeBodies).toEqual([UNLESS_RED]);
+      expect(state).toMatchObject({ halted: true, halt_reason: reason });
+    });
+  });
+
+  test("an earlier rollout's halt: the refusal names scripts/factory resume unless-red", async () => {
+    await withRolloutFactory({ halted: true, halt_reason: "owner", halt_seq: 50, halt_note: "rollout 1111111 by someone" }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("factory is already halted by an earlier rollout (note: \"rollout 1111111 by someone\"); check its status and run `scripts/factory resume unless-red` before starting a new rollout");
+      expect(log).toMatchObject({ halts: [], deploys: 0, resumes: 0 });
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  test("this rollout's own halt, refused on a config change: says to undo it with scripts/factory resume unless-red", async () => {
+    await withRolloutFactory({
+      config_hash: DIFFERENT_CONFIG_HASH,
+      halted: true, halt_reason: "owner", halt_seq: 50, halt_note: NOTE,
+      jobs: [{ id: 63, ticket_id: 123, kind: "build", state: "queued" }],
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("rollout refused (the factory remains halted; undo with `scripts/factory resume unless-red`)");
+      expect(log).toMatchObject({ halts: [], deploys: 0, resumes: 0 });
       expect(state.halted).toBe(true);
     });
   });
