@@ -15,6 +15,7 @@ import { Platform } from "../../server/test/platform.ts";
 import { parseToml, type Toml } from "../../server/test/toml.ts";
 import { ROOT, modules } from "../../server/test/workerd.ts";
 import { NAME, drill, drillToml, npxWrangler, type Wrangler } from "./drill.ts";
+import { RUNS_OUT_S, WAIT_S } from "./test/back.ts";
 import { serve, type Served } from "./test/serve.ts";
 
 const LIVE = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
@@ -82,8 +83,8 @@ beforeEach(() => {
   saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
   tmp = mkdtempSync(join(tmpdir(), "drill-test-"));
   Object.assign(process.env, {
-    TMPDIR: tmp, DEPLOY_WAIT_S: "1", ROLLOUT_POLL_S: "0.02", ROLLOUT_RUNNER_WAIT_S: "0.35", ROLLBACK_DEAD_S: "0.1",
-    ROLLBACK_LEASE_S: "0.6", ROLLBACK_DATABASE_S: "2.5", ROLLBACK_RUNNER_S: "0.2",
+    TMPDIR: tmp, DEPLOY_WAIT_S: WAIT_S, ROLLOUT_POLL_S: "0.02", ROLLOUT_RUNNER_WAIT_S: WAIT_S, ROLLBACK_DEAD_S: "0.1",
+    ROLLBACK_LEASE_S: WAIT_S, ROLLBACK_DATABASE_S: WAIT_S, ROLLBACK_RUNNER_S: RUNS_OUT_S,
   });
 });
 
@@ -155,6 +156,7 @@ test("passes", async () => {
 });
 
 test("a platform that does not go back: it stops, and leaves its Worker", async () => {
+  process.env.ROLLBACK_DATABASE_S = RUNS_OUT_S;
   const s = await stand();
   s.platform.forgetRestores = true;
   route({ [DRILL_HOST]: s.served.url });
@@ -170,6 +172,7 @@ test("a platform that does not go back: it stops, and leaves its Worker", async 
 });
 
 test("an address that does not answer with the drill's own commit: no command is sent", async () => {
+  process.env.DEPLOY_WAIT_S = RUNS_OUT_S;
   const s = await stand();
   s.ignoreCommit = true;
   route({ [DRILL_HOST]: s.served.url });

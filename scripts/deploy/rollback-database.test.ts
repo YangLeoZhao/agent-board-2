@@ -5,7 +5,7 @@ import { LATEST_MIGRATION } from "../../server/migrations.ts";
 import { RECOVERY } from "../../server/recovery.ts";
 import { readPoint } from "./point.ts";
 import { readUndo, undoFile } from "./rollback.ts";
-import { Back, DEAD, HEADERS, INSTALL, NEW, OLD, PHRASE } from "./test/back.ts";
+import { Back, DEAD, HEADERS, INSTALL, NEW, OLD, PHRASE, RUNS_OUT_S } from "./test/back.ts";
 
 const opened: Back[] = [];
 afterEach(async () => {
@@ -63,7 +63,7 @@ test("what the returned database says of a runner is old", async () => {
       b.report("speaks");
     }
   };
-  const r = await b.run({ input: phrase });
+  const r = await b.run({ input: phrase, env: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
   expect(r.status, r.out + r.err).toBe(1);
   expect(r.out).toContain("Runners behind: silent(aaaa");
   expect(r.out).toMatch(/Runners behind: [^\n]*still-new\(bbbb/);
@@ -252,7 +252,7 @@ test.each([false, true])("a dead Worker's way back that did not arrive, then onc
   b.dead = true;
   const input = changed ? `${DEAD}\n${phrase}` : DEAD;
   b.arrive = false;
-  const lost = await b.run({ input });
+  const lost = await b.run({ input, env: { DEPLOY_WAIT_S: RUNS_OUT_S } });
   expect(lost.status, lost.out + lost.err).toBe(1);
   expect(lost.err).toContain("did not arrive");
   expect(existsSync(undoFile(b.file))).toBe(false);

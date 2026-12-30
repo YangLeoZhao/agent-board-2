@@ -12,6 +12,10 @@ import type { RecoveryStatus } from "../../server/recovery.ts";
 import { defaultAnHour, HOUR_MS, STUCK_MS } from "../../core/test/load.ts";
 import { readPoint } from "./point.ts";
 
+// A wait a test sees met has room; one it sees run out leaves time for the reads before its end.
+const WAIT_S = "250";
+const RUNS_OUT_S = "3";
+
 // As the Worker does (server/owner.ts): a POST /factory/sql without a valid Idempotency-Key or a JSON
 // content type is answered 400. True when it answered.
 function refusedSql(req: IncomingMessage, res: ServerResponse): boolean {
@@ -269,7 +273,7 @@ exit "\${WRANGLER_EXIT:-0}"
         PATH: `${dir}:${process.env.PATH}`,
         HOME: dir,
         FACTORY_TOKEN_FILE: tokenFile,
-        DEPLOY_WAIT_S: "1",
+        DEPLOY_WAIT_S: WAIT_S,
         DEPLOY_POLL_S: "0.05",
         ...extraEnv,
       });
@@ -291,7 +295,7 @@ exit "\${WRANGLER_EXIT:-0}"
 
   test("stops with a clear message when /factory never switches to the deployed commit", async () => {
     await withFakeFactory([OLD_COMMIT], async (url) => {
-      const r = await runDeploy(url, { DEPLOY_WAIT_S: "0.15", DEPLOY_POLL_S: "0.03" });
+      const r = await runDeploy(url, { DEPLOY_WAIT_S: RUNS_OUT_S, DEPLOY_POLL_S: "0.03" });
       expect(r.status).toBe(75);
       expect(r.stderr).toContain(`the object still runs ${OLD_COMMIT}; wait and read again, do not deploy twice`);
     });
@@ -374,7 +378,7 @@ exit "\${WRANGLER_EXIT:-0}"
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const port = (server.address() as { port: number }).port;
     try {
-      const r = await runDeploy(`http://127.0.0.1:${port}`, { DEPLOY_WAIT_S: "8", DEPLOY_CALL_S: "0.3" });
+      const r = await runDeploy(`http://127.0.0.1:${port}`, { DEPLOY_WAIT_S: WAIT_S, DEPLOY_CALL_S: RUNS_OUT_S, ...defaultAnHour(15_000) });
       expect(r.status).toBe(0);
       expect(r.stdout).toContain(`deploy.sh: object now runs commit ${NEW_COMMIT}`);
       expect(r.stderr).not.toContain("the object still runs");
@@ -888,10 +892,10 @@ s=0; PATH='${process.env.PATH}' ${ps} "$@" || s=$?; /bin/sleep 0.5; exit $s
             HOME: dir,
             FACTORY_URL: url,
             FACTORY_TOKEN_FILE: tokenFile,
-            DEPLOY_WAIT_S: "0.4",
+            DEPLOY_WAIT_S: WAIT_S,
             DEPLOY_POLL_S: "0.03",
-            ROLLOUT_DRAIN_WAIT_S: "0.4",
-            ROLLOUT_RUNNER_WAIT_S: "0.4",
+            ROLLOUT_DRAIN_WAIT_S: WAIT_S,
+            ROLLOUT_RUNNER_WAIT_S: WAIT_S,
             ROLLOUT_POLL_S: "0.03",
             ROLLOUT_DEVIN_PLIST: devinPlist,
             ROLLOUT_LAUNCHD_DIR: launchdDir,
@@ -1016,7 +1020,7 @@ s=0; PATH='${process.env.PATH}' ${ps} "$@" || s=$?; /bin/sleep 0.5; exit $s
       config_hash: LOCAL_CONFIG_HASH,
       onDeploy: () => { /* commit stays OLD_COMMIT */ },
     }, async (url, state, log) => {
-      const r = await runRollout(url);
+      const r = await runRollout(url, { extraEnv: { DEPLOY_WAIT_S: RUNS_OUT_S } });
       expect(r.status).toBe(1);
       expect(r.stderr).toContain("step 6/9");
       expect(r.stderr).toContain(NEW_COMMIT);
@@ -1047,7 +1051,7 @@ s=0; PATH='${process.env.PATH}' ${ps} "$@" || s=$?; /bin/sleep 0.5; exit $s
       config_hash: LOCAL_CONFIG_HASH,
       onDeploy: (s) => { s.commit = NEW_COMMIT; },
     }, async (url, state, log) => {
-      const r = await runRollout(url);
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
       expect(r.status).toBe(1);
       expect(r.stdout).toContain("sudo scripts/runner-service/install.sh");
       expect(r.stderr).toContain("step 7/9");
@@ -1073,7 +1077,7 @@ s=0; PATH='${process.env.PATH}' ${ps} "$@" || s=$?; /bin/sleep 0.5; exit $s
         // Behind when step 7 looks, on the commit a few polls later.
         onFactoryPoll: (_n, s) => { if (s.commit === NEW_COMMIT && ++after >= 4) s.runners[0] = mac(NEW_COMMIT); },
       }, async (url, state, log) => {
-        const r = await runRollout(url, { extraEnv: { ROLLOUT_RUNNER_WAIT_S: "3" } });
+        const r = await runRollout(url);
         expect(r.stderr).toBe("");
         expect(r.status).toBe(0);
         expect(r.stdout).toContain(`runners behind (leo-mac(${OLD_COMMIT}));`);
@@ -1108,7 +1112,7 @@ s=0; PATH='${process.env.PATH}' ${ps} "$@" || s=$?; /bin/sleep 0.5; exit $s
         runners: [mac(OLD_COMMIT), { ...mac(OLD_COMMIT), id: 2, name: "behind", can: [can] }],
         onDeploy: (s) => { s.commit = NEW_COMMIT; s.runners[0] = mac(NEW_COMMIT); },
       }, async (url, state) => {
-        const r = await runRollout(url);
+        const r = await runRollout(url, { extraEnv: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
         expect(r.status).toBe(1);
         expect(r.stderr).toContain(`timed out waiting for runners (behind(${OLD_COMMIT}))`);
         expect(state.halted).toBe(true);
@@ -1186,7 +1190,7 @@ Disabling cannot be undone: to bring the adapter back, register it under a new n
 
   test("step 7 by hand names the Devin adapter's default plist path (#356)", async () => {
     await withRolloutFactory(twoServices(), async (url) => {
-      const r = await runRollout(url, { extraEnv: { ROLLOUT_DEVIN_PLIST: "" } });
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_DEVIN_PLIST: "", ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
       expect(r.stdout).toContain("only on a host where the Devin adapter is installed (/Library/LaunchDaemons/com.agentboard2.devin.plist exists):");
     });
   });
@@ -1271,7 +1275,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
 
   test("step 7 by hand names the named runners' command and their default plist path (#370)", async () => {
     await withRolloutFactory(twoServices(), async (url, _state, log) => {
-      const r = await runRollout(url, { extraEnv: { ROLLOUT_LAUNCHD_DIR: "" }, launchd: [PLIST("jessie")] });
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_LAUNCHD_DIR: "", ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S }, launchd: [PLIST("jessie")] });
       expect(log.sudo).toEqual([]);
       expect(r.stdout).toContain(`and, for each runner installed by name N on a host (/Library/LaunchDaemons/com.agentboard2.runner-N.plist exists):\n  sudo ${MAIN} --name N\n`);
     });
@@ -1311,7 +1315,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       onSqlLeasedPoll: (_poll, s) => { if (order.filter((o) => o === "sudo -n -v").length >= 4) s.jobs = []; },
     }, async (url, state, log) => {
       order = log.order;
-      const r = await runRollout(url, { tty: true, devinPlist: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_DRAIN_WAIT_S: "15" } });
+      const r = await runRollout(url, { tty: true, devinPlist: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1" } });
       expect(r.status).toBe(0);
       expect(log.order.slice(0, 2)).toEqual(SUDO_ASK);
       expect(log.order.indexOf("halt")).toBeGreaterThan(1);
@@ -1371,11 +1375,11 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
 
   ttyTest.each<[string, Partial<FakeState>, Parameters<typeof runRollout>[1], number]>([
     ["success", {}, {}, 0],
-    ["a halt that is not answered", { hang: "halt" }, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } }, 1],
-    ["a job that does not drain", { jobs: [{ id: 71, ticket_id: 131, kind: "build", state: "leased" }] }, {}, 1],
+    ["a halt that is not answered", { hang: "halt" }, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: RUNS_OUT_S } }, 1],
+    ["a job that does not drain", { jobs: [{ id: 71, ticket_id: 131, kind: "build", state: "leased" }] }, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: RUNS_OUT_S } }, 1],
     ["a failed deploy", {}, { extraEnv: { WRANGLER_EXIT: "1" } }, 1],
     ["a failed install", {}, { sudoFails: MAIN }, 1],
-    ["a runner that stays behind", { onSudo: () => {} }, {}, 1],
+    ["a runner that stays behind", { onSudo: () => {} }, { extraEnv: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } }, 1],
     ["a failed verification", { faults: [{ id: 8, class: "config-mismatch", subject: "R1", resolved_seq: null }] }, {}, 1],
   ])("password: the loop that keeps it fresh is gone after %s", async (_name, init, opts, status) => {
     await withRolloutFactory({ ...oneService(), ...init }, async (url, _state, log) => {
@@ -1394,7 +1398,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       jobs: [{ id: 72, ticket_id: 132, kind: "build", state: "leased" }],
       onSqlLeasedPoll: (poll) => { if (poll === 3) typed(); },
     }, async (url, state, log) => {
-      const r = await runRollout(url, { tty: true, interrupt, extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
+      const r = await runRollout(url, { tty: true, interrupt });
       expect(r.status).not.toBe(0);
       expect(r.stdout + r.stderr).not.toContain("timed out waiting for leased");
       expect(log.order.slice(0, 2)).toEqual(SUDO_ASK);
@@ -1440,7 +1444,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       jobs: [{ id: 73, ticket_id: 133, kind: "build", state: "leased" }],
       onHalt: (s) => { setTimeout(() => { s.jobs = []; }, 3500); },
     }, async (url, state, log) => {
-      const r = await runRollout(url, { tty: true, sudoLoses: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_DRAIN_WAIT_S: "15" } });
+      const r = await runRollout(url, { tty: true, sudoLoses: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1" } });
       expect(r.status).toBe(0);
       expect(r.stdout.split(LOST).length - 1).toBe(1);
       expect(r.stdout.indexOf(LOST)).toBeLessThan(r.stdout.indexOf("rollout step 6/9"));
@@ -1457,7 +1461,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       onSqlLeasedPoll: (poll) => { if (poll === 3) killRollout(); },
     }, async (url, state, log) => {
       killRollout = () => { process.kill(log.pid, "SIGKILL"); };
-      const r = await runRollout(url, { tty: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_DRAIN_WAIT_S: "10" } });
+      const r = await runRollout(url, { tty: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1" } });
       expect(log.pid).toBeGreaterThan(0);
       expect(r.status).toBe(137);
       expect(r.loop).toBe("");
@@ -1499,7 +1503,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         s.runners[0]!.last_seen_at = Date.now();
       },
     }, async (url, state, log) => {
-      const r = await runRollout(url, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
+      const r = await runRollout(url);
       const retries = r.stderr.split("failed to query leased jobs (HTTP 503)").length - 1;
       expect(log.halts).toHaveLength(1);
       if (deploys) {
@@ -1531,7 +1535,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       onSqlLeasedPoll: (poll, s) => { if (poll >= 10) s.jobs = []; },
       onDeploy: deployed,
     }, async (url, state, log) => {
-      const r = await runRollout(url, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
+      const r = await runRollout(url);
       expect(r.status).toBe(0);
       expect(r.stderr.split("failed to query leased jobs (HTTP 503)").length - 1).toBe(8);
       expect(r.stderr.split("rollout step 5/9: failed to query leased jobs (HTTP 503)").length - 1).toBe(8);
@@ -1665,7 +1669,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       onSqlLeasedPoll: (_poll, s) => { if (order.filter((o) => o === "sudo -n -v").length >= 2) s.jobs = []; },
     }, async (url, state, log) => {
       order = log.order;
-      const r = await runRollout(url, { tty: true, sudoHangs: 2, slowPs: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_DRAIN_WAIT_S: "15" } });
+      const r = await runRollout(url, { tty: true, sudoHangs: 2, slowPs: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1" } });
       expect(r.status).toBe(0);
       expect(log.order).toEqual([...SUDO_ASK, "halt", "sudo -n -v", `sudo ${MAIN}`]);
       expect(r.stdout).not.toContain("no longer keeps");
@@ -1838,7 +1842,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
     test("a run again after the Worker was deployed saves none: the moment has passed", async () => {
       const dir = pointsDir();
       await withRolloutFactory({ onDeploy: (s) => { s.commit = NEW_COMMIT; } }, async (url, state, log) => {
-        const first = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
+        const first = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir, ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
         expect(first.status).toBe(1);
         expect(first.stderr).toContain("step 7/9");
         expect(log.deploys).toBe(1);
@@ -1862,7 +1866,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       onDeploy: (s) => { s.commit = NEW_COMMIT; },
     }, async (url, state, log) => {
       // First run stops at step 7 because runner stays on OLD_COMMIT.
-      const first = await runRollout(url);
+      const first = await runRollout(url, { extraEnv: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
       expect(first.status).toBe(1);
       expect(state.halted).toBe(true);
       expect(log.halts).toHaveLength(1);
@@ -2093,10 +2097,10 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
   ] as const)("a %s that never answers stops the rollout at step %s with the halt state unknown", async (call, step, onDeploy) => {
     await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: call, onDeploy }, async (url, _state, log) => {
       const start = Date.now();
-      const r = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5", ...defaultAnHour(30_000) } }); // its default hangs
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: RUNS_OUT_S, ...defaultAnHour(30_000) } }); // its default hangs
       expect(Date.now() - start).toBeLessThan(STUCK_MS);
       expect(r.status).toBe(1);
-      expect(r.stderr).toContain(`rollout stopped at step ${step}: scripts/factory ${call} failed or did not answer within 0.5s`);
+      expect(r.stderr).toContain(`rollout stopped at step ${step}: scripts/factory ${call} failed or did not answer within ${RUNS_OUT_S}s`);
       expect(r.stderr).toContain("the factory's halt state is unknown: read it with `scripts/factory get factory`");
       expect(log.resumes).toBe(0);
       expect(log.deploys).toBe(call === "halt" ? 0 : 1);
@@ -2106,7 +2110,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
 
   test("a halt that was taken but timed out: a rerun reads the halt, continues and resumes", async () => {
     await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: "halt", hangTaken: true, onDeploy: fullDeploy }, async (url, state, log) => {
-      const first = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } });
+      const first = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: RUNS_OUT_S } });
       expect(first.status).toBe(1);
       expect(first.stderr).toContain("Running `scripts/deploy/deploy.sh rollout --by tester` reads it first");
       expect(state.halted).toBe(true);
@@ -2123,7 +2127,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
 
   test("a resume that was taken but timed out: a rerun does not halt again, verifies and finishes", async () => {
     await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: "resume", hangTaken: true, onDeploy: fullDeploy }, async (url, state, log) => {
-      const first = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } });
+      const first = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: RUNS_OUT_S } });
       expect(first.status).toBe(1);
       expect(first.stderr).toContain("step 9/9");
       expect(state.halted).toBe(false);
@@ -2164,7 +2168,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         answer: (what, body) => what.includes("state = 'leased'") ? reply : body,
         onDeploy: fullDeploy,
       }, async (url, state, log) => {
-        const r = await runRollout(url, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
+        const r = await runRollout(url);
         expect(r.status).toBe(1);
         expect(r.stderr.split("failed to query leased jobs (the answer has no list of rows)").length - 1).toBe(5);
         expect(r.stderr).toContain("rollout stopped at step 5/9: failed to query leased jobs (the answer has no list of rows); the factory remains halted");
@@ -2245,7 +2249,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       onDeploy,
       answer: factoryWithout((b) => without(b, "runners"), (s) => s.commit === NEW_COMMIT && ++answers >= from),
     }, async (url, state, log) => {
-      const r = await runRollout(url);
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
       expect(r.status).toBe(1);
       expect(r.stderr).toContain(says);
       expect(log.deploys).toBe(1);
@@ -2265,7 +2269,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       onDeploy,
       answer: factoryWithout(unenabled, (s) => s.commit === NEW_COMMIT && ++answers >= from),
     }, async (url, state, log) => {
-      const r = await runRollout(url);
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
       expect(r.status).toBe(1);
       expect(r.stderr).toContain(says);
       expect(r.stdout).not.toContain("rollout complete");
