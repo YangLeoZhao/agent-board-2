@@ -102,6 +102,7 @@ describe("each command sends its request", () => {
     [["halt", "out", "for", "lunch"], "POST", "/factory/halt", { note: "out for lunch" }],
     [["halt"], "POST", "/factory/halt", {}],
     [["resume"], "POST", "/factory/resume", {}],
+    [["resume", "unless-red"], "POST", "/factory/resume", { unless_red: true }],
     [["door", "open"], "POST", "/factory/door", { open: true }],
     [["door", "close"], "POST", "/factory/door", { open: false }],
     [["door", "6"], "POST", "/factory/door", { proposals_a_day: 6 }],
@@ -345,6 +346,8 @@ describe("the answer", () => {
     ["pause with no runner", ["pause"], {}],
     ["pause with two arguments", ["pause", "devin", "2"], {}],
     ["unpause with a time option", ["unpause", "devin", "--at", "10:00"], {}],
+    ["resume with a word other than unless-red", ["resume", "now"], {}],
+    ["resume unless-red with another word", ["resume", "unless-red", "now"], {}],
     ["no URL", ["resume"], { FACTORY_URL: undefined }],
     ["no token file", ["resume"], { FACTORY_TOKEN_FILE: undefined }],
   ] as [string, string[], Record<string, string | undefined>][])("%s prints the usage and exits 2", async (_, args, env) => {

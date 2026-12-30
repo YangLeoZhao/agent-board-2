@@ -19,7 +19,9 @@ const USAGE = `usage: scripts/factory <command>
                                       [{"path": "a.ts", "text": "one line"}, {"path": "b.ts"}]; none, no list
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
-  halt [note]                         resume      (a note may not start with --)
+  halt [note]                         resume [unless-red]      (a note may not start with --)
+                                      unless-red: the owner's halt only; on a red main it stays halted, and
+                                      resumes by itself once main is green
   door open | door close | door <n>   lets the doctor propose fixes for parked tickets, or not; <n>, 1 to 12, opens nothing:
                                       it is the most proposals the doctor may make in any 24 hours. Then it says what is so now
   seats <seat,...>                    the reviews every change needs: claude, claude,instinct or instinct
@@ -68,7 +70,10 @@ const COMMANDS = {
   archive: (id) => ["POST", `tickets/${id}/archive`, {}],
   ack: (id) => ["POST", `faults/${id}/ack`, {}],
   halt: (...note) => ["POST", "factory/halt", note.length === 0 ? {} : { note: note.join(" ") }],
-  resume: () => ["POST", "factory/resume", {}],
+  resume: (...words) =>
+    words.length === 0 ? ["POST", "factory/resume", {}]
+    : words.length === 1 && words[0] === "unless-red" ? ["POST", "factory/resume", { unless_red: true }]
+    : usage(`resume, or resume unless-red, not "${words.join(" ")}"`),
   door: (to) =>
     to === "open" || to === "close" ? ["POST", "factory/door", { open: to === "open" }]
     : /^\d+$/.test(to) ? ["POST", "factory/door", { proposals_a_day: Number(to) }]
@@ -272,7 +277,7 @@ for (let i = 0; i < given.length; i++) {
 const own = { "fresh-start": () => [], import: (_prefix) => [], diagnose: (_id) => [] }; // commands with custom handling below
 const command = Object.hasOwn(own, name ?? "") ? own[name] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
 const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key, FACTORY_TIMEOUT_MS: timeoutMs } = process.env;
-if (command !== undefined && name !== "halt" && args.length > command.length) usage(`too many arguments for ${name}`);
+if (command !== undefined && name !== "halt" && name !== "resume" && args.length > command.length) usage(`too many arguments for ${name}`);
 if (timeoutMs !== undefined && !(Number(timeoutMs) > 0)) {
   console.error("FACTORY_TIMEOUT_MS: a positive number of milliseconds");
   process.exit(2);
