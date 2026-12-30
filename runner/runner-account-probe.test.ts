@@ -9,7 +9,7 @@ import { runOnce } from "./main.ts";
 import type { Sandboxes } from "./sandbox.ts";
 import { HttpServer } from "./server.ts";
 import { PROBE_PASSES, world as makeWorld, type World } from "./test/world.ts";
-import { BOOT, BRANCH, local, runLocal, T, waitFor } from "./test/helpers.ts";
+import { BRANCH, local, runLocal, waitFor } from "./test/helpers.ts";
 
 describe("the model account (probe timer)", () => {
   const TOKENS = ["model-token-for-tests", "new-model-token"];
@@ -44,7 +44,7 @@ describe("the model account (probe timer)", () => {
     expect(d.limited).not.toBeNull();
     expect(w.limitedFlags.slice(1).every((f) => f)).toBe(true);
     expect(w.log).not.toContain("runner: the model account passed its probe: no longer limited");
-  }, T);
+  });
 
   const spoilt: [string, (file: string, dir: string) => void][] = [
     ["is group-readable", (file: string) => (writeFileSync(file, "new-model-token\n"), chmodSync(file, 0o640))],
@@ -77,7 +77,7 @@ describe("the model account (probe timer)", () => {
     expect(w.result.failed_step).toBe("account");
     expect(passedWhileBad).toBe(0);
     expect(probes(w, "passed")).toBe(1);
-  }, 30_000 + 6 * BOOT);
+  });
 
   test("while limited, the probe repeats on the timer with the token file read again and the failed job's model, and the first pass clears the limit on the next lease request", async () => {
     const w = await world();
@@ -100,5 +100,5 @@ describe("the model account (probe timer)", () => {
     expect(flags.length).toBeGreaterThanOrEqual(4); // the job's, then one per probe on the timer
     expect(flags.slice(1, -1).every((f) => f)).toBe(true);
     expect(flags.at(-1)).toBe(false);
-  }, 30_000 + 6 * BOOT);
+  });
 });

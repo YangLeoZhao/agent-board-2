@@ -15,7 +15,7 @@ import { HttpServer } from "./server.ts";
 import { FakeOs, PROBE_PASSES, world, world as makeWorld, type World } from "./test/world.ts";
 import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
-import { BOOT, BRANCH, jobDeps, LIMA, local, runLocal, T, waitFor, watched } from "./test/helpers.ts";
+import { BRANCH, jobDeps, LIMA, local, runLocal, waitFor, watched } from "./test/helpers.ts";
 
 describe("the model account", () => {
   // Obviously fake. FAKE has characters each encoding changes, and `?` and
@@ -49,7 +49,7 @@ describe("the model account", () => {
     expect(w.result.failed_step).toBe("model");
     expect(probes(w, "passed")).toBe(1);
     expect(w.limitedFlags).toEqual([false, false]);
-  }, T);
+  });
 
   test.each(["build", "review"] as const)("a failed %s session followed by a failing probe is account: the runner is then limited, pauses, and takes no job", async (kind) => {
     const w = await world();
@@ -66,7 +66,7 @@ describe("the model account", () => {
     // One limited request, then the pause: no tight loop, and the offered job is not run.
     expect(w.limitedFlags).toEqual([false, true]);
     expect(w.log).toContain("runner: J40: offered while limited, not taken");
-  }, T);
+  });
 
   test("a session that succeeds is never followed by a probe", async () => {
     const w = await world();
@@ -74,7 +74,7 @@ describe("the model account", () => {
     await w.run();
     expect(w.result.failed_step).toBeNull();
     expect(w.log.filter((l) => l.includes("probe"))).toEqual([]);
-  }, T);
+  });
 
   // The probe passes only in a HOME the failed session never touched.
   test("the probe after a failed session runs in a fresh sandbox: settings the session left in its HOME cannot decide it", async () => {
@@ -87,7 +87,7 @@ describe("the model account", () => {
     await w.run();
     expect(w.result.failed_step).toBe("model");
     expect(probes(w, "passed")).toBe(1);
-  }, T);
+  });
 
   test("the probe after a failed session runs in a fresh sandbox, on the job's model and the token file's token, with nothing of the session's", async () => {
     const w = await world();
@@ -107,7 +107,7 @@ describe("the model account", () => {
     await w.run();
     expect(w.result.failed_step).toBe("model");
     expect(probes(w, "passed")).toBe(1);
-  }, T);
+  });
 
   // One machine at a time: the session's is gone before the probe's is made.
   test("the session's sandbox is destroyed before the probe's is made, and the probe's after the probe [local]", async () => {
@@ -120,7 +120,7 @@ describe("the model account", () => {
     });
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ failed_step: "model" });
     expect(events.slice(0, 4)).toEqual(["made 0", "destroyed 0", "made 1", "destroyed 1"]);
-  }, T);
+  });
 
   test.each(["cannot be made", "cannot run the probe"])("a probe whose fresh sandbox %s decides nothing: the job is model, not account [local]", async (what) => {
     const w = await world();
@@ -135,7 +135,7 @@ describe("the model account", () => {
     const sandboxes: Sandboxes = { create: () => (made++ === 1 && what === "cannot be made" ? Promise.reject(new Error("limactl start failed")) : inner.sandboxes.create()) };
     expect(await runJob(jobDeps(w, grant, { ...inner, sandboxes }, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "model" });
     expect(made).toBe(2);
-  }, T);
+  });
 
   // A probe is a real model call: none starts after the loss, and one under
   // way is killed with its machine at once, not at its own wall clock.
@@ -183,7 +183,7 @@ describe("the model account", () => {
     });
     await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
     expect({ made, probes }).toEqual(when === "the session" ? { made: 1, probes: 0 } : { made: 2, probes: 1 });
-  }, T);
+  });
 
   test("the agent gets the token file's token, without its newline, through the runner", async () => {
     const w = await world();
@@ -191,7 +191,7 @@ describe("the model account", () => {
     w.grant("build", {});
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: null });
-  }, T);
+  });
 
   // A probe that could not run (no machine) says nothing about the account.
   const wrap = (b64: string, n: number) => b64.replace(new RegExp(`(.{${n}})`, "g"), "$1\n");
@@ -260,10 +260,10 @@ describe("the model account", () => {
     expect(reportsHoldToken(planted, REAL)).toBe(true);
   });
 
-  test.each([inMachine!])("a tree that holds the token %s is not committed, and nothing reported holds it", (_, token, form) => treeHolds((w, o) => w.run(o), token, form), T);
-  test.each(onHost)("a tree that holds the token %s is not committed, and nothing reported holds it [local]", (_, token, form) => treeHolds((w, o) => runLocal(w, o), token, form), T);
-  test.each([inMachine!])("a note that holds the token %s is not sent, and nothing is committed", (_, token, form) => noteHolds((w, o) => w.run(o), token, form), T);
-  test.each(onHost)("a note that holds the token %s is not sent, and nothing is committed [local]", (_, token, form) => noteHolds((w, o) => runLocal(w, o), token, form), T);
+  test.each([inMachine!])("a tree that holds the token %s is not committed, and nothing reported holds it", (_, token, form) => treeHolds((w, o) => w.run(o), token, form));
+  test.each(onHost)("a tree that holds the token %s is not committed, and nothing reported holds it [local]", (_, token, form) => treeHolds((w, o) => runLocal(w, o), token, form));
+  test.each([inMachine!])("a note that holds the token %s is not sent, and nothing is committed", (_, token, form) => noteHolds((w, o) => w.run(o), token, form));
+  test.each(onHost)("a note that holds the token %s is not sent, and nothing is committed [local]", (_, token, form) => noteHolds((w, o) => runLocal(w, o), token, form));
 
   test("a tree that holds only short text like the token's prefix is committed [local]", async () => {
     const w = await world();
@@ -272,7 +272,7 @@ describe("the model account", () => {
     w.grant("build", { write: { "src/b.ts": `${shortPrefix}\n${unrelated}\n` } });
     await runLocal(w, { runner: leaky(w, REAL) });
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
-  }, T);
+  });
 
   test("a file named with the token, or a link to it, is not committed [local]", async () => {
     for (const script of [{ write: { [`d/${encodeURIComponent(FAKE)}`]: "x\n" } }, { links: { "l": `/x/${encodeURIComponent(FAKE)}` } }]) {
@@ -282,14 +282,14 @@ describe("the model account", () => {
       expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
       expect(w.head(BRANCH)).toBeNull();
     }
-  }, 2 * T);
+  });
 
   test("the note of a failed session that holds the token is not sent", async () => {
     const w = await world();
     w.grant("build", { exit: 1, result: FAKE });
     await w.run({ runner: leaky(w) });
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
-  }, T);
+  });
 
   test("a finding that holds the token is not sent: the review fails as model", async () => {
     const w = await world();
@@ -298,7 +298,7 @@ describe("the model account", () => {
     w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
     await w.run({ runner: leaky(w) });
     expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, leak: true });
-  }, T);
+  });
 
   test("a rework build leak carries the ticket's pr_number and satisfies isSealedLeak (#204) [local]", async () => {
     const w = await world();
@@ -307,7 +307,7 @@ describe("the model account", () => {
     await runLocal(w, { runner: leaky(w) });
     expect(w.result).toMatchObject({ pushed: null, pr_number: 57, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(isSealedLeak(w.result)).toBe(true);
-  }, T);
+  });
 
   test("re-reads token_file at each job start and uses that same token for the job and its search (#204) [local]", async () => {
     const w = await world();
@@ -339,7 +339,7 @@ describe("the model account", () => {
     expect(w.reports[2]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(JSON.stringify(w.reports)).not.toContain(newToken);
     expect(JSON.stringify(w.reports)).not.toContain(oldToken);
-  }, 3 * T);
+  });
 
   describe("start-up", () => {
     async function refused(w: World, opts: Parameters<World["run"]>[0], reason: RegExp) {
@@ -376,7 +376,7 @@ describe("the model account", () => {
     });
 
     // A blocking open of a FIFO waits for a writer; readToken must refuse it at once.
-    test("refuses a named pipe as the token file without waiting on it", { timeout: 5_000 }, async () => {
+    test("refuses a named pipe as the token file without waiting on it", async () => {
       const path = join(tempDir("token-fifo-"), "token");
       execFileSync("mkfifo", ["-m", "600", path]);
       // On a regression, release the open blocked on the pipe so the run still ends.

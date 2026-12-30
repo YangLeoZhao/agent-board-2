@@ -14,7 +14,7 @@ import { runOnce, type Deps } from "./main.ts";
 import type { OpenProposal } from "./replies.ts";
 import type { Sandbox } from "./sandbox.ts";
 import { HttpServer, SERVER_TIMEOUTS_MS, ServerHttpError } from "./server.ts";
-import { local, nothingLeft, T, waitFor, watched, type Watch } from "./test/helpers.ts";
+import { local, nothingLeft, waitFor, watched, type Watch } from "./test/helpers.ts";
 import { FAKE_AGENT, world, type World } from "./test/world.ts";
 import { HOUR_MS, STUCK_MS, waits } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
@@ -141,7 +141,7 @@ describe("checkOnce", () => {
     expect(s.w.githubAuth).toEqual([]);
     expect(probes(s.w)).toBe(0);
     await nothingLeft(s.w);
-  }, T);
+  });
 
   test("nothing open, or a server from before the door: no session, nothing sent [local]", async () => {
     for (const proposals of [[], null]) {
@@ -152,7 +152,7 @@ describe("checkOnce", () => {
       expect(s.w.calls).toEqual(["GET /checker/proposals"]);
       expect(s.w.log).toEqual([]);
     }
-  }, T);
+  });
 
   test.each<[string, object]>([
     ["no file", {}],
@@ -171,7 +171,7 @@ describe("checkOnce", () => {
     expect(s.w.log).toEqual(["runner: P12: checking the fix proposed for T154, try 1", "runner: P12: check.json is not a valid form, nothing is sent"]);
     expect(probes(s.w)).toBe(0);
     await nothingLeft(s.w);
-  }, T);
+  });
 
   test("a form that is a link once copied out is no valid form: nothing is sent, and its target is not read [local]", async () => {
     const outside = tempDir("check-outside-");
@@ -189,7 +189,7 @@ describe("checkOnce", () => {
     expect(s.w.answers).toEqual([]);
     expect(s.w.log.at(-1)).toBe("runner: P12: check.json is not a valid form, nothing is sent");
     expect(statSync(target).atimeMs).toBe(old.getTime());
-  }, T);
+  });
 
   // Each writes a valid form with four yeses first.
   test.each<[string, object, number | undefined]>([
@@ -206,14 +206,14 @@ describe("checkOnce", () => {
     expect(s.w.log.join("\n")).not.toMatch(/THE MODEL'S WORDS|removes the cause/);
     expect(s.w.log).toContain("runner: the probe passed");
     await nothingLeft(s.w);
-  }, T);
+  });
 
   test("a failed session whose probe fails says so: the account [local]", async () => {
     const s = await stand({ job: { "check.json": form() }, exit: 1 }, [open()], {}, false);
     expect(await checkOnce(s.d, going().signal)).toBe("account");
     expect(s.w.answers).toEqual([]);
     expect(s.w.log).toContain("runner: the probe failed");
-  }, T);
+  });
 
   test("a sandbox that cannot be made sends nothing, and ends there [local]", async () => {
     const s = await stand({ job: { "check.json": form() } });
@@ -221,7 +221,7 @@ describe("checkOnce", () => {
     expect(await checkOnce(s.d, going().signal)).toBeNull();
     expect(s.w.answers).toEqual([]);
     expect(s.w.log.at(-1)).toBe("runner: check: limactl start failed");
-  }, T);
+  });
 
   test("the sandbox's start counts towards the wall limit [local]", async () => {
     const walls: number[] = [];
@@ -238,7 +238,7 @@ describe("checkOnce", () => {
     expect(walls).toHaveLength(1);
     expect(walls[0]).toBeLessThanOrEqual(CHECK_WALL_MS - COPY_MS - 290);
     expect(walls[0]).toBeGreaterThan(CHECK_WALL_MS - COPY_MS - 20_000);
-  }, T);
+  });
 
   test("a machine that starts too slowly for a session gets none, and no probe [local]", async () => {
     let made = 0;
@@ -250,7 +250,7 @@ describe("checkOnce", () => {
     expect(existsSync(s.seen)).toBe(false);
     expect(s.w.log.at(-1)).toBe("runner: P12: its machine took too long to start: no session");
     await nothingLeft(s.w);
-  }, T);
+  });
 
   test("a machine whose start hangs is ended at the limit; one that does not even end is left behind [local]", async () => {
     const asked = waits();
@@ -285,8 +285,9 @@ describe("checkOnce", () => {
     };
     expect(await checkOnce({ ...s.d, probeMs: 300, teardownMs: 300 }, going().signal)).toBeNull();
     expect(ended).toBe(true);
+    expect(s.w.log).toContain("runner: check: its limit of 0.3 s has passed: it is ended");
     expect(s.w.log.filter((l) => l.includes("without waiting for it"))).toEqual([]);
-  }, T);
+  });
 
   test("a probe is ended at its own limit, and then says nothing of the account [local]", async () => {
     const s = await stand({ exit: 1 });
@@ -334,7 +335,7 @@ describe("checkOnce", () => {
     expect(await checkOnce(s.d, going().signal)).toBeNull();
     expect(sent(s.w)).toEqual([{ addresses_failure: false, within_ask: false, weakens_nothing: false, small_enough: false, note: LEAK_NOTE }]);
     expect(s.w.log.filter((l) => l.includes("the model token is in the session's output"))).toHaveLength(1);
-  }, T);
+  });
 
   test("while it checks it goes on asking; the proposal closing stops the session, and nothing is sent [local]", async () => {
     const s = await stand({});
@@ -351,7 +352,7 @@ describe("checkOnce", () => {
     expect(s.w.log.filter((l) => l.includes("closed while it was checked"))).toHaveLength(1);
     expect(probes(s.w)).toBe(0);
     await nothingLeft(s.w, pid);
-  }, T);
+  });
 
   test("a server that fails while it is checked closes nothing: the form is still sent [local]", async () => {
     const s = await stand({ job: { "check.json": form() }, sleep_ms: 500 });
@@ -361,7 +362,7 @@ describe("checkOnce", () => {
     await checkOnce({ ...s.d, askMs: 50 }, going().signal);
     expect(asks).toBeGreaterThan(1);
     expect(sent(s.w)).toEqual([YES]);
-  }, T);
+  });
 
   test("the runner stopping stops the session, and nothing is sent [local]", async () => {
     const s = await stand({});
@@ -374,7 +375,7 @@ describe("checkOnce", () => {
     expect(await done).toBeNull();
     expect(s.w.answers).toEqual([]);
     await nothingLeft(s.w, pid);
-  }, T);
+  });
 
   test("a proposal that closes while the form is copied out: the form is not sent [local]", async () => {
     const s = await stand({ job: { "check.json": form() } });
@@ -391,7 +392,7 @@ describe("checkOnce", () => {
     };
     expect(await checkOnce({ ...s.d, askMs: 20 }, going().signal)).toBeNull();
     expect(s.w.answers).toEqual([]);
-  }, T);
+  });
 
   // Asking marks no runner as seen (server/door-api.ts), so it has no use once the session is over.
   test("a failed session's machine is gone, and the asking over, before the probe's machine is made [local]", async () => {
@@ -410,7 +411,7 @@ describe("checkOnce", () => {
     await checkOnce({ ...s.d, askMs: 20 }, going().signal);
     expect(events.slice(0, 3)).toEqual(["made", "destroyed", "made"]);
     expect(asked).toBe(0);
-  }, T);
+  });
 
   test("what an earlier runner left in the check's directory does not reach the sandbox [local]", async () => {
     const s = await stand({ job: { "check.json": form({ small_enough: false }) } });
@@ -421,7 +422,7 @@ describe("checkOnce", () => {
     expect(readFileSync(join(s.seen, "job"), "utf8")).not.toContain("old.md");
     expect(sent(s.w)).toEqual([{ ...YES, small_enough: false }]);
     await nothingLeft(s.w);
-  }, T);
+  });
 
   test("a sandbox that cannot be removed does not lose the form [local]", async () => {
     const s = await stand({ job: { "check.json": form() } });
@@ -430,7 +431,7 @@ describe("checkOnce", () => {
     await checkOnce(s.d, going().signal);
     expect(sent(s.w)).toEqual([YES]);
     expect(existsSync(join(s.d.workDir, "check-12-1"))).toBe(false);
-  }, T);
+  });
 
   // The reviewer's two sequences: the first session says no and it cannot be delivered; the second would have said yes.
   test.each<[string, (number | "drop")[], number]>([
@@ -446,7 +447,7 @@ describe("checkOnce", () => {
     expect(s.w.answers).toHaveLength(posts);
     for (const a of sent(s.w)) expect(a).toEqual({ ...YES, weakens_nothing: false });
     expect(s.w.proposals).toHaveLength(1); // still open, without this runner's pass
-  }, T);
+  });
 
   // The check's own limit takes the form away after it was read: the machine is slow to go, or the limit passes in the copy.
   test.each(["destroy", "copyOut"] as const)("a no read just before the limit, with a %s that outlasts it, is never judged again: nothing is sent [local]", async (slow) => {
@@ -469,7 +470,7 @@ describe("checkOnce", () => {
     for (let i = 0; i < 2; i++) await checkOnce(s.d, going().signal);
     expect(s.w.answers).toEqual([]);
     expect(sessions).toBe(1);
-  }, T);
+  });
 
   test("the token's no, not delivered, is never judged again either [local]", async () => {
     const s = await stand({ job: { "check.json": TOKEN } });
@@ -478,7 +479,7 @@ describe("checkOnce", () => {
     writeFileSync(join(s.w.dir, "script.json"), JSON.stringify({ job: { "check.json": form() } }));
     await checkOnce(s.d, going().signal);
     expect(sent(s.w).map((a) => a.note)).toEqual([LEAK_NOTE]);
-  }, T);
+  });
 
   test("a runner without `review` checks nothing and says so once; a server from before the door is no news [local]", async () => {
     for (const [status, lines] of [[403, 1], [401, 0], [404, 0]] as const) {
@@ -487,7 +488,7 @@ describe("checkOnce", () => {
       for (let i = 0; i < 3; i++) await checkOnce(s.d, going().signal);
       expect(s.w.log).toEqual(Array(lines).fill("runner: check: the server refuses this runner's key (403): it is registered without `review`, so it checks no proposal"));
     }
-  }, T);
+  });
 
   test.each([400, 401, 403, 404, 409, 410])("a %i to the answer is final: it is not sent again [local]", async (status) => {
     const s = await stand({ job: { "check.json": form() } });
@@ -495,7 +496,7 @@ describe("checkOnce", () => {
     expect(await checkOnce(s.d, going().signal)).toBeNull();
     expect(s.w.answers).toHaveLength(1);
     expect(s.w.log.at(-1)).toBe(`runner: P12: answer: ServerHttpError: server checker/proposals/12/answer: ${status} (as the test says); not sent again`);
-  }, T);
+  });
 
   test.each<[(number | "drop")[]]>([[["drop", 500]], [[429, 408]]])("an answer that gets %j is sent again, the same under the same key [local]", async (statuses) => {
     const s = await stand({ job: { "check.json": form() } });
@@ -504,7 +505,7 @@ describe("checkOnce", () => {
     expect(sent(s.w)).toEqual([YES, YES, YES]);
     expect(new Set(s.w.answers.map((a) => a.key)).size).toBe(1);
     expect(s.w.log.at(-1)).toBe("runner: P12: answered: pass");
-  }, T);
+  });
 
   test("a server out of reach is given up after a few attempts [local]", async () => {
     const s = await stand({ job: { "check.json": form() } });
@@ -512,7 +513,7 @@ describe("checkOnce", () => {
     expect(await checkOnce(s.d, going().signal)).toBeNull();
     expect(s.w.answers).toHaveLength(POSTS);
     expect(s.w.log.at(-1)).toMatch(/; not sent again$/);
-  }, T);
+  });
 
   test("a proposal is tried twice in a process, then the next one [local]", async () => {
     const s = await stand({}, [open(12), open(13)]);
@@ -521,7 +522,7 @@ describe("checkOnce", () => {
       "P12: checking the fix proposed for T154, try 1", "P12: checking the fix proposed for T154, try 2",
       "P13: checking the fix proposed for T154, try 1", "P13: checking the fix proposed for T154, try 2",
     ]);
-  }, T);
+  });
 });
 
 describe("runOnce", () => {
@@ -534,7 +535,7 @@ describe("runOnce", () => {
       "POST /runner/lease", "GET /checker/proposals", "POST /checker/proposals/13/answer",
       "POST /runner/lease", "GET /checker/proposals",
     ]);
-  }, T);
+  });
 
   // A full queue would otherwise leave every proposal to run out of time.
   test("a job each time: one check follows each, and the next lease request comes before the next check [local]", async () => {
@@ -547,7 +548,7 @@ describe("runOnce", () => {
       "POST /runner/lease", "POST /runner/report", "GET /checker/proposals", "POST /checker/proposals/13/answer",
       "POST /runner/lease", "POST /runner/report", "GET /checker/proposals",
     ]);
-  }, T);
+  });
 
   test.each([
     ["a reply that refuses it", () => Promise.resolve({ accepted: false, reason: "duplicate" })],
@@ -559,7 +560,7 @@ describe("runOnce", () => {
     await runOnce(s.runner, going().signal);
     expect(s.w.log.some((l) => /report (refused|rejected)/.test(l))).toBe(true);
     expect(s.w.calls).toEqual(["POST /runner/lease"]);
-  }, T);
+  });
 
   test("no check follows a job that failed for the account [local]", async () => {
     const s = await stand({ exit: 1 }, [open()], {}, false);
@@ -568,7 +569,7 @@ describe("runOnce", () => {
     expect(s.w.reports.map((r) => r.failed_step)).toEqual(["account"]);
     expect(s.runner.limited).toMatchObject({ model: s.runner.config.models.build });
     expect(s.w.calls).toEqual(["POST /runner/lease", "POST /runner/report"]);
-  }, T);
+  });
 
   // Its last word from the server was that it holds nothing: neither its config nor its version is known to be right.
   test("no check follows a job whose lease was lost [local]", async () => {
@@ -578,7 +579,7 @@ describe("runOnce", () => {
     await runOnce(s.runner, going().signal);
     expect(s.w.log.some((l) => l.includes("lease lost"))).toBe(true);
     expect(s.w.calls).toEqual(["POST /runner/lease"]);
-  }, T);
+  });
 
   test("its tries are remembered from one turn to the next [local]", async () => {
     let made = 0;
@@ -587,14 +588,14 @@ describe("runOnce", () => {
     for (let i = 0; i < 4; i++) await runOnce(s.runner, stop.signal);
     expect(made).toBe(2);
     expect(s.w.leases).toBe(4);
-  }, T);
+  });
 
   test("a server from before the door is leased from as ever [local]", async () => {
     const s = await stand({}, null);
     await runOnce(s.runner, going().signal);
     expect(s.w.calls).toEqual(["POST /runner/lease", "GET /checker/proposals"]);
     expect(s.w.log).toEqual([]);
-  }, T);
+  });
 
   test("a server that cannot say what to check is still asked for work [local]", async () => {
     const s = await stand({});
@@ -602,7 +603,7 @@ describe("runOnce", () => {
     for (let i = 0; i < 2; i++) await runOnce(s.runner, going().signal);
     expect(s.w.leases).toBe(2);
     expect(s.w.log).toEqual(["runner: check: fetch failed", "runner: check: fetch failed"]);
-  }, T);
+  });
 
   // The server answers 409 to a runner whose config or protocol is not its own (server/runner-api.ts).
   test.each([
@@ -614,7 +615,7 @@ describe("runOnce", () => {
     await runOnce(s.runner, going().signal); // a whole turn, with its pause of 5 s
     expect(s.w.calls).toEqual(["POST /runner/lease"]);
     expect(s.w.log).toEqual([expect.stringContaining("409")]);
-  }, T);
+  });
 
   test("a check that shows the account failing limits the runner, and a limited runner does not check [local]", async () => {
     const s = await stand({ exit: 1 }, [open(12), open(13)], {}, false);
@@ -627,7 +628,7 @@ describe("runOnce", () => {
     await runOnce(s.runner, going().signal);
     expect(s.w.calls).toEqual(["POST /runner/lease"]);
     expect(s.w.limitedFlags).toEqual([false, true]);
-  }, T);
+  });
 
   test("a runner stopped while it asks for work does not check [local]", async () => {
     const s = await stand({});
@@ -635,5 +636,5 @@ describe("runOnce", () => {
     s.runner.server = Object.assign(Object.create(s.runner.server), { lease: () => (stop.abort(), Promise.resolve(null)) });
     await runOnce(s.runner, stop.signal);
     expect(s.w.calls).toEqual([]);
-  }, T);
+  });
 });

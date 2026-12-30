@@ -319,7 +319,7 @@ describe("unpackTar bounds what an archive can make it hold", () => {
     let entries: TarEntry[] = [];
     expect(await cpuMs(() => void (entries = unpackTar(archive)))).toBeLessThan(10_000);
     expect(entries).toHaveLength(n);
-  }, 30_000); // building the archive is most of the time, and slow under a loaded machine
+  });
 });
 
 describe("unpackTar reads what GNU tar writes", () => {
