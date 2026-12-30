@@ -4,8 +4,9 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { Config } from "../core/types.ts";
+import { waits } from "../core/test/load.ts";
 import { holdsToken } from "./account.ts";
-import { runOnce } from "./main.ts";
+import { LIMITED_PAUSE_MS, runOnce } from "./main.ts";
 import type { Sandboxes } from "./sandbox.ts";
 import { HttpServer } from "./server.ts";
 import { PROBE_PASSES, world as makeWorld, type World } from "./test/world.ts";
@@ -80,6 +81,7 @@ describe("the model account (probe timer)", () => {
   });
 
   test("while limited, the probe repeats on the timer with the token file read again and the failed job's model, and the first pass clears the limit on the next lease request", async () => {
+    const asked = waits();
     const w = await world();
     // The probe passes only on the token the file holds once it is replaced,
     // and only on the model of the job that failed, not the config's build model.
@@ -100,5 +102,7 @@ describe("the model account (probe timer)", () => {
     expect(flags.length).toBeGreaterThanOrEqual(4); // the job's, then one per probe on the timer
     expect(flags.slice(1, -1).every((f) => f)).toBe(true);
     expect(flags.at(-1)).toBe(false);
+    // A limited runner pauses no longer than the time left to its probe (probe_s of 1).
+    expect(asked.filter((ms) => ms >= 10_000 && ms <= LIMITED_PAUSE_MS)).toEqual([]);
   });
 });

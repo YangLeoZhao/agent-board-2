@@ -271,7 +271,7 @@ describe.runIf(SUDO)("END_SESSION, run as root against a throwaway user", () => 
     const live = states().filter((s) => !s.startsWith("Z")).length;
     expect(live).toBeGreaterThan(10);
     const started = Date.now();
-    // Throws on a non-zero exit (OUTLIVED included); 50 s is only a guard against a hang.
+    // Throws on a non-zero exit (OUTLIVED included); the limit is only a guard against a hang.
     const out = execFileSync("sudo", ["-n", "sh", "-c", endSessionScript(user)], { encoding: "utf8", timeout: 240_000 });
     const took = Date.now() - started;
     const rounds = Number(/^rounds (\d+)$/m.exec(out)?.[1]);
