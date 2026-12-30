@@ -14,7 +14,7 @@ import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV
 import { START_MS } from "./job.ts";
 import { readStepLine } from "../core/reasons.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
-import { hold, HOUR_MS, STUCK_MS, stopClock } from "../core/test/load.ts";
+import { hold, HOUR_MS, STUCK_MS, stopClock, waits } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { FAKE_AGENT } from "./test/world.ts";
 
@@ -713,6 +713,7 @@ describe("defaultRun", () => {
     });
     const holder = `echo $$ > ${quote(pidFile)}.tmp; mv ${quote(pidFile)}.tmp ${quote(pidFile)}; while kill -0 "$1" 2>/dev/null; do sleep 0.05; done; echo late; exec sleep ${HOUR_MS / 1000}`;
     const ac = new AbortController();
+    const asked = waits();
     const t0 = Date.now();
     const done = defaultRun(["sh", "-c", `sh -c ${quote(holder)} sh $$ & wait`], by === "time" ? { timeoutMs: 300 } : { signal: ac.signal });
     if (by === "signal") {
@@ -723,6 +724,7 @@ describe("defaultRun", () => {
     expect(r.code).toBe(null);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(KILLED_OUTPUT_MS);
     expect(Date.now() - t0).toBeLessThan(STUCK_MS);
+    expect(asked.filter((ms) => ms >= KILLED_OUTPUT_MS)).toEqual([KILLED_OUTPUT_MS]);
     if (by === "signal") expect(r.stdout.toString()).toBe("late\n");
   });
 
@@ -1244,9 +1246,10 @@ describe("LimaSandboxes against a fake limactl", () => {
 
   // A fake limactl whose start takes `startMs` and exits `startCode` (or, with
   // `bySignal`, runs until the signal kills it), and which answers the three
-  // reads of the host line, or with `silent` never does. The list that proves
-  // a delete ({{.Name}} alone) always answers, with no instance left.
-  function hostSetup(opts: { startMs?: number; startCode?: number; bySignal?: boolean; silent?: boolean; slowStartMs?: number; readMs?: number } = {}) {
+  // reads of the host line, or with `silent` never does. `onStart` is called as
+  // each start begins. The list that proves a delete ({{.Name}} alone) always
+  // answers, with no instance left.
+  function hostSetup(opts: { startMs?: number; startCode?: number; bySignal?: boolean; silent?: boolean; slowStartMs?: number; readMs?: number; onStart?: () => void } = {}) {
     const home = limaHome();
     mkdirSync(join(home, ".lima", "factory-test-1"), { recursive: true });
     writeFileSync(join(home, ".lima", "factory-test-1", "serial.log"), "booting\r\n[  OK  ] Reached target Network\r\n\r\n");
@@ -1258,6 +1261,7 @@ describe("LimaSandboxes against a fake limactl", () => {
       if (cmd === "ssh") return ok();
       if (sub === "shell") return out("-P OUTPUT DROP\n");
       if (sub === "start") {
+        opts.onStart?.();
         if (opts.bySignal) return defaultRun(["sleep", String(HOUR_MS / 1000)], runOpts);
         await delay(opts.startMs ?? 0);
         return { code: opts.startCode ?? 0, stdout: Buffer.alloc(0) };
@@ -1306,13 +1310,13 @@ describe("LimaSandboxes against a fake limactl", () => {
   }, 10_000);
 
   test("a start that fails logs one failed line, read before the machine's delete, and throws the same error", async () => {
-    stopClock();
-    const { sandboxes, lines, index } = hostSetup({ startCode: 1 });
+    const forward = stopClock();
+    const { sandboxes, lines, index } = hostSetup({ startCode: 1, onStart: () => forward(7_000) });
     await expect(sandboxes.create()).rejects.toThrow(/^limactl start failed \(exit 1\)$/);
     const host = lines.filter(isHostLine);
     expect(host).toHaveLength(2); // and its second machine's
-    expect(host[0]).toMatch(/^lima: limactl start of factory-test-1 failed after 0 s: instances .*; qemu processes 2; memory level 41%; .*; serial: \[ OK \] Reached target Network$/);
-    expect(host[1]).toMatch(/^lima: limactl start of factory-test-2 failed after 0 s: /);
+    expect(host[0]).toMatch(/^lima: limactl start of factory-test-1 failed after 7 s: instances .*; qemu processes 2; memory level 41%; .*; serial: \[ OK \] Reached target Network$/);
+    expect(host[1]).toMatch(/^lima: limactl start of factory-test-2 failed after 7 s: /);
     const stop = index((c) => c[1] === "stop");
     expect(stop).toBeGreaterThan(0);
     for (const read of [index((c) => c[0] === "/bin/ps"), index((c) => c[0] === "/usr/sbin/sysctl"), index((c) => c[1] === "list" && c[3] !== "{{.Name}}")]) {

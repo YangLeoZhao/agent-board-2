@@ -266,6 +266,7 @@ describe("checkOnce", () => {
       expect(await checkOnce({ ...s.d, wallMs: 300, teardownMs: 300 }, going().signal)).toBeNull();
       expect(told).toBe(true);
       expect(performance.now() - started).toBeLessThan(STUCK_MS);
+      expect(s.w.log).toContain("runner: check: its limit of 0.3 s has passed: it is ended");
       expect(probes(s.w)).toBe(0);
       expect(s.w.log.filter((l) => l.includes("goes on without waiting"))).toHaveLength(ends ? 0 : 1);
     }

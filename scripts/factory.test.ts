@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
+import { defaultAnHour, HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 
 const CLI = new URL("factory", import.meta.url).pathname;
 const TOKEN = "owner-test-token";
@@ -406,7 +406,7 @@ describe("door: what is so now, read back (T377)", () => {
     routes = { [SEND]: [200, { seq: 5 }], [READ]: [200, now("open", true, 3)] };
     slow = { [READ]: [HOUR_MS] };
     const started = Date.now();
-    expect(await run(["door", "open"], { FACTORY_TIMEOUT_MS: "300" })).toEqual({ code: 0, out: '{"seq":5}\n', err: UNREAD });
+    expect(await run(["door", "open"], { FACTORY_TIMEOUT_MS: "300", ...defaultAnHour(10_000) })).toEqual({ code: 0, out: '{"seq":5}\n', err: UNREAD }); // its default hangs
     expect(Date.now() - started).toBeLessThan(STUCK_MS);
   });
 

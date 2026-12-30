@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RecoveryStatus } from "../../server/recovery.ts";
-import { HOUR_MS, STUCK_MS } from "../../core/test/load.ts";
+import { defaultAnHour, HOUR_MS, STUCK_MS } from "../../core/test/load.ts";
 import { readPoint } from "./point.ts";
 
 // As the Worker does (server/owner.ts): a POST /factory/sql without a valid Idempotency-Key or a JSON
@@ -2093,7 +2093,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
   ] as const)("a %s that never answers stops the rollout at step %s with the halt state unknown", async (call, step, onDeploy) => {
     await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: call, onDeploy }, async (url, _state, log) => {
       const start = Date.now();
-      const r = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } });
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5", ...defaultAnHour(30_000) } }); // its default hangs
       expect(Date.now() - start).toBeLessThan(STUCK_MS);
       expect(r.status).toBe(1);
       expect(r.stderr).toContain(`rollout stopped at step ${step}: scripts/factory ${call} failed or did not answer within 0.5s`);

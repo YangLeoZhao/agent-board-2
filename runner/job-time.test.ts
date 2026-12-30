@@ -126,6 +126,7 @@ describe("the job's own limit", () => {
     const { r, ms } = await timedJob(deps(w, grant, m.local, new AbortController().signal));
     expect(ms).toBeLessThan(STUCK_MS);
     expect(r).toMatchObject({ failed_step: "clone", note: "clone: step error (JOB_TIME_OVER)" });
+    expect(w.log).toContain("runner: J40: its limit of 4 s has passed: it is ended"); // wall_s and endMs
     expect(settled).toBe(true);
     expect(existsSync(join(w.work, "job"))).toBe(false); // no machine was made: the job's own directory is gone
   });
