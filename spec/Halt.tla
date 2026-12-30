@@ -55,6 +55,13 @@ Takes == TRUE
 \* For a control: it leaves the halt as it is.
 Leaves == FALSE
 
+\* A commit seen and not read makes the last verdict older.
+StillAt  == FALSE
+KeepsAt  == at                                \* for a control: the verdict stays on it
+\* A red reading halts a factory that runs, also one the owner resumed while main was red.
+RedStops == reason = "none"
+FirstRed == reason = "none" /\ base # "fail"  \* for a control: only the first red reading
+
 (* ------------------------------ the world ------------------------------- *)
 
 \* A new commit lands on main: its checks are pending and the factory has not seen it.
@@ -88,13 +95,13 @@ Resume ==
 Read ==
     /\ seen' = TRUE /\ at' = TRUE
     /\ base' = (IF gh = "pending" THEN "unknown" ELSE gh)
-    /\ reason' = (IF gh = "fail" /\ reason = "none" THEN "baseline" ELSE reason)
+    /\ reason' = (IF gh = "fail" /\ RedStops THEN "baseline" ELSE reason)
     /\ UNCHANGED <<gh, hist>>
 
 \* A pull request's reading: it shows main's newest commit and not its checks.
 See ==
     /\ ~seen
-    /\ seen' = TRUE /\ at' = FALSE
+    /\ seen' = TRUE /\ at' = StillAt
     /\ UNCHANGED <<gh, base, reason, hist>>
 
 \* Ticket.tla's Baseline: a failure while main is read red halts the factory.
@@ -135,4 +142,13 @@ OnlyOwner == [][(reason # "none" /\ (asked \/ reason = "invariant") /\ reason' =
 
 \* The factory ends a halt only on main read green on the newest commit seen.
 OnGreen == [][(reason # "none" /\ reason' = "none" /\ by' = "factory") => (base = "pass" /\ at)]_vars
+
+\* When the factory first sees main's newest commit, a verdict said to be on it is that
+\* commit's own. It names no action, so it holds for any that sees a commit.
+SeenIsRead == [][(~seen /\ seen' /\ at') => base' = (IF gh = "pending" THEN "unknown" ELSE gh)]_vars
+
+\* No reading of a red main leaves the factory running. Said with ENABLED, for the second
+\* red reading of one commit after the owner's resume: if it did not halt, it would change
+\* nothing, and a property of steps does not see a step that changes nothing.
+RedHalts == gh = "fail" => ~ENABLED (Read /\ reason' = "none")
 =============================================================================

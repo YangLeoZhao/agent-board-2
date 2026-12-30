@@ -113,6 +113,8 @@ SpecBlind == Init /\ [][Next]_vars /\ WF_vars(Go)
 GreenEnds == (reason = "baseline" /\ gh = "pass") ~> (reason # "baseline" \/ gh # "pass")
 OnlyOwner == [][(reason # "none" /\ (asked \/ reason = "invariant") /\ reason' = "none") => by' = "owner"]_vars
 OnGreen == [][(reason # "none" /\ reason' = "none" /\ by' = "factory") => (base = "pass" /\ at)]_vars
+SeenIsRead == [][(~seen /\ seen' /\ at') => base' = (IF gh = "pending" THEN "unknown" ELSE gh)]_vars
+RedHalts == gh = "fail" => ~ENABLED (Read /\ reason' = "none")
 spec/Lease.tla
 EXTENDS Naturals, FiniteSets
 MaxTok == Cardinality(Jobs) * MaxGen
