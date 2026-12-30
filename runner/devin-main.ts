@@ -84,6 +84,7 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
   });
   // While the account has nothing left, this file says so: a restart is limited from its first lease request.
   const quota = new Quota(quotaMs, join(c.work_dir, `quota-${c.name}`), log);
+  if (quota.out) log(`devin: the account had nothing left: limited, asking ${quota.askAt === 0 ? "at once" : `at ${new Date(quota.askAt).toISOString()}`}`);
   const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
   const deps: LeaseDeps = {
     server: new HttpServer(c.server, credential, config),
@@ -93,7 +94,6 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
     version,
     ...(quota.out ? { limited: { probeAt: 0, model: config.models.build } } : {}),
   };
-  if (quota.out) log(`devin: the account had nothing left: limited, asking ${Date.now() < quota.askAt ? `at ${new Date(quota.askAt).toISOString()}` : "at once"}`);
   const worker: Worker = {
     run: ({ grant, githubToken, githubTokens, signal }) => runDevinJob({
       grant, config, devin, apiKey, maxAcu: settings.max_acu_limit, mode: settings.devin_mode ?? DEFAULT_DEVIN_MODE,

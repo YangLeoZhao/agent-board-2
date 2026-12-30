@@ -1402,10 +1402,13 @@ test("started again within the hour: limited from the first lease request, no se
   const s = await stand([OUT]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.w.grant("build", {});
+  const before = Date.now();
   await run(s);
+  const after = Date.now();
   expect(result(s)).toMatchObject({ failed_step: "account" });
   const askAt = Number(readFileSync(quotaFile(s), "utf8").trim());
-  expect(askAt).toBeGreaterThan(Date.now() + QUOTA_ASK_MS - 60_000);
+  expect(askAt).toBeGreaterThanOrEqual(before + QUOTA_ASK_MS);
+  expect(askAt).toBeLessThanOrEqual(after + QUOTA_ASK_MS);
   expect(statSync(quotaFile(s)).mode & 0o777).toBe(0o600);
 
   const flags = s.w.limitedFlags.length;
@@ -1420,6 +1423,16 @@ test("started again within the hour: limited from the first lease request, no se
   expect(s.w.log.filter((l) => HAD_NOTHING.test(l))).toEqual([`devin: the account had nothing left: limited, asking at ${new Date(askAt).toISOString()}`]);
   expect(s.w.log).not.toContain(PASSED);
   expect(Number(readFileSync(quotaFile(s), "utf8").trim())).toBe(askAt);
+});
+
+test("started again beside another adapter's quota file: not limited, and the file stays", { timeout: T }, async () => {
+  const s = await stand([], "other");
+  const text = `${Date.now() + QUOTA_ASK_MS}\n`;
+  writeFileSync(quotaFile(s), text, { mode: 0o600 });
+  await run(s, () => s.w.limitedFlags.length > 0);
+  expect(s.w.limitedFlags[0]).toBe(false);
+  expect(s.w.log.some((l) => HAD_NOTHING.test(l))).toBe(false);
+  expect(readFileSync(quotaFile(s), "utf8")).toBe(text);
 });
 
 // One tiny session at the start, then a job taken; the file gone, and the next start not limited.

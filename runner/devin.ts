@@ -776,7 +776,7 @@ export const QUOTA_PROMPT = "Reply with the single word ok. Do nothing else.";
 
 export class Quota {
   out = false;
-  askAt = 0;
+  askAt = 0; // while out: 0 means that the question is due
   readonly everyMs: number;
   private readonly file: string | null;
   private readonly log: (l: string) => void;
@@ -796,7 +796,8 @@ export class Quota {
     }
     this.out = true;
     const at = /^\d+$/.test(text.trim()) ? Number(text.trim()) : 0;
-    this.askAt = Math.min(at, Date.now() + everyMs);
+    const now = Date.now();
+    this.askAt = at <= now ? 0 : Math.min(at, now + everyMs);
   }
   gone(): void {
     this.out = true;
