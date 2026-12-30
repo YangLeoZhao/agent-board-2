@@ -14,13 +14,16 @@ const BEGAN: Seq = 7;
 const VERDICTS: readonly Baseline[] = ["green", "red", "unknown"];
 const REASONS = ["none", "owner", "baseline", "invariant"] as const;
 
-interface Row { readonly baseline: Baseline; readonly at: boolean; readonly reason: (typeof REASONS)[number] }
-const ROWS: readonly Row[] = VERDICTS.flatMap((baseline) => [true, false].flatMap((at) => REASONS.map((reason) => ({ baseline, at, reason }))));
+interface Row { readonly baseline: Baseline; readonly at: boolean; readonly red: boolean; readonly reason: (typeof REASONS)[number] }
+// `main_red`: true when read red, false when read green, and either when unknown, as after a new commit.
+const REDS = (b: Baseline): readonly boolean[] => (b === "unknown" ? [false, true] : [b === "red"]);
+const ROWS: readonly Row[] = VERDICTS.flatMap((baseline) =>
+  REDS(baseline).flatMap((red) => [true, false].flatMap((at) => REASONS.map((reason) => ({ baseline, at, red, reason })))));
 
 function stateOf(r: Row): State {
   const s = initial();
   const factory: FactoryRow = {
-    ...s.factory, main_sha: MAIN, baseline: r.baseline, baseline_sha: r.at ? MAIN : OLDER,
+    ...s.factory, main_sha: MAIN, baseline: r.baseline, baseline_sha: r.at ? MAIN : OLDER, main_red: r.red,
     halted: r.reason !== "none", halt_reason: r.reason === "none" ? null : r.reason, halt_seq: r.reason === "none" ? null : BEGAN,
   };
   return { ...s, factory };
@@ -37,6 +40,7 @@ const c = <K extends EventKind>(x: Case<K>): Case => x as unknown as Case;
 
 const CASES: readonly Case[] = [
   c({ name: "the owner's resume", kind: "Resumed", payload: {}, actor: "owner:leo", model: H.Resume }),
+  c({ name: "the owner's resume unless main is red", kind: "Resumed", payload: { unless_red: true }, actor: "owner:leo", model: H.ResumeUnlessRed }),
   c({ name: "the factory's own resume on the newest commit", kind: "Resumed", payload: { main: MAIN }, actor: "server", model: H.Go }),
   c({ name: "the factory's own resume on another commit", kind: "Resumed", payload: { main: OLDER }, actor: "server", model: () => null }),
   c({ name: "the owner's halt", kind: "Halted", payload: { reason: "owner", note: null }, actor: "owner:leo", model: H.Press }),
@@ -49,22 +53,26 @@ const CASES: readonly Case[] = [
 const run = (s: State, x: Case) =>
   step(s, { seq: SEQ, ts: 1_000_000, actor: x.actor, ticket_id: null, kind: x.kind, payload: x.payload } as Parameters<typeof step>[1]);
 
-const label = (r: Row) => `${r.baseline}, ${r.at ? "on the newest commit" : "on an older one"}, ${r.reason}`;
+const label = (r: Row) => `${r.baseline}, ${r.at ? "on the newest commit" : "on an older one"}, ${r.red ? "red" : "not red"}, ${r.reason}`;
+const own = CASES.find((x) => x.name === "the factory's own resume on the newest commit")!;
+const elsewhere = CASES.find((x) => x.name === "the factory's own resume on another commit")!;
+const unlessRed = CASES.find((x) => x.name === "the owner's resume unless main is red")!;
 
-describe("step against core/halt.ts, from each of the 24 rows", () => {
+describe("step against core/halt.ts, from each of the 32 rows", () => {
   for (const x of CASES) {
     test(x.name, () => {
       for (const r of ROWS) {
         const s = stateOf(r);
         const before = H.haltOf(s.factory);
-        expect(before, label(r)).toEqual({ base: r.baseline === "green" ? "pass" : r.baseline === "red" ? "fail" : "unknown", at: r.at, reason: r.reason });
+        expect(before, label(r)).toEqual({ base: r.baseline === "green" ? "pass" : r.baseline === "red" ? "fail" : "unknown", at: r.at, red: r.red, reason: r.reason });
         const res = run(s, x);
         const f = res.state.factory;
         const want = x.model(before) ?? before;
         expect(H.haltOf(f), label(r)).toEqual(want);
         expect(f.halted, label(r)).toBe(want.reason !== "none");
+        // A halt that changes hands between the owner and a red main starts anew from this event.
         const seq = want.reason === "none" ? null
-          : before.reason === "none" || (before.reason === "baseline" && want.reason === "owner") ? SEQ
+          : before.reason === "none" || (before.reason === "baseline" && want.reason === "owner") || (before.reason === "owner" && want.reason === "baseline") ? SEQ
           : s.factory.halt_seq;
         expect(f.halt_seq, label(r)).toBe(seq);
         // A resume its rule does not allow is refused; any other event is taken, a no-op included.
@@ -77,12 +85,24 @@ describe("step against core/halt.ts, from each of the 24 rows", () => {
     });
   }
 
-  test("of the 24 rows exactly one takes the factory's own resume: main read green on the newest commit, halted because main was red", () => {
+  test("of the 32 rows exactly one takes the factory's own resume: main read green on the newest commit, halted because main was red", () => {
     const takes = ROWS.filter((r) => {
-      const res = run(stateOf(r), CASES[1]!);
+      const res = run(stateOf(r), own);
       return res.rejected === null && !res.state.factory.halted;
     });
-    expect(takes).toEqual([{ baseline: "green", at: true, reason: "baseline" }]);
-    expect(ROWS.filter((r) => run(stateOf(r), CASES[2]!).rejected === null)).toEqual([]);
+    expect(takes).toEqual([{ baseline: "green", at: true, red: false, reason: "baseline" }]);
+    expect(ROWS.filter((r) => run(stateOf(r), elsewhere).rejected === null)).toEqual([]);
+  });
+
+  test("the owner's resume unless main is red takes the owner's halt alone, and starts no factory whose main is red", () => {
+    const taken = ROWS.filter((r) => run(stateOf(r), unlessRed).rejected === null);
+    expect(taken.map((r) => r.reason)).toEqual(taken.map(() => "owner"));
+    expect(taken).toHaveLength(ROWS.filter((r) => r.reason === "owner").length);
+    for (const r of taken) {
+      const f = run(stateOf(r), unlessRed).state.factory;
+      expect([f.halted, f.halt_reason], label(r)).toEqual(r.red ? [true, "baseline"] : [false, null]);
+    }
+    // Red is `main_red`: a new commit whose checks still run is red.
+    expect(taken.filter((r) => r.red && r.baseline === "unknown")).toHaveLength(2);
   });
 });

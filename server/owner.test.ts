@@ -1022,6 +1022,9 @@ describe("a body that is not the command's is refused before any event", () => {
     ["a note that is not text", "POST", "/factory/halt", JSON.stringify({ note: 5 })],
     ["a halt with another field", "POST", "/factory/halt", JSON.stringify({ reason: "invariant" })],
     ["empty", "POST", "/factory/resume", ""],
+    ["a resume unless main is red that is false", "POST", "/factory/resume", JSON.stringify({ unless_red: false })],
+    ["a resume unless main is red that is not a flag", "POST", "/factory/resume", JSON.stringify({ unless_red: "true" })],
+    ["a resume with another field", "POST", "/factory/resume", JSON.stringify({ unless_red: true, main: "x" })],
   ])("%s", async (_, method, path, raw) => {
     const w = await world();
     await w.create();
@@ -1611,6 +1614,53 @@ describe("GET /factory says when each switch was last set (T305)", () => {
     expect((await at(w, NOW + 9000, "POST", "/factory/halt")).status).toBe(200);
     expect(w.state.factory).toEqual(before);
     expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 5000 });
+  });
+
+  test("POST /factory/resume {unless_red}: red, it ends nothing, says so and gives no time of a resume; not red, it resumes; only the owner's halt (T416)", async () => {
+    const w = await world();
+    const HALTED = "main is red: the factory stays halted, and resumes by itself once main is green";
+    const unlessRed = (t: number, key?: string) => {
+      w.clock.t = t;
+      return call(w, "POST", "/factory/resume", { body: { unless_red: true }, ...(key === undefined ? {} : { key }) });
+    };
+    const refusedNow = async (t: number) => {
+      const before = w.state.factory;
+      expect((await unlessRed(t)).status).toBe(409);
+      expect(lastEvent(w)).toMatchObject({ kind: "Resumed", payload: { unless_red: true }, rejected: "not-enabled", actions: [] });
+      expect(w.state.factory).toEqual(before);
+    };
+    await refusedNow(NOW + 1000); // not halted
+    await w.send("MainObserved", { main_sha: sha("m1"), ci: "fail" }, "github");
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", main_red: true });
+    await refusedNow(NOW + 10_000); // a red main's halt
+    // The owner's halt over a red main is handed to it, from this event.
+    expect((await at(w, NOW + 20_000, "POST", "/factory/halt")).status).toBe(200);
+    const r = await unlessRed(NOW + 30_000, "unless-red");
+    const seq = lastEvent(w).seq;
+    expect(r).toEqual({ status: 200, body: { seq, halted: HALTED } });
+    expect(lastEvent(w)).toMatchObject({ kind: "Resumed", actor: "owner:cli", payload: { unless_red: true }, rejected: null, actions: [] });
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", halt_seq: seq });
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 30_000 });
+    // Read back from its event: the same key gets the same answer, and nothing more is logged.
+    expect(await unlessRed(NOW + 31_000, "unless-red")).toEqual(r);
+    expect(lastEvent(w).seq).toBe(seq);
+    // A new commit whose checks still run: main is still red.
+    await w.send("MainObserved", { main_sha: sha("m2"), ci: "pending" }, "github");
+    expect(w.state.factory).toMatchObject({ baseline: "unknown", main_red: true });
+    expect((await at(w, NOW + 40_000, "POST", "/factory/halt")).status).toBe(200);
+    expect((await unlessRed(NOW + 50_000)).body).toEqual({ seq: lastEvent(w).seq, halted: HALTED });
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline" });
+    // Main green: the owner's halt ends, as with an empty body, and gives its time.
+    await w.send("MainObserved", { main_sha: sha("m2"), ci: "pass" }, "github");
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", main_red: false }); // only a reading in the alarm's turn resumes
+    expect((await at(w, NOW + 60_000, "POST", "/factory/halt")).status).toBe(200);
+    expect(await unlessRed(NOW + 70_000)).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(lastEvent(w)).toMatchObject({ rejected: null, actions: ["Resume"] });
+    expect(w.state.factory).toMatchObject({ halted: false, halt_reason: null, halt_seq: null });
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: NOW + 70_000, halted: null });
+    // An invariant's halt: refused.
+    await w.send("InvariantViolated", { invariant: "OneJob", ticket: null, event: 1 }, "server");
+    await refusedNow(NOW + 80_000);
   });
 
   test("the factory's own resume, from readings of main, gives its time; a later one of the owner's replaces it", async () => {

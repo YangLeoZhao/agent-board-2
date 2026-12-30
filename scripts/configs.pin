@@ -43,12 +43,14 @@ spec/Door.staticcap.cfg | expect: violates CapHolds | CHECK_DEADLOCK FALSE SPECI
 spec/Door.weak.cfg | expect: violates-temporal Quiesces | CHECK_DEADLOCK FALSE SPECIFICATION SpecWeak CONSTANTS Tickets = {t1, t2, t3} Req = {r1, r2} Opt = {o1} Proposers = {d} Passes = 2 KBreak = 2 Cap = 1 Days = FALSE Disables = FALSE None = None Need = 2 ReqOnly = TRUE OthersCheck = TRUE HeedVeto = TRUE Window = TRUE EndClaim = TRUE PinApprove = TRUE PinAct = TRUE NeedHealable = TRUE OwnerOnly = TRUE OnePerPark = TRUE RetryOnce = TRUE CapGuard = TRUE ObeyBreaker = TRUE ObeyKill = TRUE ObeySystemic = TRUE PROPERTIES Quiesces
 spec/Halt.any.cfg | expect: violates-action OnlyOwner | SPECIFICATION Spec CONSTANT MayGo <- AnyHalt PROPERTY OnlyOwner
 spec/Halt.blind.cfg | expect: violates-temporal GreenEnds | SPECIFICATION SpecBlind PROPERTY GreenEnds
-spec/Halt.cfg | expect: pass | SPECIFICATION Spec INVARIANTS TypeOK RedHalts PROPERTIES GreenEnds OnlyOwner OnGreen SeenIsRead
+spec/Halt.cfg | expect: pass | SPECIFICATION Spec INVARIANTS TypeOK RedHalts RedKept PROPERTIES GreenEnds OnlyOwner OnGreen SeenIsRead InvariantStays
+spec/Halt.heedless.cfg | expect: violates RedKept | SPECIFICATION Spec CONSTANT Heeds <- Heedless INVARIANT RedKept
 spec/Halt.kept.cfg | expect: violates-action SeenIsRead | SPECIFICATION Spec CONSTANT StillAt <- KeepsAt PROPERTY SeenIsRead
 spec/Halt.leaves.cfg | expect: violates-action OnlyOwner | SPECIFICATION Spec CONSTANT Takes <- Leaves PROPERTY OnlyOwner
 spec/Halt.older.cfg | expect: violates-action OnGreen | SPECIFICATION Spec CONSTANT MayGo <- AnyGreen PROPERTY OnGreen
 spec/Halt.once.cfg | expect: violates RedHalts | SPECIFICATION Spec CONSTANT RedStops <- FirstRed INVARIANT RedHalts
 spec/Halt.stays.cfg | expect: violates-temporal GreenEnds | SPECIFICATION SpecStays PROPERTY GreenEnds
+spec/Halt.taken.cfg | expect: violates-action InvariantStays | SPECIFICATION Spec CONSTANT OwnersOnly <- AnyReason PROPERTY InvariantStays
 spec/Lease.can.cfg | expect: pass | SPECIFICATION Spec CONSTANTS Jobs = {j1, j2} Runners = {r1, r2} MaxGen = 2 Fenced = TRUE MaxTrip = 2 Picky = {j1} Picker = {r1} MaxMain = 1 FetchMain = TRUE NoJob = NoJob NoRunner = NoRunner INVARIANTS TypeOK OneLiveHolder LeaseShape LiveTokenIsHolders NoStaleAccept PROPERTIES NoLeaseWhilePaused AllSettle SettledStays
 spec/Lease.cfg | expect: pass | SPECIFICATION Spec CONSTANTS Jobs = {j1, j2} Runners = {r1, r2} MaxGen = 2 Fenced = TRUE MaxTrip = 2 Picky = {} Picker = {} MaxMain = 1 FetchMain = TRUE NoJob = NoJob NoRunner = NoRunner INVARIANTS TypeOK OneLiveHolder LeaseShape LiveTokenIsHolders NoStaleAccept PROPERTIES NoLeaseWhilePaused AllSettle SettledStays
 spec/Lease.main.cfg | expect: pass | SPECIFICATION Spec CONSTANTS Jobs = {j1, j2} Runners = {r1, r2} MaxGen = 1 Fenced = TRUE MaxTrip = 0 Picky = {} Picker = {} MaxMain = 3 FetchMain = TRUE NoJob = NoJob NoRunner = NoRunner INVARIANTS TypeOK OneLiveHolder LeaseShape LiveTokenIsHolders NoStaleAccept FreshBase PROPERTIES NoLeaseWhilePaused AllSettle SettledStays

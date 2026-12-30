@@ -106,6 +106,45 @@ test("the night of the 29th: halted at rest by a red main, it reads main for an 
   expect(dump(into)).toBe(dump(w.db));
 });
 
+test("halted by the owner over a red main at rest, a new Factory, a new commit whose checks run: the resume unless main is red hands the halt to the red main, which alarms and ends by itself once main is green (T416)", async () => {
+  const w = await new World().start();
+  const first = factoryRow(w.db);
+  await pushed(w, main("m1", "fail"));
+  await minutes(w);
+  expect(faults(w, "halted").map((f) => f.resolved_seq)).toEqual([null]);
+  await w.send("Halted", { reason: "owner", note: "rollout" });
+  await minutes(w);
+  expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "owner", main_red: true });
+  expect(faults(w, "halted").map((f) => f.resolved_seq !== null)).toEqual([true]);
+  await w.restart().start();
+  w.github.main = main("m2", "pending");
+  await w.send("MainObserved", w.github.main, "github"); // as if read while a ticket was busy
+  expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "owner", baseline: "unknown", main_sha: sha("m2"), main_red: true });
+  const alerts = w.alerts.sent.length;
+  const r = await w.send("Resumed", { unless_red: true });
+  expect([r.rejected, r.actions]).toEqual([null, []]);
+  expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", halt_seq: r.seq });
+  await minutes(w);
+  const open = faults(w, "halted").filter((f) => f.resolved_seq === null);
+  expect(open).toHaveLength(1);
+  expect(open[0]!.detail).toEqual({ reason: "baseline" });
+  expect(faultAction(open[0]!)).toBe(WORDS);
+  expect(w.alerts.sent.slice(alerts).map((a) => a.fault.class)).toContain("halted");
+  await minutes(w, 3); // read each minute, its checks still running
+  expect(halted(w)).toBe(true);
+  expect(resumes(w)).toEqual([]);
+  w.github.main = main("m2", "pass"); // no push tells of it
+  await minutes(w);
+  expect(w.state.factory).toMatchObject({ halted: false, halt_reason: null, baseline: "green", main_red: false });
+  expect(resumes(w).map((e) => [e.payload, e.dedup])).toEqual([[{ main: sha("m2") }, `resume:${r.seq}`]]);
+  await minutes(w);
+  expect(faults(w, "halted").map((f) => f.resolved_seq !== null)).toEqual([true, true]);
+  const into = memory();
+  init(into, SCHEMA, first);
+  rebuild(w.db, into, ENV);
+  expect(dump(into)).toBe(dump(w.db));
+});
+
 test("red, green, red, green: two resumes with two keys, two alarms, both ended; no limit", async () => {
   const w = await new World().start();
   for (const at of ["m1", "m2"]) {
