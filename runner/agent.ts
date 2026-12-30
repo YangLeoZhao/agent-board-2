@@ -299,8 +299,10 @@ const CUT_MS = 30_000;
 export function commandsAccount(ran: CommandsRan, timedOut: boolean, words: (command: string) => string): string {
   const s = (ms: number) => Math.round(ms / 1000);
   if (ran.count === 0) return `commands: none ran in ${s(ran.sessionMs)} s`;
-  const running = (r: Ran) => !r.ended || (timedOut && CUT_EXITS.includes(r.exit) && ran.sessionMs - r.at <= CUT_MS);
   const kept = [...ran.longest, ...ran.last];
+  // A cut-off answer is the kill only when no kept command ended after it: one that did ran past it.
+  const running = (r: Ran) => !r.ended || (timedOut && CUT_EXITS.includes(r.exit) && ran.sessionMs - r.at <= CUT_MS
+    && !kept.some((o) => o.ended && o.at > r.at));
   const lines = kept.map((r) => {
     const how = running(r) ? "running at the end" : r.exit === null ? "exit code unknown" : `exit code ${r.exit}`;
     return `- ${s(r.ms)} s, ${how}: ${words(r.command)}`;

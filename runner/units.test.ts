@@ -579,6 +579,28 @@ describe("a failed session's account of its commands", () => {
     expect(accountOf(own.note)).toContain("- 600 s, exit code 137: npm test");
   });
 
+  test("a 137 near the limit with a command that ended after it: it was not running at the end", async () => {
+    const r = await play([
+      says("m0"), 2_650_000, use("m1", "c1", "npm test"), 38_000, use("m1", "c2", "ls"), 2_000,
+      answer("c1", "Exit code 137", true), 3_000, answer("c2", "ok"), 7_000,
+    ], LIMIT);
+    expect(accountOf(r.note)).toBe([
+      "commands: 2 ran, for 43 s of 2700 s; the last 2; none was running at the end, the last ended 7 s before",
+      "- 40 s, exit code 137: npm test",
+      "- 5 s, exit code 0: ls",
+    ].join("\n"));
+    // One that ended before the 137 leaves it running at the end.
+    const after = await play([
+      says("m0"), 2_650_000, use("m1", "c1", "npm test"), 38_000, use("m1", "c2", "ls"), 2_000,
+      answer("c2", "ok"), 3_000, answer("c1", "Exit code 137", true), 7_000,
+    ], LIMIT);
+    expect(accountOf(after.note)).toBe([
+      "commands: 2 ran, for 43 s of 2700 s; the last 2",
+      "- 2 s, exit code 0: ls",
+      "- 43 s, running at the end: npm test",
+    ].join("\n"));
+  });
+
   test("the limit while the model thinks: none was running, and when the last ended", async () => {
     const r = await play([use("m1", "c1", "npm ci"), 30_000, answer("c1", "Exit code 1", true), 2_670_000], LIMIT);
     expect(accountOf(r.note)).toBe([
