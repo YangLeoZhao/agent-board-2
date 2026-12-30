@@ -1251,6 +1251,18 @@ function apply(c: Ctx): void {
       // newest commit it has seen, and `main` is that commit (core/halt.ts Go).
       const main = e.payload.main;
       if (main !== undefined) need(H.Go(H.haltOf(c.factory)) !== null && main === c.factory.main_sha);
+      // With `unless_red`, the owner's resume of the owner's halt unless main is red (core/halt.ts ResumeUnlessRed). Main
+      // red, the halt becomes one because main is red, from this event, which keys the factory's own resume of it.
+      const { unless_red } = e.payload;
+      need(unless_red === undefined || unless_red === true, "invalid");
+      if (unless_red === true) {
+        const next = H.ResumeUnlessRed(H.haltOf(c.factory));
+        need(next !== null);
+        if (next.reason !== "none") {
+          c.factory = { ...c.factory, halt_reason: next.reason, halt_seq: e.seq };
+          return;
+        }
+      }
       need(c.factoryAction("Resume", "owner"));
       settleAll(c);
       break;

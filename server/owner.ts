@@ -111,8 +111,9 @@ const COMMANDS: readonly Command[] = [
     build: (id) => ({ kind: "TicketArchived", payload: { ticket: id } }) },
   { method: "POST", path: /^\/factory\/halt$/, ticket: false, body: shaped({ note: maybe(text) }, ["note"]),
     build: (_, b) => ({ kind: "Halted", payload: { reason: "owner", note: (b.note ?? null) as string | null } }) },
-  { method: "POST", path: /^\/factory\/resume$/, ticket: false, body: none,
-    build: () => ({ kind: "Resumed", payload: {} }) },
+  // With `unless_red`, the owner's halt only, and over a red main it becomes the red main's (core/halt.ts ResumeUnlessRed).
+  { method: "POST", path: /^\/factory\/resume$/, ticket: false, body: shaped({ unless_red: (v) => v === true }, ["unless_red"]),
+    build: (_, b) => ({ kind: "Resumed", payload: b.unless_red === true ? { unless_red: true } : {} }) },
   // The doctor's door (#406): the owner's switch, and the only way the breaker is reset; or the number of proposals the
   // doctor may make in any 24 hours (T328). One of the two, never both.
   { method: "POST", path: /^\/factory\/door$/, ticket: false, body: (v) => shaped({ open: flag })(v) || shaped({ proposals_a_day: Number.isInteger })(v),
@@ -158,6 +159,10 @@ function answer(db: Sql, seq: Seq): Response {
   // A halt of a factory already halted is logged and takes no action (core/step.ts). A red-main halt
   // becomes the owner's, and any halt, the owner's or not, lasts until the owner resumes.
   if (event.kind === "Halted" && e.actions === "[]") return json(200, { seq, already: "the factory was already halted: it stays halted until you resume it" });
+  // A resume unless main is red that ended no halt handed it to the red main.
+  if (event.kind === "Resumed" && event.payload.unless_red === true && e.actions === "[]") {
+    return json(200, { seq, halted: "main is red: the factory stays halted, and resumes by itself once main is green" });
+  }
   if (event.kind === "RunnerRegistered") {
     return json(200, { seq, runner: db.exec("SELECT id FROM runners WHERE name = ?", [event.payload.name])[0]!.id });
   }
@@ -462,14 +467,14 @@ export function limitsOf(config: Config) {
 // (a `DoorSet` with `proposals_a_day`, T328) and a resume, each the time of his latest such command taken; a resume is
 // the later of the owner's and the factory's own (server/resume.ts). His commands are found by their keys (`owner:<key>`), and
 // the factory's resumes by theirs (`resume:<halt_seq>`), through the index of `dedup`, so the log is not walked; a refused
-// one is left out. And `halted`, since when the factory is halted: the time of the event `halt_seq`, whoever halted it.
+// one is left out, and so is a resume that ended no halt (a resume unless main is red, over a red main). And `halted`, since when the factory is halted: the time of the event `halt_seq`, whoever halted it.
 // Each is a time or null.
 export function switchedAt(db: Sql): { seats: Ts | null; door: Ts | null; proposals: Ts | null; resumed: Ts | null; halted: Ts | null } {
   // The ends of each range are bound: the simulation's database takes no `;` inside the SQL.
   const at = new Map(db.exec(
     `SELECT CASE WHEN kind = 'DoorSet' AND json_type(payload, '$.proposals_a_day') IS NOT NULL THEN 'proposals' ELSE kind END AS k,
       max(ts) AS ts FROM events WHERE ((dedup >= ? AND dedup < ?) OR (dedup >= ? AND dedup < ? AND kind = 'Resumed')) AND rejected IS NULL
-      AND kind IN ('SeatsSet', 'DoorSet', 'Resumed') GROUP BY k`,
+      AND kind IN ('SeatsSet', 'DoorSet', 'Resumed') AND NOT (kind = 'Resumed' AND actions = '[]') GROUP BY k`,
     ["owner:", "owner;", "resume:", "resume;"],
   ).map((e) => [e.k as string, e.ts as Ts]));
   const f = factoryRow(db);
