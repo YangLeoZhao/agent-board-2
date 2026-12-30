@@ -200,7 +200,9 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       const r = v.factory.halt_reason;
       return v.factory.halted && r !== "owner" && r !== "invariant" ? factory({ reason: r }) : [];
     },
-    ended: (_, v) => !v.factory.halted,
+    // Once the halt is no longer for its reason: it ended, or the owner's Halt or an invariant took it over. The owner
+    // knows of a halt the owner pressed, and an invariant raises its own alarm: this one would promise a resume that does not come.
+    ended: (f, v) => (v.factory.halted ? v.factory.halt_reason : null) !== f.detail.reason,
   },
   invariant: {
     raise: (v) =>
@@ -551,6 +553,10 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
   }
   if (f.class === "export-failed" && typeof f.detail.error === "string" && Object.hasOwn(EXPORT_REFUSALS, f.detail.error)) {
     return EXPORT_REFUSALS[f.detail.error as keyof typeof EXPORT_REFUSALS];
+  }
+  if (f.class === "halted" && f.detail.reason === "baseline") {
+    return "Main is red, so nothing new starts. Fix main: the factory resumes by itself once the required checks pass on main's newest commit, and this alarm ends. " +
+      "`scripts/factory resume` resumes it now; `scripts/factory halt` keeps it halted until you resume it.";
   }
   if (f.class === "builds-failing") return buildsFailingAction(f);
   if (f.class === "after") return afterAction(f.detail);

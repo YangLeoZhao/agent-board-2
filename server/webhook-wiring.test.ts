@@ -63,6 +63,7 @@ test("a push to main brings main's reading forward to the next alarm", async () 
 
 test("an issues delivery from the alerts repo checks the alert issues at once, not at the next sweep", async () => {
   const w = await new World().start();
+  w.github.main = { ...w.github.main, ci: "fail" };
   await w.send("Halted", { reason: "baseline", note: null });
   await w.alarm(); // the alert issue is opened
   await w.alarm(); // and checked while still open: the next check waits a sweep

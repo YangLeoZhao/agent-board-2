@@ -838,7 +838,7 @@ function switches(day, factory) {
     number: cap === null ? null : proposals(cap),
   }, {
     key: "factory", title: "The factory", state: f.halted ? "halted" : "running",
-    says: [f.halted ? "Halted. Running jobs finish; nothing new starts." : "Running. New work starts as runners are free."],
+    says: [f.halted ? `Halted. Running jobs finish; nothing new starts.${f.halt_reason === "baseline" ? " Main is red: it resumes by itself once main is green." : ""}` : "Running. New work starts as runners are free."],
     since: f.halted
       ? ["halted", typeof at.halted === "number" ? dayOf(at.halted, now) : null, f.halt_reason === "owner" ? "by you" : `by the factory: ${f.halt_reason}`].filter((x) => x !== null).join(" ")
       : typeof at.resumed === "number" ? `running since ${dayOf(at.resumed, now)}` : "not resumed in this log",

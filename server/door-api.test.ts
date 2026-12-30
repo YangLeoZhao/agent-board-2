@@ -1638,6 +1638,7 @@ test("main is read for the door only while it is open and main is red", async ()
   expect(await reads()).toBe(0);
   w.github.main = { ...w.github.main, ci: "fail" };
   await w.send("MainObserved", w.github.main, "github");
+  await w.send("Halted", { reason: "owner", note: null }); // not halted for a red main: only the door has it read
   expect(await reads()).toBe(1);
   await w.send("DoorSet", { open: false });
   expect(await reads()).toBe(0);

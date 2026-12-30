@@ -435,7 +435,7 @@ test("the factory: running since it was resumed or not resumed in this log; halt
     [with_({}, {}, { resumed: Date.UTC(2026, 11, 21, 15) }), "running since 21 Dec", running, HALT],
     [with_({}), "not resumed in this log", running, HALT],
     [with_({ halted: true, halt_reason: "owner", halt_seq: 9 }, {}, { halted: NOW - 42 * MIN, resumed: NOW - 3 * 60 * MIN }), "halted 13:23 today by you", halted, RESUME],
-    [with_({ halted: true, halt_reason: "baseline", halt_seq: 9 }, {}, { halted: NOW - 2 * MIN }), "halted 14:03 today by the factory: baseline", halted, RESUME],
+    [with_({ halted: true, halt_reason: "baseline", halt_seq: 9 }, {}, { halted: NOW - 2 * MIN }), "halted 14:03 today by the factory: baseline", ["Halted. Running jobs finish; nothing new starts. Main is red: it resumes by itself once main is green."], RESUME],
     [with_({ halted: true, halt_reason: "invariant", halt_seq: 9 }, {}, { halted: Date.UTC(2026, 11, 22, 15) }), "halted 22 Dec by the factory: invariant", halted, RESUME],
   ];
   for (const [r, when, says, button] of cases) {

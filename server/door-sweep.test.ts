@@ -478,7 +478,7 @@ describe("a step that is due but held is told once for each cause, though the pa
 
   test.each([
     ["door-shut", "scripts/factory door open", { kind: "DoorSet", payload: { open: false } }, (w: DoorWorld) => w.send("DoorSet", { open: true })],
-    ["halted", "scripts/factory resume", { kind: "Halted", payload: { reason: "baseline", note: null } }, (w: DoorWorld) => w.send("Resumed", {})],
+    ["halted", "scripts/factory resume", { kind: "InvariantViolated", payload: { invariant: "OneJob", ticket: null, event: 1 } }, (w: DoorWorld) => w.send("Resumed", {})],
   ] as const)("a merged fix's retry, held: %s", async (cause, command, begin, end) => {
     const w = await DoorWorld.open();
     const { parent, proposal } = await w.due();

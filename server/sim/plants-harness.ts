@@ -27,7 +27,7 @@ export const PLANTS: readonly Plant[] = [
   ["a failed effect retried without a limit", "server/effects.ts",
     [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 22],
   ["a merge call not pinned to the head", "server/effects.ts",
-    [["const a = await gh.mergePr(p, stopIfHalted);", "const a = await gh.mergePr({ ...p, sha: o.head_sha }, stopIfHalted);"]], /MainGreen|ReviewedMerge/, 30, 2],
+    [["const a = await gh.mergePr(p, stopIfHalted);", "const a = await gh.mergePr({ ...p, sha: o.head_sha }, stopIfHalted);"]], /MainGreen|ReviewedMerge/, 30, 3],
   // Without the gate an owner-lane ticket reaches the merge call without the owner (FrontTested's owner clause, at the
   // call) or with an approval #180 binds to its diff, which the merge record cannot fault: OwnerMerge, one step sooner.
   ["the owner gate removed", "core/ticket.ts",

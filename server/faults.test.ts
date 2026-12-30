@@ -51,7 +51,7 @@ const CASES: readonly Case[] = [
   },
   {
     cls: "halted", after: 0, subject: "factory",
-    setup: async (w) => (await w.send("MainObserved", { main_sha: sha("m0"), ci: "fail" }, "github"), null),
+    setup: async (w) => (w.github.main = { main_sha: sha("m0"), ci: "fail" }, await w.send("MainObserved", w.github.main, "github"), null),
     detail: () => ({ reason: "baseline" }),
     end: async (w) => void (await w.send("Resumed", {})),
   },
@@ -372,7 +372,8 @@ test("a repeat alert that fails is tried again ALERT_RETRY_MS later, not at ever
 test("a fault raised while the alert channel is down is alerted once it recovers", async () => {
   const w = await new World().start();
   w.alerts.failures = 1000;
-  await w.send("MainObserved", { main_sha: sha("m0"), ci: "fail" }, "github"); // halted: baseline
+  w.github.main = { main_sha: sha("m0"), ci: "fail" };
+  await w.send("MainObserved", w.github.main, "github"); // halted: baseline
   for (let i = 0; i < 12; i++) (w.clock.advance(400_000), await w.alarm());
   const halted = Object.values(w.state.faults).find((f) => f.class === "halted")!;
   expect(halted.notified_at).toBe(null);
