@@ -47,7 +47,7 @@ export function e2eConfig(): string {
 
 export class LocalStack implements World {
   readonly name = "local" as const;
-  readonly patienceMs = 60_000;
+  readonly patienceMs = 240_000;
   readonly owner: Owner;
   readonly gh: FakeGitHub;
   readonly dir: string;

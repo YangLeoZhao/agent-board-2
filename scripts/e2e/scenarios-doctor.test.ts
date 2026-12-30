@@ -40,5 +40,5 @@ registerScenarioGroup([], (getStack) => {
     expect(stack.gh.git(["show", `main:${fix.path}`])).toBe(fix.text.trim());
     expect(stack.gh.git(["show", `main:${f.path}`])).toBe(`${f.text}4`);
     expect(stack.lines.filter((l) => l.endsWith(`runner: P${proposal}: answered: pass`))).toHaveLength(2);
-  }, 240_000);
+  });
 });

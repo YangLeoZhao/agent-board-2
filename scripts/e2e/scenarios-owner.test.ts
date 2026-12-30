@@ -20,5 +20,5 @@ registerScenarioGroup([], (getStack) => {
     }
     expect(counted.asserts).toBe(s.asserts);
     expect(stack.lines.some((l) => l.includes("asked again at the rework's head")), "the review asked for changes to the person's push").toBe(true);
-  }, 120_000);
+  });
 });

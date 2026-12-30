@@ -24,5 +24,5 @@ registerScenarioGroup([], (getStack) => {
     await eventually("the alert", told(parent, "did not get its two passes within 2 hours"), stack.patienceMs);
     expect((await o.ticket(parent)).phase).toBe("parked");
     expect(silences()).toBe(TRIES);
-  }, 300_000);
+  });
 });

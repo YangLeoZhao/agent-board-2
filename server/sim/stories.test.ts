@@ -23,7 +23,7 @@ describe("stories", () => {
         const counts = actions as Record<string, number>;
         expect(FOR[name].filter((a) => !((counts[a] ?? 0) > 0)), `seed ${seed}`).toEqual([]);
       }
-    }, 60_000);
+    });
   }
 
   it("is told by name from the command line, and any other name is refused with the stories' names", () => {
@@ -49,7 +49,7 @@ describe("stories", () => {
     expect(told.actions).toEqual(want);
     expect({ ...told, actions: chunk.actions }).toEqual(chunk);
     expect(chunk.actions).toEqual({ Approve: 5, ReviewLeak: 0, Other: 2 });
-  }, 60_000);
+  });
 });
 
 // Merge rules broken on purpose, in a copy of the tree, each caught by the check named: by the story that is about it, or by
@@ -78,6 +78,6 @@ describe.concurrent("merge rules broken on purpose", () => {
       const stderr = await withPlanted([[file, edits]], (dir) => sim(dir, ...args));
       const m = FAILURE.exec(stderr);
       expect(m === null ? stderr : `${m[3]}: ${m[4]}`).toMatch(caught);
-    }, 300_000);
+    });
   }
 });

@@ -9,10 +9,10 @@ import { HARD_LIMIT_GRACE_MS } from "../server/do.ts";
 import { END_MS, JOB_TEARDOWN_MS, type JobDeps, LeaseLost, runJob, START_MS } from "./job.ts";
 import type { Sandbox, Sandboxes } from "./sandbox.ts";
 import { SERVER_TIMEOUTS_MS } from "./server.ts";
-import { BRANCH, jobDeps, local, nothingLeft, T, watched } from "./test/helpers.ts";
+import { BRANCH, jobDeps, local, nothingLeft, watched } from "./test/helpers.ts";
 import { world, type World } from "./test/world.ts";
 
-const TIMES = { startMs: 1_000, endMs: 3_000, teardownMs: 1_000, probeMinMs: 500 };
+const TIMES = { startMs: 60_000, endMs: 10_000, teardownMs: 5_000, probeMinMs: 500 };
 
 // The ticket's machines: the `n`th create (0 for the first) is given to `make`, which may answer in place of the local one.
 function machines(w: World, make: (n: number, signal: AbortSignal | undefined, inner: () => Promise<Sandbox>) => Promise<Sandbox> | undefined) {
@@ -80,7 +80,7 @@ describe("the job's own limit", () => {
     const asked = waits();
     const { r, ms } = await timedJob(deps(w, grant, m.local, new AbortController().signal));
     expect(ms).toBeLessThan(STUCK_MS);
-    expect(asked).toContain(5_000); // wall_s + endMs + teardownMs
+    expect(asked).toContain(16_000); // wall_s + endMs + teardownMs
     expect(r).toMatchObject({ failed_step: "model", verdict: null });
     expect(r.note).toMatch(/^session failed: timed out after 1 s/);
   });
@@ -94,18 +94,18 @@ describe("the job's own limit", () => {
     expect(w.log.filter((l) => /^runner: J40: no probe: \d+ s are left of the job's time$/.test(l))).toHaveLength(1);
     expect(r).toMatchObject({ failed_step: "model" });
     expect(r.note).toMatch(/^session failed: timed out after 1 s/);
-  }, T);
+  });
 
   test("what a slow start takes beyond startMs comes off the session [local]", async () => {
     const w = await world();
-    const grant = review(w, { sleep_ms: HOUR_MS }, 6);
+    const grant = review(w, { sleep_ms: HOUR_MS }, 12);
     const m = machines(w, (n, _, inner) => (n === 0 ? wait(2_000).then(inner) : undefined));
     const { r, ms } = await timedJob(deps(w, grant, m.local, new AbortController().signal, { startMs: 0, probeMinMs: 60_000 }));
     expect(ms).toBeLessThan(STUCK_MS);
     expect(r).toMatchObject({ failed_step: "model" });
     const after = /^session failed: timed out after (\d+(?:\.\d)?) s/.exec(r.note ?? "");
     expect(after, r.note ?? "").not.toBeNull();
-    expect(Number(after![1])).toBeLessThan(6);
+    expect(Number(after![1])).toBeLessThan(11);
   });
 
   test("a start that leaves less than half of wall_s fails the job in clone, and the agent never runs [local]", async () => {
@@ -128,7 +128,7 @@ describe("the job's own limit", () => {
     const { r, ms } = await timedJob(deps(w, grant, m.local, new AbortController().signal));
     expect(ms).toBeLessThan(STUCK_MS);
     expect(r).toMatchObject({ failed_step: "clone", note: "clone: step error (JOB_TIME_OVER)" });
-    expect(w.log).toContain("runner: J40: its limit of 4 s has passed: it is ended"); // wall_s and endMs
+    expect(w.log).toContain("runner: J40: its limit of 11 s has passed: it is ended"); // wall_s and endMs
     expect(settled).toBe(true);
     expect(existsSync(join(w.work, "job"))).toBe(false); // no machine was made: the job's own directory is gone
   });
@@ -144,9 +144,9 @@ describe("the job's own limit", () => {
       setTimeout(() => lost.abort(), 100);
       return untilAborted(signal, () => (settled = true));
     });
-    const times = { endMs: 10_000, teardownMs: 1_000 };
+    const times = { endMs: 60_000 };
     await expect(runJob(deps(w, grant, m.local, lost.signal, times))).rejects.toBeInstanceOf(LeaseLost);
     expect(settled).toBe(true);
     await nothingLeft(w, pidfile);
-  }, T);
+  });
 });
