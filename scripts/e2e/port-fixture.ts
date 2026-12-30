@@ -23,7 +23,7 @@ export async function createGitFakeFixture(): Promise<{
   const auth = (installationId: string) => new AppAuth({ appId: installationId, installationId, privateKeyPem: PEM }, { api: gh.url, clock: { now: () => Date.now() } });
   const builderAuth = auth("101");
   const opened = await builderAuth.call<{ number: number }>("POST", "/repos/o/r/pulls", { title: "T1", head: branch, base: "main" }, [201]);
-  await expect.poll(() => [gh.branchSha("main")!, headSha].every((s) => gh.git(["rev-parse", s]) && ciDone(gh, s)), { timeout: 5000 }).toBe(true);
+  await expect.poll(() => [gh.branchSha("main")!, headSha].every((s) => gh.git(["rev-parse", s]) && ciDone(gh, s))).toBe(true);
   const port = new GitHubAdapter({
     owner: "o", repo: "r", requiredChecks: ["ci"], builderAuth, reviewerAuth: auth("202"), reviewerLogin: REVIEWER,
     prNumberForTicket: () => opened.number,

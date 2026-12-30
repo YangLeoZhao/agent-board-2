@@ -12,8 +12,7 @@ import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { BRANCH } from "./test/helpers.ts";
 import { world } from "./test/world.ts";
 
-const TIMES = { startMs: 1_000, endMs: 3_000, teardownMs: 1_000 };
-const T = 10_000;
+const TIMES = { startMs: 60_000, endMs: 10_000, teardownMs: 5_000 };
 const NOTE = "Added src/b.ts.";
 const WORKING: Step[] = [{ detail: "working" }];
 const FINISHED: Step[] = [{ detail: "finished", push: { "src/b.ts": "new\n" }, output: { outcome: "pushed", note: NOTE } }];
@@ -73,15 +72,15 @@ describe("the Devin job's own limit", () => {
     const asked = waits();
     const { r, ms } = await timedJob(d);
     expect(ms).toBeLessThan(STUCK_MS);
-    expect(asked).toContain(5_000); // wall_s + endMs + teardownMs
+    expect(asked).toContain(16_000); // wall_s + endMs + teardownMs
     expect(r).toMatchObject({ failed_step: "model", note: "model: step error (JOB_TIME_OVER)" });
   });
 
   test("a session read that answers after the job's limit still lets the session end", async () => {
-    const { fake, devin, d } = await stand(WORKING, 1, { endMs: 2_000, teardownMs: 4_000 });
+    const { fake, devin, d } = await stand(WORKING, 1, { teardownMs: 20_000 });
     const get = devin.get.bind(devin);
     devin.get = async (id) => {
-      await wait(3_500);
+      await wait(11_500);
       return get(id);
     };
     const { r, ms } = await timedJob(d);
@@ -108,7 +107,7 @@ describe("the Devin job's own limit", () => {
   });
 
   test("a session ended only after the job's limit: nothing handed in, the environment's failure", async () => {
-    const { w, fake, devin, d } = await stand(FINISHED, 1, { teardownMs: 2_000 });
+    const { w, fake, devin, d } = await stand(FINISHED, 1, { teardownMs: 20_000 });
     const limit = d.grant.inputs.limits.wall_s * 1000 + d.endMs!;
     const end = devin.end.bind(devin);
     let t0 = 0;
@@ -125,7 +124,7 @@ describe("the Devin job's own limit", () => {
   });
 
   test("a pull request answered after the limit, inside the teardown, is reported", async () => {
-    const { w, d } = await stand(FINISHED, 1, { teardownMs: 4_000, pulls: { findOrOpen: () => wait(4_500).then(() => 57) } });
+    const { w, d } = await stand(FINISHED, 1, { teardownMs: 20_000, pulls: { findOrOpen: () => wait(11_500).then(() => 57) } });
     const { r, ms } = await timedJob(d);
     expect(ms).toBeLessThan(STUCK_MS);
     expect(r).toMatchObject({ pushed: w.head(BRANCH), pr_number: 57, failed_step: null });
@@ -140,7 +139,7 @@ describe("the Devin job's own limit", () => {
     const { fake, d } = await stand(FINISHED, 1, { signal: lost.signal, pulls: { findOrOpen } });
     await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
     expect(fake.deleted).toEqual(["devin-1"]);
-  }, T);
+  });
 
   test("a lease lost during the session's end gives no result and hands nothing in", async () => {
     const lost = new AbortController();
@@ -153,7 +152,7 @@ describe("the Devin job's own limit", () => {
     await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
     expect(w.head(BRANCH)).toBeNull();
     expect(fake.deleted).toEqual(["devin-1"]);
-  }, T);
+  });
 
   // The clock is put forward by hand: 20 s in the setup, 1 s at each read of the session. Of a wall_s of 60, 40 s are
   // left for the session: at most 41 reads, where the whole wall_s would give 60.
@@ -180,7 +179,7 @@ describe("the Devin job's own limit", () => {
     expect(r).toMatchObject({ failed_step: "model", note: `model: timed out\n\n${fake.lastMessage}` });
     expect(reads).toBeLessThanOrEqual(41);
     expect(fake.deleted).toEqual(["devin-1"]);
-  }, T);
+  });
 
   test("a setup that leaves less than half of wall_s fails in clone without making a session", async () => {
     const { fake, devin, d } = await stand(WORKING, 2, { startMs: 0 });
@@ -197,15 +196,17 @@ describe("the Devin job's own limit", () => {
 
   test("a lease lost on the first session read gives no result and ends the session", async () => {
     const lost = new AbortController();
-    const { fake, devin, d } = await stand(WORKING, 60, { signal: lost.signal });
+    const { fake, devin, d } = await stand(WORKING, 3_600, { signal: lost.signal });
     const get = devin.get.bind(devin);
     devin.get = (id) => {
       lost.abort();
       return get(id);
     };
+    const t0 = performance.now();
     await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
+    expect(performance.now() - t0).toBeLessThan(STUCK_MS);
     expect(fake.deleted).toEqual(["devin-1"]);
-  }, T);
+  });
 
   test("the key in what he pushed, the session ended never: a leak, in time, the adapter limited", async () => {
     const { w, devin, d, unended } = await stand(KEYED(), 1);
@@ -218,7 +219,7 @@ describe("the Devin job's own limit", () => {
   });
 
   test("the key in what he pushed, the session ended only after the job's limit: a leak, in time, not limited", async () => {
-    const { w, fake, devin, d, unended } = await stand(KEYED(), 1, { teardownMs: 2_000 });
+    const { w, fake, devin, d, unended } = await stand(KEYED(), 1, { teardownMs: 20_000 });
     const limit = d.grant.inputs.limits.wall_s * 1000 + d.endMs!;
     const end = devin.end.bind(devin);
     let t0 = 0;
@@ -236,16 +237,16 @@ describe("the Devin job's own limit", () => {
   });
 
   test("the key in what he pushed, the session ended just before the teardown is over, the search still running: a leak, in time, not limited", async () => {
-    const { w, fake, devin, d, unended } = await stand(KEYED(), 1, { teardownMs: 2_000 });
+    const { w, fake, devin, d, unended } = await stand(KEYED(), 1, { teardownMs: 6_000 });
     const git = await slowGit(w.gitHttp.url);
     d.gitUrl = d.gitUrl.replace(w.gitHttp.url, git.url);
     const limit = d.grant.inputs.limits.wall_s * 1000 + d.endMs!;
     const end = devin.end.bind(devin);
     let t0 = 0;
     devin.end = async (id) => {
-      await wait(t0 + limit + 1_700 - performance.now());
+      await wait(t0 + limit + 1_000 - performance.now());
       await end(id);
-      git.at.slow = 300; // the search's fetch outlasts the teardown
+      git.at.slow = 5_500; // the search's fetch outlasts the teardown
     };
     t0 = performance.now();
     const { r, ms } = await timedJob(d);
@@ -293,5 +294,5 @@ describe("the Devin job's own limit", () => {
     expect(fake.deleteFails).toHaveLength(1); // eight DELETEs
     expect(pauses).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
     expect(w.head(BRANCH)).toBeNull();
-  }, T);
+  });
 });

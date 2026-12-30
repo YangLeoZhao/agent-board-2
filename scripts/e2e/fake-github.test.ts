@@ -32,7 +32,7 @@ async function pr(files: Record<string, string> = { [`src/f${++n}.py`]: `x = ${n
   return { number: r.body.number, head, branch };
 }
 const ciDone = (sha: string) =>
-  expect.poll(async () => (await api(REVIEWER, "GET", `/commits/${sha}/check-runs`)).body.check_runs.every((c: any) => c.status === "completed"), { timeout: 5000 }).toBe(true);
+  expect.poll(async () => (await api(REVIEWER, "GET", `/commits/${sha}/check-runs`)).body.check_runs.every((c: any) => c.status === "completed")).toBe(true);
 const approve = (who: string, p: { number: number; head: string }) => api(who, "POST", `/pulls/${p.number}/reviews`, { commit_id: p.head, event: "APPROVE" });
 const merge = (p: { number: number }, sha: string) => api(REVIEWER, "PUT", `/pulls/${p.number}/merge`, { sha, merge_method: "squash" });
 const reviewState = async (p: { number: number }) => (await api(REVIEWER, "GET", `/pulls/${p.number}/reviews`)).body.at(-1).state;
@@ -148,7 +148,7 @@ test("09: a re-run of failed jobs answers 201, and a new check run goes queued, 
   const run = (await api(REVIEWER, "GET", `/actions/runs?check_suite_id=${first.check_suite.id}`)).body.workflow_runs[0];
   const rerun = await api(REVIEWER, "POST", `/actions/runs/${run.id}/rerun-failed-jobs`);
   const seen: { id: number; status: string; head_sha: string }[] = [];
-  for (let i = 0; i < 200 && seen.at(-1)?.status !== "completed"; i++) {
+  while (seen.at(-1)?.status !== "completed") {
     const latest = (await api(REVIEWER, "GET", `/commits/${p.head}/check-runs`)).body.check_runs[0];
     if (seen.at(-1)?.status !== latest.status) seen.push(latest);
     await new Promise((r) => setTimeout(r, 5));

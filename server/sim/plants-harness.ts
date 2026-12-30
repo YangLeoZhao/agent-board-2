@@ -251,7 +251,7 @@ export function registerPlantsGroup(group: 0 | 1 | 2 | 3 | 4): void {
           expect(m, found).not.toBeNull();
           expect(await sim(dir, "--seed", m![1]!)).toContain(m![0]);
         });
-      }, 300_000);
+      });
     }
   });
 }

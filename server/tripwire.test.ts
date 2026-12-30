@@ -1,7 +1,7 @@
 // The tripwire (#259, spec Lease `Trip`): two tickets in a row that park in build on budget-env,
 // with no build between them that pushed or found nothing to change, pause the runner of the
 // last failed attempt until the owner acknowledges the builds-failing fault.
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { RUNNER_PROTOCOL, type BuildResult, type FaultRow, type TicketId } from "../core/types.ts";
 import { FAILED_JOB_PARK, PARKS_READ } from "./diagnose.ts";
 import { BUILDS_FAILING_TICKETS, CONDITIONS, faultAction } from "./faults.ts";
@@ -55,7 +55,10 @@ async function poll(w: World, api: RunnerApi, runner: number): Promise<number> {
   const alarms = w.alarms.length;
   const body = JSON.stringify({ limited: false, config_hash: w.factory.config_hash, protocol: RUNNER_PROTOCOL });
   const reply = api.handle(new Request("http://factory/runner/lease", { method: "POST", headers: { authorization: `Bearer ${credential(runner)}` }, body }));
-  for (let i = 0; i < 50 && w.alarms.length === alarms; i++) await new Promise((r) => setTimeout(r, 1));
+  let answered = false;
+  const settle = () => void (answered = true);
+  void reply.then(settle, settle);
+  while (w.alarms.length === alarms && !answered) await new Promise((r) => setTimeout(r, 1));
   if (w.alarms.length > alarms) {
     w.clock.t = until;
     await w.alarm();
@@ -139,8 +142,7 @@ describe("the builds-failing tripwire", () => {
     w.github.gates.mintToken = minting.promise;
     const body = JSON.stringify({ limited: false, config_hash: w.factory.config_hash, protocol: RUNNER_PROTOCOL });
     const reply = api.handle(new Request("http://factory/runner/lease", { method: "POST", headers: { authorization: `Bearer ${credential(1)}` }, body }));
-    for (let i = 0; i < 50 && w.github.count("mintToken") === 0; i++) await new Promise((r) => setTimeout(r, 1));
-    expect(w.github.count("mintToken")).toBe(1); // R1 was free and not paused: the poll is making t3's token
+    await vi.waitFor(() => expect(w.github.count("mintToken")).toBe(1)); // R1 was free and not paused: the poll is making t3's token
     await w.lease(t2, 1); // t2's last attempt goes to R1 meanwhile, and expires before any alarm
     w.clock.advance(ENV.config.timers.lease_ttl_s * 1000 + 1);
     expect(tripped(w)).toEqual([]);
