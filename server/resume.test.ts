@@ -234,6 +234,30 @@ describe("only a reading of main resumes", () => {
     await w.factory.settled();
     expect(resumes(w)).toHaveLength(1);
   });
+
+  test("red at B, green at C with no resume: the sweep's reading of a pull request naming C, and the alarm's Notify, send none; main's own reading does", async () => {
+    const w = await new World().start();
+    const t = await busy(w);
+    await w.send("MainObserved", main("B", "fail"), "github");
+    await w.send("MainObserved", main("C", "pass"), "github"); // as if the factory stopped before its resume
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", main_sha: sha("C"), baseline: "green" });
+    w.github.main = main("C", "pass");
+    w.sync(t, { main_sha: sha("C") });
+    const open = hold(w, 1, main("C", "pass"));
+    const read = w.github.count("observePr");
+    w.clock.advance(MIN);
+    await w.factory.alarm();
+    await vi.waitFor(() => {
+      expect(w.github.count("observePr") - read).toBe(1);
+      expect(w.effect("Notify").map((e) => e.state)).toEqual(["done"]);
+    });
+    expect(resumes(w)).toEqual([]);
+    expect(halted(w)).toBe(true);
+    open();
+    await w.factory.settled();
+    expect(resumes(w).map((e) => e.payload)).toEqual([{ main: sha("C") }]);
+    expect(halted(w)).toBe(false);
+  });
 });
 
 // Main's state is not known. The readings that begin at the next alarm are held back; a newer reading of the same commit
