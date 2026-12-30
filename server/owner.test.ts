@@ -1658,6 +1658,12 @@ describe("GET /factory says when each switch was last set (T305)", () => {
     expect(lastEvent(w)).toMatchObject({ rejected: null, actions: ["Resume"] });
     expect(w.state.factory).toMatchObject({ halted: false, halt_reason: null, halt_seq: null });
     expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: NOW + 70_000, halted: null });
+    // An empty body ends any halt, a red main's too.
+    await w.send("MainObserved", { main_sha: sha("m3"), ci: "fail" }, "github");
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline" });
+    expect(await at(w, NOW + 75_000, "POST", "/factory/resume")).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(lastEvent(w)).toMatchObject({ payload: {}, rejected: null, actions: ["Resume"] });
+    expect(w.state.factory).toMatchObject({ halted: false, main_red: true });
     // An invariant's halt: refused.
     await w.send("InvariantViolated", { invariant: "OneJob", ticket: null, event: 1 }, "server");
     await refusedNow(NOW + 80_000);
