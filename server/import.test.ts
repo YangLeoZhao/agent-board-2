@@ -105,6 +105,24 @@ describe("into an empty factory", () => {
     expect(dumpAll(w.db)).toBe(await expected(bucket, "", w.clock.now()));
   });
 
+  test("a snapshot halted because main was red: the import's halt makes it the owner's, so it stays halted after main reads green and an alarm", async () => {
+    const [src] = await lost();
+    const main = "c0ffee".padEnd(40, "0");
+    await src.send("MainObserved", { main_sha: main, ci: "fail" }, "github");
+    expect(factoryRow(src.db)).toMatchObject({ halted: true, halt_reason: "baseline" });
+    const bucket = new MemoryBucket();
+    await exportSnapshot(src.db, bucket, src.clock.now(), 3);
+    const w = await empty(bucket);
+    const done = await load(w);
+    expect(w.events().at(-1)).toMatchObject({ seq: done.seq, kind: "Halted", rejected: null, actions: [] });
+    expect(factoryRow(w.db)).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: done.seq });
+    expect(dumpAll(w.db)).toBe(await expected(bucket, "", w.clock.now()));
+    await w.send("MainObserved", { main_sha: main, ci: "pass" }, "github");
+    expect(factoryRow(w.db)).toMatchObject({ baseline: "green", baseline_sha: main, main_sha: main });
+    await w.alarm();
+    expect(factoryRow(w.db)).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: done.seq });
+  });
+
   test("a history logged by older code, with a second halt refused (as it was before #211), imports whole: nothing decides it again", async () => {
     const [src] = await lost();
     await src.send("Halted", { reason: "owner", note: null });
@@ -439,9 +457,9 @@ test("through the owner's door: the plan, a refusal as 409, and the import", asy
   expect(await http("POST", "/factory/import", { prefix: "", confirm: "no" })).toMatchObject({ status: 409, body: { refused: [expect.stringMatching(/^type the confirmation exactly/)] } });
   expect(await http("POST", "/factory/import", { prefix: "", confirm: plan.body.confirm })).toMatchObject({ status: 200, body: { seq: plan.body.seq + 1 } });
   expect((await http("GET", "/factory/import?prefix=")).body.refusals[0]).toMatch(/this factory is not empty/);
-  // The owner halting it again: taken, and the answer says the halt stayed as it was.
+  // The owner halting it again: taken, and the answer says it stays halted until he resumes it.
   const res = await owner(w.factory, auth, new Request("http://factory/factory/halt", {
     method: "POST", headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "again" }, body: "{}",
   }));
-  expect([res.status, await res.json()]).toEqual([200, { seq: plan.body.seq + 2, already: "the factory was already halted: nothing changed" }]);
+  expect([res.status, await res.json()]).toEqual([200, { seq: plan.body.seq + 2, already: "the factory was already halted: it stays halted until you resume it" }]);
 });
