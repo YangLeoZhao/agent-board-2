@@ -40,6 +40,7 @@ export interface ReviewEntry extends Entry {
   readonly verdict: Verdict | null;
   readonly head: Sha | null; // the commit it is of
   readonly findings: readonly { readonly path: Text; readonly line: number | null; readonly text: Text }[];
+  readonly note?: Text | null; // only when a step failed
 }
 export interface History {
   readonly untrusted: typeof UNTRUSTED;
@@ -96,6 +97,7 @@ function entryOf(r: SqlRow): BuildEntry | ReviewEntry {
   return {
     kind: "review", ...base, by: r.kind === "SeatReported" ? (r.seat as Seat) : "factory",
     verdict: str(r.verdict) as Verdict | null, head: str(r.head), findings,
+    ...(base.step !== null ? { note: noteOf(str(r.note)) } : {}),
   };
 }
 

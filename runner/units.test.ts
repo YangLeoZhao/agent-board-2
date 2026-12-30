@@ -7,14 +7,14 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { FINDINGS_MAX } from "../core/outside.ts";
 import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
 import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { holdsToken, TOKEN_WINDOW } from "./account.ts";
-import { bashName, COMMAND_WORDS_MAX, commandWords, fillTemplate, NOTE_MAX, runAgent, TIMING_LINE_MAX, TIMING_PENDING_MAX } from "./agent.ts";
+import { ACCOUNT_MAX, bashName, BUILD_BASH, COMMAND_WORDS_MAX, commandWords, fillTemplate, NOTE_MAX, runAgent, TIMING_LINE_MAX, TIMING_PENDING_MAX } from "./agent.ts";
 import { Git, GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview, ReviewInvalid, stepReason } from "./job.ts";
 import { reason, type Reason } from "../core/reasons.ts";
@@ -498,6 +498,209 @@ describe("runAgent", () => {
       expect(r.note, name).toMatch(/^session failed:/);
       if (hasMessage) expect(r.note, name).toContain("model-message-start");
     }
+  });
+});
+
+// T410: streams played on fake clocks (`performance`, `Date`), a number in a stream the milliseconds that pass.
+describe("a failed session's account of its commands", () => {
+  const fill = { "{prompt}": "P", "{model}": "M", "{effort}": "high", "{max_turns}": "9" };
+  const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+  const use = (message: string, id: string, command: string) =>
+    ({ type: "assistant", message: { id: message, content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } });
+  const answer = (id: string, content: string, is_error = false) =>
+    ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] } });
+  const says = (message: string) => ({ type: "assistant", message: { id: message, content: [{ type: "text", text: "thinking" }] } });
+  const INIT = '{"type":"system","subtype":"init"}\n';
+  const result = (over: object = {}) => JSON.stringify({
+    type: "result", subtype: "success", is_error: false, result: "r", num_turns: 5,
+    usage: { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }, ...over,
+  });
+  interface End { code: number | null; timedOut: boolean; stdout: string }
+  const LIMIT: End = { code: null, timedOut: true, stdout: INIT };
+  const play = async (stream: (object | number)[], end: End, secrets?: () => readonly string[]) => {
+    vi.useFakeTimers({ toFake: ["performance", "Date"] });
+    try {
+      const sandbox = {
+        work: "/w", job: "/j", path: "/bin", home: "/h",
+        exec: async (_argv, opts) => {
+          for (const step of stream) {
+            if (typeof step === "number") vi.advanceTimersByTime(step);
+            else opts.onStdout?.(Buffer.from(`${JSON.stringify(step)}\n`));
+          }
+          return end;
+        },
+        copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+      } satisfies Sandbox;
+      return await runAgent(sandbox, ["agent"], fill, token, 2_700_000, () => {}, undefined, BUILD_BASH, secrets);
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  // The note's lines from `commands:` to `last stdout:`, or to its end.
+  const accountOf = (note: string | null) => /(?:^|\n)(commands:[\s\S]*?)(?:\nlast stdout:|$)/.exec(note ?? "")?.[1] ?? null;
+  const SUMMARY = "session failed: timed out after 2700 s, no result line; duration 2700.0s; turns unknown";
+  const LONG = [use("m1", "c1", "npm ci"), 30_000, answer("c1", "added 300 packages"), says("m2"), 10_000, use("m3", "c2", "npm test -- --changed"), 1_860_000];
+
+  test("the limit in a long command, without its answer: running at the end, the time with a command running", async () => {
+    const r = await play([...LONG, 800_000], LIMIT);
+    expect(r.note).toBe([
+      SUMMARY,
+      "commands: 2 ran, for 2690 s of 2700 s; the last 2",
+      "- 30 s, exit code 0: npm ci",
+      "- 2660 s, running at the end: npm test -- --changed",
+      "last stdout:",
+      '{"type":"system","subtype":"init"}',
+    ].join("\n"));
+    expect(r.failure).toBe(r.note);
+  });
+
+  test("the limit in a long command whose answer 137 came at the end: it was running; one 137 long before was not", async () => {
+    const killed = await play([...LONG, 790_000, answer("c2", "Exit code 137", true), 10_000], LIMIT);
+    expect(accountOf(killed.note)).toBe([
+      "commands: 2 ran, for 2680 s of 2700 s; the last 2",
+      "- 30 s, exit code 0: npm ci",
+      "- 2650 s, running at the end: npm test -- --changed",
+    ].join("\n"));
+    const sigterm = await play([...LONG, 790_000, answer("c2", "Exit code 143", true), 10_000], LIMIT);
+    expect(accountOf(sigterm.note)).toContain("- 2650 s, running at the end: npm test");
+    const before = await play([...LONG, 770_000, answer("c2", "Exit code 137", true), 30_001], LIMIT);
+    expect(accountOf(before.note)).toBe([
+      "commands: 2 ran, for 2660 s of 2700 s; the last 2; none was running at the end, the last ended 30 s before",
+      "- 30 s, exit code 0: npm ci",
+      "- 2630 s, exit code 137: npm test -- --changed",
+    ].join("\n"));
+    const early = await play([use("m1", "c1", "npm test"), 600_000, answer("c1", "Exit code 137", true), 2_100_000], LIMIT);
+    expect(accountOf(early.note)).toBe([
+      "commands: 1 ran, for 600 s of 2700 s; the last 1; none was running at the end, the last ended 2100 s before",
+      "- 600 s, exit code 137: npm test",
+    ].join("\n"));
+    // Not out of time: a 137 at the end is the command's own.
+    const own = await play([use("m1", "c1", "npm test"), 600_000, answer("c1", "Exit code 137", true)], { code: 1, timedOut: false, stdout: INIT });
+    expect(accountOf(own.note)).toContain("- 600 s, exit code 137: npm test");
+  });
+
+  test("a 137 near the limit with a command that ended after it: it was not running at the end", async () => {
+    const r = await play([
+      says("m0"), 2_650_000, use("m1", "c1", "npm test"), 38_000, use("m1", "c2", "ls"), 2_000,
+      answer("c1", "Exit code 137", true), 3_000, answer("c2", "ok"), 7_000,
+    ], LIMIT);
+    expect(accountOf(r.note)).toBe([
+      "commands: 2 ran, for 43 s of 2700 s; the last 2; none was running at the end, the last ended 7 s before",
+      "- 40 s, exit code 137: npm test",
+      "- 5 s, exit code 0: ls",
+    ].join("\n"));
+    // One that ended before the 137 leaves it running at the end.
+    const after = await play([
+      says("m0"), 2_650_000, use("m1", "c1", "npm test"), 38_000, use("m1", "c2", "ls"), 2_000,
+      answer("c2", "ok"), 3_000, answer("c1", "Exit code 137", true), 7_000,
+    ], LIMIT);
+    expect(accountOf(after.note)).toBe([
+      "commands: 2 ran, for 43 s of 2700 s; the last 2",
+      "- 2 s, exit code 0: ls",
+      "- 43 s, running at the end: npm test",
+    ].join("\n"));
+  });
+
+  test("the limit while the model thinks: none was running, and when the last ended", async () => {
+    const r = await play([use("m1", "c1", "npm ci"), 30_000, answer("c1", "Exit code 1", true), 2_670_000], LIMIT);
+    expect(accountOf(r.note)).toBe([
+      "commands: 1 ran, for 30 s of 2700 s; the last 1; none was running at the end, the last ended 2670 s before",
+      "- 30 s, exit code 1: npm ci",
+    ].join("\n"));
+  });
+
+  test("no command, and an answer whose exit code is not known", async () => {
+    const none = await play([says("m1"), 2_700_000], LIMIT);
+    expect(none.note).toBe(`${SUMMARY}\ncommands: none ran in 2700 s\nlast stdout:\n{"type":"system","subtype":"init"}`);
+    const unknown = await play([use("m1", "c1", "ls"), 1_000, answer("c1", "refused", true), 2_699_000], LIMIT);
+    expect(accountOf(unknown.note)).toContain("- 1 s, exit code unknown: ls");
+  });
+
+  test("nine commands, one inside another: the three longest and the last two, in their order; two at once count once", async () => {
+    const r = await play([
+      use("m1", "a", "cmd a"), 50_000, answer("a", "ok"),
+      use("m2", "b", "cmd b"), 300_000, answer("b", "ok"),
+      use("m3", "c", "cmd c"), 10_000, answer("c", "ok"),
+      // d runs 400 s; e, of a subagent, inside it.
+      use("m4", "d", "cmd d"), 100_000, { ...use("s1", "e", "cmd e"), parent_tool_use_id: "task" }, 200_000,
+      { ...answer("e", "ok"), parent_tool_use_id: "task" }, 100_000, answer("d", "ok"),
+      use("m5", "f", "cmd f"), 20_000, answer("f", "ok"),
+      use("m6", "g", "cmd g"), 250_000, answer("g", "ok"),
+      use("m7", "h", "cmd h"), 1_000, answer("h", "ok"),
+      100_000,
+      use("m8", "i", "cmd i"), 5_000, answer("i", "Exit code 2", true),
+      1_000_000,
+    ], LIMIT);
+    // Busy: 50 + 300 + 10 + 400 + 20 + 250 + 1 + 5 = 1036 s of 2136 s.
+    expect(accountOf(r.note)).toBe([
+      "commands: 9 ran, for 1036 s of 2136 s; the 3 longest and the last 2; none was running at the end, the last ended 1000 s before",
+      "- 300 s, exit code 0: cmd b",
+      "- 400 s, exit code 0: cmd d",
+      "- 250 s, exit code 0: cmd g",
+      "- 1 s, exit code 0: cmd h",
+      "- 5 s, exit code 2: cmd i",
+    ].join("\n"));
+  });
+
+  test("a command line holds a planted GitHub token, a secret of the job, the model's token: none is in the note", async () => {
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const held = "job-held-secret-value";
+    const r = await play([
+      use("m1", "c1", `curl -H "Authorization: token ${gh}" https://example.invalid`), 1_000, answer("c1", `Exit code 7\n${gh}`, true),
+      use("m2", "c2", `git push https://x:${held}@example.invalid`), 1_000, answer("c2", "ok"),
+      use("m3", "c3", `echo ${Buffer.from(token).toString("base64")}`), 1_000, answer("c3", "ok"),
+      2_697_000,
+    ], LIMIT, () => [token, held]);
+    expect(accountOf(r.note)).toBe([
+      "commands: 3 ran, for 3 s of 2700 s; the 1 longest and the last 2; none was running at the end, the last ended 2697 s before",
+      "- 1 s, exit code 7: curl -H \"Authorization: token [REDACTED]\" https://example.invalid",
+      "- 1 s, exit code 0: git push https://x:[REDACTED]@example.invalid",
+      "- 1 s, exit code 0: [redacted]",
+    ].join("\n"));
+    for (const part of [gh, held, token, Buffer.from(token).toString("base64")]) {
+      expect(r.note).not.toContain(part);
+      expect(r.failure).not.toContain(part);
+    }
+    expect(holdsToken(r.note!, token)).toBe(false);
+    // The model's token alone by default: the job's secret is the job's to give.
+    const bare = await play([use("m1", "c1", `echo ${held}`), 1_000, answer("c1", "ok"), 2_699_000], LIMIT);
+    expect(accountOf(bare.note)).toContain(`- 1 s, exit code 0: echo ${held}`);
+  });
+
+  test("an account too long loses its oldest lines; the note keeps the model's message, then the account, then the raw output if it fits", async () => {
+    const wide = (c: string) => `echo ${c.repeat(200)}`;
+    const stream = [..."abcde"].flatMap((c, i) => [use(`m${i}`, c, wide(String.fromCodePoint(0x1f600 + i))), 1_000, answer(c, "ok")]);
+    const noisy = `${Array.from({ length: 6 }, (_, i) => `stdout-${i}-${"y".repeat(300)}`).join("\n")}\n`;
+    const plain = await play([...stream, 2_695_000], { code: null, timedOut: true, stdout: noisy });
+    const account = accountOf(plain.note)!;
+    expect(account.length).toBeLessThanOrEqual(ACCOUNT_MAX);
+    expect(account).toMatch(/^commands: 5 ran, for 5 s of 2700 s; the 3 longest and the last 2; none was running/);
+    const lines = account.split("\n").slice(1);
+    expect(lines.length).toBeLessThan(5);
+    expect(lines.at(-1)).toContain(String.fromCodePoint(0x1f604)); // the newest kept
+    expect(account).not.toContain(String.fromCodePoint(0x1f600)); // the oldest gone
+    expect(plain.note!.length).toBeLessThanOrEqual(NOTE_MAX);
+    expect(plain.note).toContain(`\n${account}\nlast stdout:\nstdout-1-`);
+
+    const message = `model-message-start ${"m".repeat(3_000)}`;
+    const withMessage = await play([...stream, 2_695_000], { code: 0, timedOut: true, stdout: `${noisy}${result({ result: message })}\n` });
+    expect(withMessage.note!.length).toBeLessThanOrEqual(NOTE_MAX);
+    expect(withMessage.note).toMatch(/^session failed: timed out after 2700 s \(process outlived successful result\)[^\n]*\n\nmodel-message-start m+\n\ncommands: 5 ran/);
+    expect(withMessage.note).toContain(`\n\n${accountOf(withMessage.note)}`);
+    expect(withMessage.note).not.toContain("last stdout:"); // the message would keep under 500 characters
+    expect(withMessage.note!.indexOf("\n\ncommands:") - withMessage.note!.indexOf("model-message-start")).toBeGreaterThanOrEqual(500);
+
+    const short = await play([...stream, 2_695_000], { code: 0, timedOut: true, stdout: `ok\n${result({ result: "all good" })}\n` });
+    expect(short.note).toMatch(/\n\nall good\n\ncommands: 5 ran[^]*\nlast stdout:\n/);
+  });
+
+  test("a failure with a result line, its limit not reached, has no account", async () => {
+    const r = await play([use("m1", "c1", "npm ci"), 1_000, answer("c1", "ok")], { code: 1, timedOut: false, stdout: `${result({ result: "boom" })}\n` });
+    expect(r.ok).toBe(false);
+    expect(r.note).not.toContain("commands:");
+    expect(r.failure).not.toContain("commands:");
+    const ok = await play([use("m1", "c1", "npm ci"), 1_000, answer("c1", "ok")], { code: 0, timedOut: false, stdout: `${result()}\n` });
+    expect(ok).toMatchObject({ ok: true, note: "r", failure: null });
   });
 });
 

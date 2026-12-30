@@ -639,6 +639,7 @@ async function session(d: Run, sandbox: Sandbox, template: readonly string[], fi
       d.work.command(command, ms, ended, exit, d.workCommandMs);
     },
     d.grant.kind === "review" ? REVIEW_BASH : BUILD_BASH,
+    () => jobSecrets(d),
   ));
   d.at.outcome = outcome;
   if (outcome.ok) return outcome;

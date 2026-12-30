@@ -72,6 +72,7 @@ export async function runAgent(
   timing?: (name: string, ms: number) => void,
   long?: LongCommand,
   bash: BashLimits = BUILD_BASH,
+  secrets: () => readonly string[] = () => [token],
 ): Promise<Outcome> {
   const startedAt = Date.now();
   const commands = timing === undefined && long === undefined ? null : new CommandTimings(timing ?? (() => {}), long ?? (() => {}));
@@ -88,10 +89,14 @@ export async function runAgent(
   const ok = !run.timedOut && run.code === 0 && result?.["subtype"] === "success" && result["is_error"] !== true;
   const rawNote = typeof result?.["result"] === "string" ? result["result"] : null;
   const diag = ok ? null : formatFailure(run, result, results.length, wallMs, durationMs, token);
-  const failure = diag === null ? null : `${diag.summary}\n${diag.tailBlock}`;
+  // A session its limit ended, or that ended with no result line, says which commands it had run.
+  const account = diag === null || commands === null || !(run.timedOut || result === null)
+    ? null
+    : accountOf(commands, run.timedOut, secrets, token);
+  const failure = diag === null ? null : `${diag.summary}\n${account === null ? "" : `${account}\n`}${diag.tailBlock}`;
   const note = ok
     ? (rawNote === null ? null : rawNote.slice(0, NOTE_MAX))
-    : formatFailedNote(diag!.summary, diag!.tailBlock, rawNote);
+    : formatFailedNote(diag!.summary, account, diag!.tailBlock, rawNote);
   return {
     ok,
     note,
@@ -103,6 +108,19 @@ export async function runAgent(
 
 export const TIMING_LINE_MAX = 64 * 1024;
 export const TIMING_PENDING_MAX = 128;
+
+// One command that ended or was cut off: `n` its place in that order, `at` when, in ms from the session's start.
+interface Ran { readonly n: number; readonly command: string; readonly ms: number; readonly exit: number | null; readonly ended: boolean; readonly at: number }
+// What `CommandTimings` kept: the last KEEP_LAST and the KEEP_LONGEST longest before them, each in the order it ended.
+export interface CommandsRan {
+  readonly count: number;
+  readonly busyMs: number; // with one command or more running
+  readonly sessionMs: number;
+  readonly longest: readonly Ran[];
+  readonly last: readonly Ran[];
+}
+const KEEP_LAST = 2;
+const KEEP_LONGEST = 3;
 
 // Each Bash command as it ends: its exit code, or null when it is not known (core/work.ts). `ended` is false for
 // one still running when the session ended.
@@ -117,10 +135,30 @@ class CommandTimings {
   private readonly started = new Map<string, { at: number; name: string; command: string; message: unknown; agent: unknown }>();
   private readonly emit: (name: string, ms: number) => void;
   private readonly long: LongCommand;
+  private readonly from = performance.now();
+  private to: number | null = null;
+  private count = 0;
+  private busyMs = 0;
+  private busySince = 0;
+  private last: Ran[] = [];
+  private longest: Ran[] = [];
 
   constructor(emit: (name: string, ms: number) => void, long: LongCommand) {
     this.emit = emit;
     this.long = long;
+  }
+
+  ran(): CommandsRan {
+    const sessionMs = Math.max(0, (this.to ?? performance.now()) - this.from);
+    return { count: this.count, busyMs: this.busyMs, sessionMs, longest: [...this.longest].sort((a, b) => a.n - b.n), last: [...this.last] };
+  }
+
+  private kept(command: string, ms: number, ended: boolean, exit: number | null, now: number): void {
+    this.last.push({ n: this.count++, command, ms, exit, ended, at: now - this.from });
+    if (this.last.length <= KEEP_LAST) return;
+    this.longest.push(this.last.shift()!);
+    this.longest.sort((a, b) => b.ms - a.ms || a.n - b.n);
+    this.longest.length = Math.min(this.longest.length, KEEP_LONGEST);
   }
 
   push(chunk: Buffer): void {
@@ -157,15 +195,24 @@ class CommandTimings {
     this.text = "";
     this.dropping = false;
     const now = performance.now();
-    for (const start of this.started.values()) this.long(start.command, Math.round(Math.max(0, now - start.at)), false, null);
+    if (this.started.size > 0) this.busyMs += now - this.busySince;
+    for (const start of this.started.values()) {
+      const ms = Math.round(Math.max(0, now - start.at));
+      this.kept(start.command, ms, false, null, now);
+      this.long(start.command, ms, false, null);
+    }
     this.started.clear();
+    this.to = now;
   }
 
   private end(id: string, exit: number | null): void {
     const start = this.started.get(id);
     if (start === undefined) return;
     this.started.delete(id);
-    const ms = Math.round(Math.max(0, performance.now() - start.at));
+    const now = performance.now();
+    const ms = Math.round(Math.max(0, now - start.at));
+    if (this.started.size === 0) this.busyMs += now - this.busySince;
+    this.kept(start.command, ms, true, exit, now);
     this.emit(start.name, ms);
     this.long(start.command, ms, true, exit);
   }
@@ -199,6 +246,7 @@ class CommandTimings {
             const oldest = this.started.keys().next().value;
             if (oldest !== undefined) this.started.delete(oldest);
           }
+          if (this.started.size === 0) this.busySince = performance.now();
           this.started.set(id, { at: performance.now(), name: bashName(input["command"]), command: input["command"], message: messageId, agent });
         }
       }
@@ -241,13 +289,54 @@ export function bashName(command: string): string {
   return names.length === 0 ? "bash-other" : names.join("+");
 }
 
+export const ACCOUNT_MAX = 1000;
+// At its limit the guest's `timeout` ends the session and kills its command, whose answer is often still
+// `Exit code 137` (or 143): one that came this near the end of a session that ran out of time was running at the end.
+const CUT_EXITS: readonly (number | null)[] = [137, 143];
+const CUT_MS = 30_000;
+
+// The account of a session's commands: none of what they printed, and each by its first words (`commandWords`).
+export function commandsAccount(ran: CommandsRan, timedOut: boolean, words: (command: string) => string): string {
+  const s = (ms: number) => Math.round(ms / 1000);
+  if (ran.count === 0) return `commands: none ran in ${s(ran.sessionMs)} s`;
+  const kept = [...ran.longest, ...ran.last];
+  // A cut-off answer is the kill only when no kept command ended after it: one that did ran past it.
+  const running = (r: Ran) => !r.ended || (timedOut && CUT_EXITS.includes(r.exit) && ran.sessionMs - r.at <= CUT_MS
+    && !kept.some((o) => o.ended && o.at > r.at));
+  const lines = kept.map((r) => {
+    const how = running(r) ? "running at the end" : r.exit === null ? "exit code unknown" : `exit code ${r.exit}`;
+    return `- ${s(r.ms)} s, ${how}: ${words(r.command)}`;
+  });
+  const which = ran.longest.length === 0 ? `the last ${ran.last.length}` : `the ${ran.longest.length} longest and the last ${ran.last.length}`;
+  let head = `commands: ${ran.count} ran, for ${s(ran.busyMs)} s of ${s(ran.sessionMs)} s; ${which}`;
+  if (!kept.some(running)) head += `; none was running at the end, the last ended ${s(ran.sessionMs - ran.last.at(-1)!.at)} s before`;
+  while (lines.length > 0 && [head, ...lines].join("\n").length > ACCOUNT_MAX) lines.shift();
+  return [head, ...lines].join("\n").slice(0, ACCOUNT_MAX);
+}
+
+function accountOf(commands: CommandTimings, timedOut: boolean, secrets: () => readonly string[], token: string): string | null {
+  try {
+    const held = secrets();
+    const account = commandsAccount(commands.ran(), timedOut, (command) => commandWords(command, held, token));
+    return holdsToken(account, token) ? "commands: [redacted]" : account;
+  } catch {
+    return null;
+  }
+}
+
+// The least of the model's message kept beside the raw output: with less room, the raw output goes.
+const MESSAGE_MIN = 500;
+
 // Places the short failure summary first, then the model's message (so 500-char
-// account-alert notes keep reset times), then the scrubbed stdout tail, all within NOTE_MAX.
-function formatFailedNote(summary: string, tailBlock: string, rawNote: string | null): string {
-  if (rawNote === null || rawNote === "") return `${summary}\n${tailBlock}`.slice(0, NOTE_MAX);
-  const budget = NOTE_MAX - summary.length - tailBlock.length - 4;
-  if (budget <= 0) return `${summary}\n\n${rawNote}`.slice(0, NOTE_MAX);
-  return `${summary}\n\n${rawNote.slice(0, budget)}\n\n${tailBlock}`.slice(0, NOTE_MAX);
+// account-alert notes keep reset times), then the account of the session's commands,
+// then the scrubbed stdout tail, all within NOTE_MAX.
+function formatFailedNote(summary: string, account: string | null, tailBlock: string, rawNote: string | null): string {
+  const commands = account === null ? "" : `${account}\n`;
+  if (rawNote === null || rawNote === "") return `${summary}\n${commands}${tailBlock}`.slice(0, NOTE_MAX);
+  const budget = NOTE_MAX - summary.length - commands.length - tailBlock.length - 4;
+  if (budget >= Math.min(MESSAGE_MIN, rawNote.length)) return `${summary}\n\n${rawNote.slice(0, budget)}\n\n${commands}${tailBlock}`.slice(0, NOTE_MAX);
+  const rest = account === null ? "" : `\n\n${account}`;
+  return `${summary}\n\n${rawNote.slice(0, Math.max(0, NOTE_MAX - summary.length - rest.length - 2))}${rest}`.slice(0, NOTE_MAX);
 }
 
 // Formats why a failed session was judged not ok, with duration, turn count,

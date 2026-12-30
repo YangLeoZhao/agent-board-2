@@ -632,7 +632,7 @@ describe("failed_step", () => {
     const t0 = Date.now();
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
-    expect(w.result.note).toMatch(/^session failed: timed out after 1 s, no result line; duration \d+\.\ds; turns unknown\nlast stdout:/);
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s, no result line; duration \d+\.\ds; turns unknown\ncommands: none ran in \d+ s\nlast stdout:/);
     expect(w.result.note).not.toContain("outlived successful result");
     expect(w.log.some((l) => /session failed: timed out after 1 s, no result line/.test(l))).toBe(true);
     const machines = 1 + w.log.filter((l) => /^runner: the probe (passed|failed|could not run)/.test(l)).length;
@@ -644,7 +644,7 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, result: "all tests passed", num_turns: 11, hold_stdout_ms: 60_000 }, { wall_s: 1 });
     await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
-    expect(w.result.note).toMatch(/^session failed: timed out after 1 s \(process outlived successful result\); duration \d+\.\ds; turns 11\n\nall tests passed\n\nlast stdout:/);
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s \(process outlived successful result\); duration \d+\.\ds; turns 11\n\nall tests passed\n\ncommands: none ran in \d+ s\nlast stdout:/);
     expect(w.log.some((l) => /timed out after 1 s \(process outlived successful result\)/.test(l))).toBe(true);
   }, T);
 
@@ -664,7 +664,7 @@ describe("failed_step", () => {
     w.grant("build", { no_result: true, exit: 2, lines: ["harmless line", `leaked=${token}`, `encoded=${b64}`] });
     await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", leak: false });
-    expect(w.result.note).toMatch(/^session failed: exit code 2, no result line; duration \d+\.\ds; turns unknown\nlast stdout:\n\[redacted\]$/);
+    expect(w.result.note).toMatch(/^session failed: exit code 2, no result line; duration \d+\.\ds; turns unknown\ncommands: none ran in \d+ s\nlast stdout:\n\[redacted\]$/);
     expect(w.result.note).not.toContain(token);
     expect(w.result.note).not.toContain(b64);
     for (const line of w.log) {
