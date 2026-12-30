@@ -58,7 +58,7 @@ describe("workLabel", () => {
     expect(workLabel(`${"x".repeat(WORK_READ_MAX)}; npm ci`)).toBe("other");
   });
 
-  test("a command made to be slow to read is read at once", async () => {
+  test("a command made to be slow to read is read in under 1 s of processor time", async () => {
     for (const command of ["(vitest ".repeat(50_000), "(npm test ".repeat(40_000), "A=b ".repeat(100_000)]) {
       expect(await cpuMs(() => workLabel(command))).toBeLessThan(1_000);
     }

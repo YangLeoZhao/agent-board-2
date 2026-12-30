@@ -1171,7 +1171,7 @@ describe("LimaSandboxes against a fake limactl", () => {
     await sandbox.destroy();
   }, 10_000);
 
-  test("with the turn held, an aborted signal ends the wait within a second, and limactl is never called", async () => {
+  test("with the turn held, an aborted signal ends the wait, not its limit, and limactl is never called", async () => {
     const home = limaHome();
     await holdTurn(home);
     const { state, make } = counting(home);

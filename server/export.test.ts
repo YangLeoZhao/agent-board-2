@@ -774,7 +774,7 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     }
   });
 
-  test("runReadOnlySql stops cursor at cap on a 10M-row recursive CTE in under 1s (#145)", async () => {
+  test("runReadOnlySql stops cursor at cap on a 10M-row recursive CTE in under 1 s of processor time (#145)", async () => {
     const w = await new World().start();
     let res: ReturnType<typeof runReadOnlySql> | undefined;
     const ms = await cpuMs(() => {

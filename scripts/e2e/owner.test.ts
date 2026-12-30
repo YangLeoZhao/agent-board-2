@@ -25,7 +25,7 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
-test("waiting for a phase a parked ticket cannot reach ends at once, naming the park reason", async () => {
+test("waiting for a phase a parked ticket cannot reach fails without waiting out its deadline, naming the park reason", async () => {
   const start = Date.now();
   await expect(o.phase(17, "merged", 3 * 60 * 60 * 1000)).rejects.toThrow(
     "T17: not merged, and only the owner can move it: phase parked (parked: budget-env), waiting on owner:approve budget-env",
@@ -105,7 +105,7 @@ test("the owner about to act waits; a ticket the factory is moving waits its pat
 });
 
 // #237: §6.3 waited three hours for an expiry on a ticket that had merged. Nothing moves a merged or archived ticket.
-test("a wait on a merged or archived ticket ends at once unless it is met; one met there returns", async () => {
+test("a wait on a merged or archived ticket fails without waiting out its deadline unless it is met; one met there returns", async () => {
   const start = Date.now();
   await expect(o.until(20, "expired", (t) => t.env_used >= 1, 3 * 60 * 60 * 1000)).rejects.toThrow(
     "T20: not expired, and nothing moves it now: phase merged, waiting on nothing ",
@@ -122,7 +122,7 @@ test("a scenario counts a runner online as the server does", () => {
 });
 
 // #237: a runner seen as online that never leases the job fails within the short pre-kill bound, not 3h patience.
-test("§6.3 fails within its short pre-kill bound when an online runner never takes the job (#237)", async () => {
+test("§6.3 fails, naming its short pre-kill bound and not waiting out its patience, when an online runner never takes the job (#237)", async () => {
   let kills = 0;
   let starts = 0;
   const fakeOwner: Owner = Object.create(o);
