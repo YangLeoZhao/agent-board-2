@@ -242,14 +242,17 @@ describe("only a reading of main resumes", () => {
     await w.send("MainObserved", main("C", "pass"), "github"); // as if the factory stopped before its resume
     expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", main_sha: sha("C"), baseline: "green" });
     w.github.main = main("C", "pass");
-    w.sync(t, { main_sha: sha("C") });
+    const head = w.ticket(t).head_sha!;
+    w.sync(t, { main_sha: sha("C"), ci: { sha: head, state: "pass", runs: [1] } }); // its CI passed: a reading that is applied
     const open = hold(w, 1, main("C", "pass"));
     const read = w.github.count("observePr");
+    const prs = w.events("PrObserved").length;
     w.clock.advance(MIN);
     await w.factory.alarm();
     await vi.waitFor(() => {
       expect(w.github.count("observePr") - read).toBe(1);
       expect(w.effect("Notify").map((e) => e.state)).toEqual(["done"]);
+      expect(w.events("PrObserved").slice(prs).map((e) => [e.actor, e.rejected])).toEqual([["github", null]]);
     });
     expect(resumes(w)).toEqual([]);
     expect(halted(w)).toBe(true);
