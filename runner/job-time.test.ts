@@ -144,8 +144,10 @@ describe("the job's own limit", () => {
       setTimeout(() => lost.abort(), 100);
       return untilAborted(signal, () => (settled = true));
     });
-    const times = { endMs: 60_000 };
+    const times = { endMs: HOUR_MS };
+    const t0 = performance.now();
     await expect(runJob(deps(w, grant, m.local, lost.signal, times))).rejects.toBeInstanceOf(LeaseLost);
+    expect(performance.now() - t0).toBeLessThan(STUCK_MS);
     expect(settled).toBe(true);
     await nothingLeft(w, pidfile);
   });
