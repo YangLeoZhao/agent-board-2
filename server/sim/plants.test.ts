@@ -18,7 +18,7 @@ describe("planted bugs (action count)", () => {
       expect(out).not.toMatch(FAILURE);
       expect(out).toMatch(/missing Ticket actions \(\d+\): (.*, )?Stop(,|$)/m);
     });
-  }, 300_000);
+  });
 
   it("covers every plant across the plant test files", () => {
     const count = Array.from({ length: PLANTS_GROUPS }, (_, g) => g).reduce(

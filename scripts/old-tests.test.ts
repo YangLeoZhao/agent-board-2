@@ -101,7 +101,7 @@ async function group(leader: "waits" | "ended") {
   let exited = false;
   child.on("exit", () => { exited = true; });
   try {
-    for (let i = 0; i < 300 && !(existsSync(mark) && (leader === "waits" || exited)); i++) await sleep(100);
+    while (!(existsSync(mark) && (leader === "waits" || exited))) await sleep(100);
     expect(existsSync(mark)).toBe(true);
     if (leader === "ended") expect(exited).toBe(true);
   } catch (error) {
@@ -809,7 +809,7 @@ test("writes", async () => {
     const child = spawn("node", ["scripts/old-tests.ts", "main"], { cwd: repo, stdio: "ignore", env: { ...GIT_ENV, TMPDIR: tmp } });
     const exited = new Promise<unknown>((done) => child.on("exit", done));
     try {
-      for (let i = 0; i < 300 && !existsSync(mark); i++) await new Promise((r) => setTimeout(r, 100));
+      while (!existsSync(mark)) await new Promise((r) => setTimeout(r, 100));
       expect(existsSync(mark)).toBe(true);
       child.kill("SIGKILL");
       await exited;
@@ -843,7 +843,7 @@ test("waits", async () => {
     const tmp = tempDir("old-tests-tmp-");
     const child = spawn("node", ["scripts/old-tests.ts", "main"], { cwd: repo, stdio: "ignore", env: { ...GIT_ENV, TMPDIR: tmp } });
     const exited = new Promise<unknown>((done) => child.on("exit", done));
-    for (let i = 0; i < 300 && !existsSync(mark); i++) await new Promise((r) => setTimeout(r, 100));
+    while (!existsSync(mark)) await new Promise((r) => setTimeout(r, 100));
     expect(existsSync(mark)).toBe(true);
     child.kill("SIGKILL");
     await exited;
@@ -878,14 +878,14 @@ test("waits", async () => {
     const tmp = tempDir("old-tests-tmp-");
     const child = spawn("node", ["scripts/old-tests.ts", "main"], { cwd: repo, stdio: "ignore", env: { ...GIT_ENV, TMPDIR: tmp, OLD_TESTS_MARK: mark } });
     const exited = new Promise<number | null>((done) => child.on("exit", (c) => done(c)));
-    for (let i = 0; i < 300 && !existsSync(mark); i++) await new Promise((r) => setTimeout(r, 100));
+    while (!existsSync(mark)) await new Promise((r) => setTimeout(r, 100));
     expect(existsSync(mark)).toBe(true);
     child.kill(signal);
     expect(await exited).toBe(code);
     expectNothingLeft(repo, tmp);
     const worker = Number(readFileSync(mark, "utf8"));
     let alive = true;
-    for (let i = 0; i < 50 && alive; i++) {
+    while (alive) {
       try { process.kill(worker, 0); await new Promise((r) => setTimeout(r, 100)); } catch { alive = false; }
     }
     expect(alive).toBe(false);

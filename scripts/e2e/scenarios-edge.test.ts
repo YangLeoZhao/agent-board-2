@@ -16,5 +16,5 @@ registerScenarioGroup(SCENARIO_GROUPS.edge, (getStack) => {
     expect(await mergeAround(stack, held)).toBe(true);
     const t = await stack.owner.phase(held.id, "parked", stack.patienceMs);
     expect(t.park_reason).toBe("merged-outside");
-  }, 120_000);
+  });
 });

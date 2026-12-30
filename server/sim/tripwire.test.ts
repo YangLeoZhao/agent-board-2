@@ -16,4 +16,4 @@ test("a broken factory trips the tripwire, and a paused runner's polls are refus
   }
   expect(tripped).toBeGreaterThan(0);
   expect(refused).toBeGreaterThan(0);
-}, 120_000);
+});

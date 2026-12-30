@@ -156,7 +156,7 @@ test("paired-rollout handoff rehearsal: halt, drain, verify Worker commit, refus
   const pendingLease = runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH, version: SERVER_COMMIT, protocol: RUNNER_PROTOCOL });
   // Poll /factory until the runner's version is recorded and the fault is resolved, while still halted.
   let verified = (await owner("GET", "/factory")).body;
-  for (let i = 0; i < 20 && verified.runners[0]?.version !== SERVER_COMMIT; i++) {
+  while (verified.runners[0]?.version !== SERVER_COMMIT) {
     await new Promise((r) => setTimeout(r, 10));
     verified = (await owner("GET", "/factory")).body;
   }

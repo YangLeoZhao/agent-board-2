@@ -35,7 +35,7 @@ test("another process that takes each port closed on 127.0.0.1 does not stop the
     await stack?.close();
     await Promise.all(taken.map((s) => new Promise<void>((r) => s.close(() => r()))));
   }
-}, 60_000);
+});
 
 test("a close whose server stop throws still ends the fake GitHub and removes the directory, and rejects with that error", async () => {
   const stack = await LocalStack.start();
@@ -52,7 +52,7 @@ test("a close whose server stop throws still ends the fake GitHub and removes th
   } finally {
     spy.mockRestore();
   }
-}, 60_000);
+});
 
 type Runners = { runner: ChildProcess | null; second: ChildProcess | null };
 
@@ -64,7 +64,7 @@ test("a close after the runner died of a signal returns and removes the director
   await exit;
   await stack.close();
   expect(existsSync(stack.dir)).toBe(false);
-}, 60_000);
+});
 
 test("a close with a second runner stops both runners", async () => {
   const stack = await LocalStack.start();
@@ -76,4 +76,4 @@ test("a close with a second runner stops both runners", async () => {
   } finally {
     second!.kill("SIGKILL");
   }
-}, 60_000);
+});

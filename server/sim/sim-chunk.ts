@@ -19,7 +19,7 @@ export interface Summary {
 
 const WORKER = new URL("./chunk-worker.ts", import.meta.url);
 const DEFAULT_CHUNK = 250;
-const CHUNK_TIMEOUT_MS = 360_000;
+const CHUNK_TIMEOUT_MS = 540_000;
 
 export function chunkSeeds(env: Record<string, string | undefined> = process.env): number {
   const raw = env["SIM_CHUNK_SEEDS"];

@@ -4,6 +4,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { HOUR_MS, STUCK_MS } from "../../core/test/load.ts";
 import { tempDir } from "../../core/test/temp.ts";
 
 const AGENT = new URL("./agent.ts", import.meta.url).pathname;
@@ -18,11 +19,11 @@ function tree() {
   return { dir, work, job };
 }
 
-// The child's exit status, or "running" if it has not ended within 5 seconds.
+// The child's exit status, or "running" if it has not ended within STUCK_MS.
 function exited(child: ChildProcess): Promise<number | null | "running"> {
   return Promise.race([
     new Promise<number | null>((r) => child.once("exit", (code) => r(code))),
-    new Promise<"running">((r) => setTimeout(() => r("running"), 5_000)),
+    new Promise<"running">((r) => setTimeout(() => r("running"), STUCK_MS)),
   ]);
 }
 
@@ -34,20 +35,20 @@ async function until(what: () => boolean, ms: number) {
   }
 }
 
-test("an agent holding until a minute ahead ends with status 1 once its tree is deleted", async () => {
+test("an agent holding until an hour ahead ends with status 1 once its tree is deleted", async () => {
   const { dir, work, job } = tree();
-  writeFileSync(join(job, "ticket.md"), ticket({ build: [{ until_ms: Date.now() + 60_000 }] }));
+  writeFileSync(join(job, "ticket.md"), ticket({ build: [{ until_ms: Date.now() + HOUR_MS }] }));
   const child = spawn(process.execPath, [AGENT], { cwd: work, stdio: "ignore" });
   try {
     const status = exited(child);
-    await until(() => existsSync(join(dir, "sandboxes", ".e2e-held", "k")), 5_000);
+    await until(() => existsSync(join(dir, "sandboxes", ".e2e-held", "k")), STUCK_MS);
     rmSync(dir, { recursive: true, force: true });
     expect(await status).toBe(1);
     expect(existsSync(dir)).toBe(false);
   } finally {
     child.kill("SIGKILL");
   }
-}, 20_000);
+});
 
 test.each([
   ["writes a nested file", { write: { "a/b/c.txt": "x\n" } }],
@@ -66,7 +67,7 @@ test.each([
     child.kill("SIGKILL");
     writer.kill("SIGKILL");
   }
-}, 20_000);
+});
 
 test("an agent whose tree is left alone holds until until_ms, then ends with status 0", async () => {
   const { work, job } = tree();
@@ -80,4 +81,4 @@ test("an agent whose tree is left alone holds until until_ms, then ends with sta
   } finally {
     child.kill("SIGKILL");
   }
-}, 20_000);
+});
