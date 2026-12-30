@@ -16,6 +16,7 @@
 // `workflow` a change under .github/workflows/, `push` the hand-in.
 
 import { execFile } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -590,6 +591,12 @@ async function holdsKey(d: Run, clone: string, scratch: string, start: string, s
   }
 }
 
+// After a create refused with 402 or 403, which the alarm shows. Devin documents a 403 as no more than "Forbidden".
+export const CREATE_REFUSED_NOTE = "Devin took the same key a moment before, to list its sessions. So the account may have nothing left, or the key may no longer start sessions: look at both. The adapter asks again once an hour.";
+
+const createRefused = (f: Failed): boolean => "caught" in f.why && f.why.caught instanceof DevinApiError
+  && f.why.caught.message.startsWith("Devin POST sessions:") && (f.why.caught.status === 402 || f.why.caught.status === 403);
+
 function failed(d: DevinJobDeps, f: Failed, note: string | null, say: (l: string) => void): BuildResult | ReviewResult {
   const { grant: g } = d;
   const review = g.kind === "review";
@@ -602,7 +609,8 @@ function failed(d: DevinJobDeps, f: Failed, note: string | null, say: (l: string
   if (review && (f.step === "push" || f.step === "workflow")) throw f;
   const reason = stepReason(f.step, f.why, [d.apiKey, ...d.githubTokens()], d.apiKey);
   say(`step failed: ${reason}`);
-  const text = (f.note ?? (note === null || note === "" ? reason : `${reason}\n\n${note}`)).slice(0, NOTE_MAX);
+  const more = createRefused(f) ? CREATE_REFUSED_NOTE : note;
+  const text = (f.note ?? (more === null || more === "" ? reason : `${reason}\n\n${more}`)).slice(0, NOTE_MAX);
   if (!review || f.step === "push" || f.step === "workflow") {
     return { ...result(g.inputs, null, null, text), failed_step: f.step };
   }
@@ -757,21 +765,58 @@ async function endSession(d: Pick<DevinJobDeps, "devin" | "pollMs">, id: string,
 // A session suspended because the account has nothing left keeps the adapter
 // limited until a session has run again: the probe's list of sessions is
 // answered with no quota too. Once every `everyMs`, the probe asks with one
-// tiny session (askQuota). Kept in memory: an adapter started again finds out with its next job.
+// tiny session (askQuota). While the account has nothing left, `file` holds the
+// time of the next question, so an adapter started again is limited from its
+// first lease request. A file that cannot be read, or holds no time, also says
+// nothing is left, the question due; a time beyond `everyMs` counts as `everyMs`.
+// Only a missing file says all is well. A file that cannot be written is a log line.
 export const QUOTA_ASK_MS = 60 * 60_000;
 export const QUOTA_WAIT_MS = 5 * 60_000; // below no_runner_s: the adapter asks for no work meanwhile
 export const QUOTA_PROMPT = "Reply with the single word ok. Do nothing else.";
 
 export class Quota {
   out = false;
-  askAt = 0;
+  askAt = 0; // while out: 0 means that the question is due
   readonly everyMs: number;
-  constructor(everyMs = QUOTA_ASK_MS) {
+  private readonly file: string | null;
+  private readonly log: (l: string) => void;
+  constructor(everyMs = QUOTA_ASK_MS, file: string | null = null, log: (l: string) => void = () => {}) {
     this.everyMs = everyMs;
+    this.file = file;
+    this.log = log;
+    if (file === null) return;
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (e) {
+      if ((e as { code?: string }).code === "ENOENT") return;
+      this.out = true;
+      log(`devin: the quota file could not be read (${(e as { code?: string }).code ?? "unknown"}): nothing left, the question due`);
+      return;
+    }
+    this.out = true;
+    const at = /^\d+$/.test(text.trim()) ? Number(text.trim()) : 0;
+    const now = Date.now();
+    this.askAt = at <= now ? 0 : Math.min(at, now + everyMs);
   }
   gone(): void {
     this.out = true;
     this.askAt = Date.now() + this.everyMs;
+    if (this.file === null) return;
+    try {
+      writeFileSync(this.file, `${this.askAt}\n`, { mode: 0o600 });
+    } catch (e) {
+      this.log(`devin: the quota file could not be written (${(e as { code?: string }).code ?? "unknown"})`);
+    }
+  }
+  back(): void {
+    this.out = false;
+    if (this.file === null) return;
+    try {
+      rmSync(this.file, { force: true });
+    } catch (e) {
+      this.log(`devin: the quota file could not be removed (${(e as { code?: string }).code ?? "unknown"})`);
+    }
   }
 }
 

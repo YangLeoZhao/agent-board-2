@@ -1,7 +1,7 @@
 // The Devin adapter against the runner's fake factory and git server and a fake
 // of Devin's API (test/fake-devin.ts). Devin's pushes are made by the fake.
 import type { ExecFileOptions } from "node:child_process";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -1370,7 +1370,10 @@ test.each([402, 403])("a job's session refused at its create (%i): limited until
   s.devin.createFails = [status, status];
   s.w.grant("build", {});
   await run(s, () => backAtWork(s), QUOTA_MS);
-  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account", note: `account: Devin POST sessions: ${status}` });
+  expect(result(s)).toMatchObject({
+    pushed: null, failed_step: "account",
+    note: `account: Devin POST sessions: ${status}\n\nDevin took the same key a moment before, to list its sessions. So the account may have nothing left, or the key may no longer start sessions: look at both. The adapter asks again once an hour.`,
+  });
   expect(s.devin.creates).toBe(3);
   expect(asked(s)).toEqual([QUOTA_BODY]);
   expect(count(s, LIMITED)).toBe(1);
@@ -1388,4 +1391,99 @@ test("a job's session refused for the key (401): no quota session, and the list 
   expect(s.devin.creates).toBe(1);
   expect(asked(s)).toEqual([]);
   expect(count(s, LIMITED)).toBe(1);
+});
+
+// ---------------------------------------------------------------- the account's state across a restart
+
+const quotaFile = (s: Stand) => join(s.w.work, "quota-devin");
+const HAD_NOTHING = /^devin: the account had nothing left: limited, asking /;
+
+test("started again within the hour: limited from the first lease request, no session made and no job taken, over four looks at the account", { timeout: 2 * T }, async () => {
+  const s = await stand([OUT]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.w.grant("build", {});
+  const before = Date.now();
+  await run(s);
+  const after = Date.now();
+  expect(result(s)).toMatchObject({ failed_step: "account" });
+  const askAt = Number(readFileSync(quotaFile(s), "utf8").trim());
+  expect(askAt).toBeGreaterThanOrEqual(before + QUOTA_ASK_MS);
+  expect(askAt).toBeLessThanOrEqual(after + QUOTA_ASK_MS);
+  expect(statSync(quotaFile(s)).mode & 0o777).toBe(0o600);
+
+  const flags = s.w.limitedFlags.length;
+  const lists = s.devin.lists;
+  s.w.grant("build", {});
+  await run(s, () => s.devin.lists >= lists + 5 && s.w.limitedFlags.length > flags + 1);
+  expect(s.w.limitedFlags.slice(flags).every((f) => f)).toBe(true);
+  expect(s.devin.creates).toBe(1);
+  expect(asked(s)).toEqual([]);
+  expect(s.w.reports).toHaveLength(1);
+  expect(s.w.log).toContain("runner: J40: offered while limited, not taken");
+  expect(s.w.log.filter((l) => HAD_NOTHING.test(l))).toEqual([`devin: the account had nothing left: limited, asking at ${new Date(askAt).toISOString()}`]);
+  expect(s.w.log).not.toContain(PASSED);
+  expect(Number(readFileSync(quotaFile(s), "utf8").trim())).toBe(askAt);
+});
+
+test("started again beside another adapter's quota file: not limited, and the file stays", { timeout: T }, async () => {
+  const s = await stand([], "other");
+  const text = `${Date.now() + QUOTA_ASK_MS}\n`;
+  writeFileSync(quotaFile(s), text, { mode: 0o600 });
+  await run(s, () => s.w.limitedFlags.length > 0);
+  expect(s.w.limitedFlags[0]).toBe(false);
+  expect(s.w.log.some((l) => HAD_NOTHING.test(l))).toBe(false);
+  expect(readFileSync(quotaFile(s), "utf8")).toBe(text);
+});
+
+// One tiny session at the start, then a job taken; the file gone, and the next start not limited.
+async function startedAgain(s: Stand): Promise<void> {
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.asks = [{ detail: "finished" }];
+  let granted = false;
+  await run(s, () => {
+    if (!granted && s.w.log.includes(PASSED)) {
+      granted = true;
+      s.w.grant("build", {});
+    }
+    return s.w.reports.length > 0;
+  }, QUOTA_MS);
+  expect(s.w.limitedFlags[0]).toBe(true);
+  expect(asked(s)).toEqual([QUOTA_BODY]);
+  expect(s.devin.created).toHaveLength(2);
+  expect(s.devin.created[0]).toEqual(QUOTA_BODY);
+  expect(result(s)).toMatchObject({ failed_step: null });
+  expect(count(s, PASSED)).toBe(1);
+  expect(existsSync(quotaFile(s))).toBe(false);
+
+  const flags = s.w.limitedFlags.length;
+  const lines = s.w.log.length;
+  await run(s, () => s.w.limitedFlags.length > flags);
+  expect(s.w.limitedFlags.slice(flags)).not.toContain(true);
+  expect(s.w.log.slice(lines).some((l) => HAD_NOTHING.test(l))).toBe(false);
+  expect(asked(s)).toHaveLength(1);
+}
+
+test.each([
+  ["started again after the hour", (): string => `${Date.now() - 1_000}\n`, "at once"],
+  ["started again with a file that holds no time", (): string => "soon\n", "at once"],
+  ["started again with a time beyond the hour", (): string => `${Date.now() + 10 * QUOTA_ASK_MS}\n`, "at 2"],
+] as const)("%s: one tiny session, then back at work", { timeout: 2 * T }, async (_name, text, asking) => {
+  const s = await stand([{ detail: "finished", output: { outcome: "no-change", note: "Already done." } }]);
+  writeFileSync(quotaFile(s), text(), { mode: 0o600 });
+  await startedAgain(s);
+  expect(s.w.log.find((l) => HAD_NOTHING.test(l))).toMatch(new RegExp(`^devin: the account had nothing left: limited, asking ${asking}`));
+});
+
+test("started again with a quota file that cannot be read or written: nothing left, asked at once, and each failure one log line", { timeout: 2 * T }, async () => {
+  const s = await stand([]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  mkdirSync(quotaFile(s));
+  s.devin.asks = [OUT, { detail: "finished" }];
+  expect(await run(s, () => s.w.log.includes(PASSED), QUOTA_MS)).toBe(0);
+  expect(s.w.limitedFlags[0]).toBe(true);
+  expect(asked(s)).toEqual([QUOTA_BODY, QUOTA_BODY]);
+  expect(s.w.log).toContain("devin: the quota file could not be read (EISDIR): nothing left, the question due");
+  expect(s.w.log).toContain("devin: the account had nothing left: limited, asking at once");
+  expect(s.w.log.filter((l) => l.startsWith("devin: the quota file could not be written ("))).toHaveLength(2);
+  expect(s.w.log.filter((l) => l.startsWith("devin: the quota file could not be removed ("))).toHaveLength(1);
 });
