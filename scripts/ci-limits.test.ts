@@ -10,9 +10,10 @@ function limit(job: string): number {
 }
 
 // A job cut off at its limit blocks the merge, or stops the factory on main, with nothing wrong in it.
-test("the conformance and model-check jobs have time for a run without their caches", () => {
+test("the conformance and model-check jobs have time for a run without their caches, and the checks for a slow machine", () => {
   expect(limit("conformance")).toBeGreaterThanOrEqual(30);
   expect(limit("model-check")).toBeGreaterThanOrEqual(45);
+  expect(limit("checks")).toBeGreaterThanOrEqual(10);
 });
 
 // Main's red halts the factory, so what a pull request passes is what main runs. The one difference left makes a pull
