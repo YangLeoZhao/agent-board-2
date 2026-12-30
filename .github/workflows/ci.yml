@@ -69,7 +69,7 @@ jobs:
           key: pass-model-check-${{ steps.key.outputs.hash }}
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10 # it runs scripts/deploy/deploy.test.ts, whose waits have room
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
