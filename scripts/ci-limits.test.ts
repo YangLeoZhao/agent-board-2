@@ -12,7 +12,7 @@ function limit(job: string): number {
 // A job cut off at its limit blocks the merge, or stops the factory on main, with nothing wrong in it.
 test("the conformance and model-check jobs have time for a run without their caches, and the checks for a slow machine", () => {
   expect(limit("conformance")).toBeGreaterThanOrEqual(30);
-  expect(limit("model-check")).toBeGreaterThanOrEqual(45);
+  expect(limit("model-check")).toBeGreaterThanOrEqual(55);
   expect(limit("checks")).toBeGreaterThanOrEqual(10);
 });
 
