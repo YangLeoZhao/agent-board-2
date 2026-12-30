@@ -12,9 +12,10 @@
 //      <time>" } through `step`.
 // The object accepts no event and does no alarm work until 2 ends (server/do.ts). A failure before
 // 2 commits drops the copies; a restart leaves the factory empty by the same test, its start drops
-// them, and the import can be run again. A snapshot already halted keeps its halt, its reason and
-// halt_seq: its Halted is taken and changes nothing (core/step.ts), so the log still records the
-// import. The halt holds merge calls, branch updates and CI reruns (server/effects.ts)
+// them, and the import can be run again. A snapshot already halted stays halted, and the log still
+// records the import: its Halted is taken (core/step.ts). A halt of the owner's or an invariant's
+// keeps its reason and halt_seq; a halt because main was red becomes the owner's from this event, so
+// the restored factory never resumes itself. The halt holds merge calls, branch updates and CI reruns (server/effects.ts)
 // until the owner resumes, and the resume reads every open pull request again first; a Notify or
 // PostStatus effect pending at the snapshot runs, so an alert comment or a status may be posted
 // twice.

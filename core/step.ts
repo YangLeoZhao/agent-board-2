@@ -8,6 +8,7 @@
 // events (§4.2) and effects (core/types.ts); the rules for readings are core/observe.ts.
 import { createHash } from "node:crypto";
 import * as D from "./door.ts";
+import * as H from "./halt.ts";
 import * as L from "./lease.ts";
 import { gone, reviewOk, seatReviewOk } from "./outside.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
@@ -1231,10 +1232,13 @@ function apply(c: Ctx): void {
       need(c.ticketAction(c.ticket(e.payload.ticket).id, "Stop"));
       break;
     case "Halted":
-      // The owner's halt of a factory already halted is logged and changes nothing: the halt, its
-      // reason and halt_seq stay (no spec action). The import's halt of a restored, halted factory
-      // is one (server/import.ts, issue #211).
-      if (c.factory.halted && e.payload.reason === "owner") return;
+      // The owner's halt of a factory already halted is logged and takes no action. A halt because
+      // main is red becomes the owner's, from this event (core/halt.ts Press); any other stays as it
+      // is. The import's halt of a restored, halted factory is one (server/import.ts, issue #211).
+      if (c.factory.halted && e.payload.reason === "owner") {
+        if (H.Press(H.haltOf(c.factory)) !== null) c.factory = { ...c.factory, halt_reason: "owner", halt_seq: e.seq };
+        return;
+      }
       need(c.factoryAction("Halt", e.payload.reason));
       return;
     case "InvariantViolated":
@@ -1242,10 +1246,15 @@ function apply(c: Ctx): void {
       if (!c.factory.halted) need(c.factoryAction("Halt", "invariant"));
       else if (c.factory.halt_reason !== "invariant") c.factory = { ...c.factory, halt_reason: "invariant" };
       return;
-    case "Resumed":
+    case "Resumed": {
+      // With `main`, the factory's own resume: only of a red-main halt, once main reads green on the
+      // newest commit it has seen, and `main` is that commit (core/halt.ts Go).
+      const main = e.payload.main;
+      if (main !== undefined) need(H.Go(H.haltOf(c.factory)) !== null && main === c.factory.main_sha);
       need(c.factoryAction("Resume", "owner"));
       settleAll(c);
       break;
+    }
     case "TicketArchived": {
       const t = c.ticket(e.payload.ticket);
       need(REST_PHASES.has(t.phase) && !t.archived);

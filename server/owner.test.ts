@@ -200,7 +200,7 @@ describe("each refusal of the owner's commands is answered and recorded", () => 
     expect(lastEvent(w).payload).toEqual({ reason: "owner", note: "lunch" });
     const halted = lastEvent(w).seq;
     const again = await call(w, "POST", "/factory/halt", { key: "halt-again", body: { note: "still" } });
-    expect([again.status, again.body]).toEqual([200, { seq: halted + 1, already: "the factory was already halted: nothing changed" }]);
+    expect([again.status, again.body]).toEqual([200, { seq: halted + 1, already: "the factory was already halted: it stays halted until you resume it" }]);
     // Read back from its event: the same key after a resume gets the same answer.
     expect((await call(w, "POST", "/factory/resume")).status).toBe(200);
     const retried = await call(w, "POST", "/factory/halt", { key: "halt-again", body: { note: "still" } });
@@ -1578,14 +1578,19 @@ describe("GET /factory says when each switch was last set (T305)", () => {
     expect(await switched(w)).toEqual({ seats: null, door: NOW + 2000, proposals: NOW + 3000, resumed: null, halted: null });
   });
 
-  test("the factory's own halt has its time, and the owner's halt of it changes nothing", async () => {
+  test("the factory's own halt has its time, the owner's halt of it makes it his from then on, and a third halt changes nothing", async () => {
     const w = await world();
     w.clock.t = NOW;
     await w.send("Halted", { reason: "baseline", note: null }, "github");
     expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline" });
     expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 1000 });
     expect((await at(w, NOW + 5000, "POST", "/factory/halt")).status).toBe(200);
-    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 1000 });
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: lastEvent(w).seq });
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 5000 });
+    const before = w.state.factory;
+    expect((await at(w, NOW + 9000, "POST", "/factory/halt")).status).toBe(200);
+    expect(w.state.factory).toEqual(before);
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 5000 });
   });
 
   test("his commands are found through the index of `dedup`: the query is a SEARCH, never a SCAN of events", async () => {
