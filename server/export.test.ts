@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test, vi } from "vitest";
+import { cpuMs } from "../core/test/load.ts";
 import { sha256Hex } from "./auth.ts";
 import { EXPORT_VERIFY_MS, Factory } from "./do.ts";
 import {
@@ -775,15 +776,16 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
 
   test("runReadOnlySql stops cursor at cap on a 10M-row recursive CTE in under 1s (#145)", async () => {
     const w = await new World().start();
-    const start = performance.now();
-    const res = runReadOnlySql(
-      w.db,
-      "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000000) SELECT x FROM c",
-    );
-    const elapsedMs = performance.now() - start;
-    expect(res.truncated).toBe(true);
-    expect(res.rows).toHaveLength(SQL_MAX_ROWS);
-    expect(elapsedMs).toBeLessThan(1_000);
+    let res: ReturnType<typeof runReadOnlySql> | undefined;
+    const ms = await cpuMs(() => {
+      res = runReadOnlySql(
+        w.db,
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000000) SELECT x FROM c",
+      );
+    });
+    expect(res!.truncated).toBe(true);
+    expect(res!.rows).toHaveLength(SQL_MAX_ROWS);
+    expect(ms).toBeLessThan(1_000);
   });
 
   test("runReadOnlySql rejects and rolls back if total_changes() advances during execution (#145)", async () => {

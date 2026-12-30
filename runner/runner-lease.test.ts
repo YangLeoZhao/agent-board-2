@@ -16,6 +16,7 @@ import { STDOUT_KEEP, type Keep, type Sandbox, type Sandboxes } from "./sandbox.
 import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, tarOut, type RunCmd } from "./sandbox-lima.ts";
 import { packTar, unpackTar, writeTree } from "./tar.ts";
 import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, REPO, world, world as makeWorld, type World } from "./test/world.ts";
+import { HOUR_MS } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { BRANCH, commitOf, dies, FACTORY, jobDeps, LIMA, local, LOCAL_MARK, MESSAGE, nothingLeft, type Local, runLocal, show, T, waitFor, watched } from "./test/helpers.ts";
 
@@ -36,7 +37,7 @@ describe("the lease", () => {
       beatsAtLoss = w.heartbeats;
       return { live: false };
     };
-    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
+    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: HOUR_MS }, { heartbeat_s: 1 });
     await w.run({ until: waitFor(() => w.leases > 1) }); // the runner is back for its next lease
     expect(beatsAtLoss).toBeGreaterThan(0);
     expect(w.heartbeats).toBe(beatsAtLoss); // a lost lease is not beaten again
@@ -57,7 +58,7 @@ describe("the lease", () => {
       beatsAtLoss = w.heartbeats;
       return { live: false };
     };
-    w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
+    w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: HOUR_MS }, { heartbeat_s: 1 });
     const { sandboxes: inner, config } = local(w);
     const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
     const sandboxes: Sandboxes = {
@@ -105,7 +106,7 @@ describe("the lease", () => {
     const w = await world();
     const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
     const pidfile = join(w.dir, "agent.pid");
-    const grant = w.grant(kind, { pidfile, sleep_ms: 60_000 }, { pr_number: 57, head_at_lease: head });
+    const grant = w.grant(kind, { pidfile, sleep_ms: HOUR_MS }, { pr_number: 57, head_at_lease: head });
     const lost = new AbortController();
     void waitFor(() => existsSync(pidfile)).then(() => lost.abort());
     await expect(runJob(jobDeps(w, grant, local(w), lost.signal))).rejects.toBeInstanceOf(LeaseLost);
@@ -179,7 +180,7 @@ describe("the lease", () => {
     const w = await world();
     const pidfile = join(w.dir, "agent.pid");
     const child = join(w.dir, "child.pid");
-    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
+    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: HOUR_MS }, { heartbeat_s: 1 });
     expect(await runLocal(w, { until: waitFor(() => existsSync(child)) })).toBe(0);
     await nothingLeft(w, pidfile, child);
     expect(w.reports).toEqual([]);

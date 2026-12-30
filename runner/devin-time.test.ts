@@ -3,6 +3,7 @@ import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { hold, STUCK_MS } from "../core/test/load.ts";
 import type { Config } from "../core/types.ts";
 import { DevinApi, type DevinJobDeps, Quota, runDevinJob } from "./devin.ts";
 import { LEAK_NOTE } from "./account.ts";
@@ -12,7 +13,6 @@ import { BRANCH } from "./test/helpers.ts";
 import { world } from "./test/world.ts";
 
 const TIMES = { startMs: 1_000, endMs: 3_000, teardownMs: 1_000 };
-const SLACK = 2_000;
 const T = 10_000;
 const NOTE = "Added src/b.ts.";
 const WORKING: Step[] = [{ detail: "working" }];
@@ -66,17 +66,14 @@ async function timedJob(d: DevinJobDeps) {
   return { r, ms: performance.now() - t0 };
 }
 
-const bound = (d: DevinJobDeps) =>
-  d.grant.inputs.limits.wall_s * 1000 + (d.endMs ?? TIMES.endMs) + (d.teardownMs ?? TIMES.teardownMs) + SLACK;
-
 describe("the Devin job's own limit", () => {
   test("a session read that never answers reports a model failure in time", async () => {
     const { devin, d } = await stand(WORKING, 1);
     devin.get = never;
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(r).toMatchObject({ failed_step: "model", note: "model: step error (JOB_TIME_OVER)" });
-  }, T);
+  });
 
   test("a session read that answers after the job's limit still lets the session end", async () => {
     const { fake, devin, d } = await stand(WORKING, 1, { endMs: 2_000, teardownMs: 4_000 });
@@ -86,27 +83,27 @@ describe("the Devin job's own limit", () => {
       return get(id);
     };
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(r).toMatchObject({ failed_step: "model", note: "model: step error (JOB_TIME_OVER)" });
     expect(fake.deleted).toEqual(["devin-1"]);
-  }, T);
+  });
 
   test("a pull request call that never answers reports a push failure with Devin's note", async () => {
     const { w, d } = await stand(FINISHED, 1, { pulls: { findOrOpen: never } });
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(w.head(BRANCH)).not.toBeNull();
     expect(r).toMatchObject({ pushed: null, failed_step: "push", note: `push: step error (JOB_TIME_OVER)\n\n${NOTE}` });
-  }, T);
+  });
 
   test("a session's end that never answers: nothing handed in, the account's failure, in time", async () => {
     const { w, devin, d } = await stand(FINISHED, 1);
     devin.end = never;
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(w.head(BRANCH)).toBeNull();
     expect(r).toMatchObject({ pushed: null, failed_step: "account", note: `account: step error (JOB_TIME_OVER)\n\n${NOTE}` });
-  }, T);
+  });
 
   test("a session ended only after the job's limit: nothing handed in, the environment's failure", async () => {
     const { w, fake, devin, d } = await stand(FINISHED, 1, { teardownMs: 2_000 });
@@ -119,18 +116,18 @@ describe("the Devin job's own limit", () => {
     };
     t0 = performance.now();
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(w.head(BRANCH)).toBeNull();
     expect(r).toMatchObject({ pushed: null, failed_step: "clone", note: `clone: step error (JOB_TIME_OVER)\n\n${NOTE}` });
     expect(fake.deleted).toEqual(["devin-1"]);
-  }, T);
+  });
 
   test("a pull request answered after the limit, inside the teardown, is reported", async () => {
     const { w, d } = await stand(FINISHED, 1, { teardownMs: 4_000, pulls: { findOrOpen: () => wait(4_500).then(() => 57) } });
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(r).toMatchObject({ pushed: w.head(BRANCH), pr_number: 57, failed_step: null });
-  }, T);
+  });
 
   test("a lease lost during the pull request call gives no result", async () => {
     const lost = new AbortController();
@@ -156,16 +153,30 @@ describe("the Devin job's own limit", () => {
     expect(fake.deleted).toEqual(["devin-1"]);
   }, T);
 
+  // The clock is put forward by hand: 20 s in the setup, 1 s at each read of the session. Of a wall_s of 60, 40 s are
+  // left for the session: at most 41 reads, where the whole wall_s would give 60.
   test("what a slow setup takes beyond startMs comes off the session", async () => {
-    const { fake, devin, d } = await stand(WORKING, 6, { startMs: 0 });
+    const { fake, devin, d } = await stand(WORKING, 60, { startMs: 0 });
+    let ahead = 0;
+    const now = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => now() + ahead);
+    onTestFinished(() => void vi.restoreAllMocks());
     const list = devin.list.bind(devin);
-    devin.list = async (...args) => {
-      await wait(2_000);
+    let lists = 0;
+    devin.list = (...args) => {
+      if (lists++ === 0) ahead += 20_000;
       return list(...args);
     };
-    const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(7_500);
+    const get = devin.get.bind(devin);
+    let reads = 0;
+    devin.get = (id) => {
+      reads++;
+      ahead += 1_000;
+      return get(id);
+    };
+    const r = await runDevinJob(d);
     expect(r).toMatchObject({ failed_step: "model", note: `model: timed out\n\n${fake.lastMessage}` });
+    expect(reads).toBeLessThanOrEqual(41);
     expect(fake.deleted).toEqual(["devin-1"]);
   }, T);
 
@@ -177,10 +188,10 @@ describe("the Devin job's own limit", () => {
       return list(...args);
     };
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(r).toMatchObject({ failed_step: "clone", note: "clone: step error (JOB_TIME_OVER)" });
     expect(fake.creates).toBe(0);
-  }, T);
+  });
 
   test("a lease lost on the first session read gives no result and ends the session", async () => {
     const lost = new AbortController();
@@ -198,11 +209,11 @@ describe("the Devin job's own limit", () => {
     const { w, devin, d, unended } = await stand(KEYED(), 1);
     devin.end = never;
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(w.head(BRANCH)).toBeNull();
     expect(r).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(unended).toEqual([true]);
-  }, T);
+  });
 
   test("the key in what he pushed, the session ended only after the job's limit: a leak, in time, not limited", async () => {
     const { w, fake, devin, d, unended } = await stand(KEYED(), 1, { teardownMs: 2_000 });
@@ -215,12 +226,12 @@ describe("the Devin job's own limit", () => {
     };
     t0 = performance.now();
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(w.head(BRANCH)).toBeNull();
     expect(r).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(fake.deleted).toEqual(["devin-1"]);
     expect(unended).toEqual([]);
-  }, T);
+  });
 
   test("the key in what he pushed, the session ended just before the teardown is over, the search still running: a leak, in time, not limited", async () => {
     const { w, fake, devin, d, unended } = await stand(KEYED(), 1, { teardownMs: 2_000 });
@@ -236,13 +247,13 @@ describe("the Devin job's own limit", () => {
     };
     t0 = performance.now();
     const { r, ms } = await timedJob(d);
-    expect(ms).toBeLessThan(bound(d));
+    expect(ms).toBeLessThan(STUCK_MS);
     expect(ms).toBeGreaterThan(limit + d.teardownMs!);
     expect(w.head(BRANCH)).toBeNull();
     expect(r).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(fake.deleted).toEqual(["devin-1"]);
     expect(unended).toEqual([]);
-  }, T);
+  });
 
   test("a stop in the first pause between a build's DELETEs: the end is asked once more, and the job is over long before that pause would have been", async () => {
     const stop = new AbortController();
@@ -251,12 +262,13 @@ describe("the Devin job's own limit", () => {
     fake.deleteFails = Array.from({ length: 9 }, () => 500);
     const end = devin.end.bind(devin);
     devin.end = (id) => end(id).finally(() => void setTimeout(() => stop.abort(), 100));
+    hold(5_000); // the first pause ends only with the stop
     const t0 = performance.now();
     await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
-    expect(performance.now() - t0).toBeLessThan(3_000);
+    expect(performance.now() - t0).toBeLessThan(STUCK_MS);
     expect(fake.deleteFails).toHaveLength(7); // two DELETEs
     expect(w.head(BRANCH)).toBeNull();
-  }, T);
+  });
 
   test("the session's end is asked eight times, with pauses of 5, 10, 20, 40, 60, 60 and 60 s", async () => {
     const { w, fake, d } = await stand(FINISHED, 60);

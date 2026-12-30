@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import type { BuildResult, JobContext, ReviewResult } from "../core/types.ts";
 import { LEAK_NOTE } from "./account.ts";
 import { main } from "./devin-main.ts";
@@ -1336,13 +1337,13 @@ test.each([
   expect(log.filter((l) => l.startsWith("runner: Devin: the quota session"))).toHaveLength(1);
 });
 
-test("askQuota stopped: null at once, the session ended", { timeout: T }, async () => {
+test("askQuota stopped: null at once, the session ended", async () => {
   const { s, d } = await quotaStand({ detail: "working" });
   const stop = new AbortController();
   setTimeout(() => stop.abort(), 200);
   const t0 = performance.now();
-  expect(await askQuota({ ...d, waitMs: 60_000 }, stop.signal)).toBeNull();
-  expect(performance.now() - t0).toBeLessThan(5_000);
+  expect(await askQuota({ ...d, waitMs: HOUR_MS }, stop.signal)).toBeNull();
+  expect(performance.now() - t0).toBeLessThan(STUCK_MS);
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 

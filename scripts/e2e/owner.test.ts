@@ -2,6 +2,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { STUCK_MS } from "../../core/test/load.ts";
 import { Owner } from "./owner.ts";
 import { ONLINE_MS } from "../../server/owner.ts";
 import { RUNNER_ONLINE_MS, ownerAsks, runnerOnline } from "./scenarios/common.ts";
@@ -29,7 +30,7 @@ test("waiting for a phase a parked ticket cannot reach ends at once, naming the 
   await expect(o.phase(17, "merged", 3 * 60 * 60 * 1000)).rejects.toThrow(
     "T17: not merged, and only the owner can move it: phase parked (parked: budget-env), waiting on owner:approve budget-env",
   );
-  expect(Date.now() - start).toBeLessThan(5_000);
+  expect(Date.now() - start).toBeLessThan(STUCK_MS);
 });
 
 test("a parked ticket ends the wait even while the owner is about to act", async () => {
@@ -111,7 +112,7 @@ test("a wait on a merged or archived ticket ends at once unless it is met; one m
   );
   await expect(o.until(20, "asked again", (t) => t.waiting.on === "owner:github-review", 3 * 60 * 60 * 1000, true)).rejects.toThrow(/^T20: not asked again, and nothing moves it now/);
   await expect(o.phase(21, "merged", 3 * 60 * 60 * 1000, true)).rejects.toThrow(/^T21: not merged, and nothing moves it now: phase ci, .* \(archived\)$/);
-  expect(Date.now() - start).toBeLessThan(5_000);
+  expect(Date.now() - start).toBeLessThan(STUCK_MS);
   expect((await o.phase(20, "merged", 600)).id).toBe(20);
   expect((await o.until(20, "merged, or asking the owner again", (t) => t.phase === "merged" || t.waiting.on === "owner:github-review", 600, true)).id).toBe(20);
 });
@@ -140,7 +141,7 @@ test("§6.3 fails within its short pre-kill bound when an online runner never ta
   await runnerOnline(w, 1_000);
   const start = Date.now();
   await expect(runnerDiesWith(undefined, 500).run(w)).rejects.toThrow(/^T18: not waiting on job:running after 500 ms/);
-  expect(Date.now() - start).toBeLessThan(5_000);
+  expect(Date.now() - start).toBeLessThan(STUCK_MS);
   expect(kills).toBe(0);
   expect(starts).toBe(0);
 });

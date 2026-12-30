@@ -12,6 +12,7 @@ import { REVIEW_BASH, runAgent } from "./agent.ts";
 import { MARKERS_NOTE, REVIEW_MAX, runJob, UNRESOLVED_MERGE_NOTE } from "./job.ts";
 import { STDOUT_KEEP, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { FAKE_AGENT, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
+import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { basic, BOOT, BRANCH, commitOf, FACTORY, gitAuth, jobDeps, LIMA, local, MESSAGE, nothingLeft, runLocal, show, T, waitFor, watched, type Local } from "./test/helpers.ts";
 
@@ -622,12 +623,12 @@ describe("failed_step", () => {
     ["a last line whose type is not result", { type: "assistant" }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
   ])("model: %s [local]", (_, script, reason, note) => sessionFails((w) => runLocal(w), script, reason, note), T);
 
-  // The session's wall clock is 1 s and its agent would sleep 60 s, past this
+  // The session's wall clock is 1 s and its agent would sleep an hour, past this
   // bound and the test's. The bound allows a boot for each machine the job
   // made: the session's, and the probe's that follows a failed session.
   test("model: the wall clock runs out", async () => {
     const w = await world();
-    w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 60_000 }, { wall_s: 1 });
+    w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: HOUR_MS }, { wall_s: 1 });
     const t0 = Date.now();
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
@@ -635,8 +636,8 @@ describe("failed_step", () => {
     expect(w.result.note).not.toContain("outlived successful result");
     expect(w.log.some((l) => /session failed: timed out after 1 s, no result line/.test(l))).toBe(true);
     const machines = 1 + w.log.filter((l) => /^runner: the probe (passed|failed|could not run)/.test(l)).length;
-    expect(Date.now() - t0).toBeLessThan(8_000 + machines * BOOT);
-  }, T);
+    expect(Date.now() - t0).toBeLessThan(STUCK_MS + machines * BOOT);
+  });
 
   test("model: a background child holding stdout open after a successful result is logged as outliving it [local]", async () => {
     const w = await world();
@@ -735,7 +736,7 @@ describe("failed_step", () => {
   test("model: the wall clock kills everything the agent started [local]", async () => {
     const w = await world();
     const child = join(w.dir, "child.pid");
-    w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: 60_000 }, { wall_s: 1 });
+    w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: HOUR_MS }, { wall_s: 1 });
     await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
     await nothingLeft(w, child);

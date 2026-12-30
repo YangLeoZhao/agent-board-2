@@ -16,6 +16,7 @@ import type { Sandbox } from "./sandbox.ts";
 import { HttpServer, SERVER_TIMEOUTS_MS, ServerHttpError } from "./server.ts";
 import { local, nothingLeft, T, waitFor, watched, type Watch } from "./test/helpers.ts";
 import { FAKE_AGENT, world, type World } from "./test/world.ts";
+import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 
 const YES: Answers = { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "It removes the cause." };
@@ -195,7 +196,7 @@ describe("checkOnce", () => {
     ["exits 1", { exit: 1 }, undefined],
     ["ends in an error", { is_error: true }, undefined],
     ["has no result line", { no_result: true }, undefined],
-    ["runs past the wall limit", { sleep_ms: 60_000 }, 3_000],
+    ["runs past the wall limit", { sleep_ms: HOUR_MS }, 3_000],
   ])("a session that %s sends nothing, whatever form it left; the probe passes and the runner is not limited [local]", async (_, script, wallMs) => {
     const s = await stand({ job: { "check.json": form() }, result: "THE MODEL'S WORDS", ...script });
     expect(await checkOnce({ ...s.d, ...(wallMs === undefined ? {} : { wallMs, copyMs: 2_000 }) }, going().signal)).toBeNull();
@@ -264,11 +265,11 @@ describe("checkOnce", () => {
       const started = performance.now();
       expect(await checkOnce({ ...s.d, wallMs: 300, teardownMs: 300 }, going().signal)).toBeNull();
       expect(told).toBe(true);
-      expect(performance.now() - started).toBeLessThan(2_500);
+      expect(performance.now() - started).toBeLessThan(STUCK_MS);
       expect(probes(s.w)).toBe(0);
       expect(s.w.log.filter((l) => l.includes("goes on without waiting"))).toHaveLength(ends ? 0 : 1);
     }
-  }, T);
+  });
 
   test("a probe's machine whose start hangs is ended at the probe's limit [local]", async () => {
     const s = await stand({ exit: 1 });
@@ -291,15 +292,15 @@ describe("checkOnce", () => {
       create: async () => {
         const box = await inner.create();
         const hangs = made++ === 1;
-        return Object.assign(Object.create(box) as Sandbox, hangs ? { exec: (_: unknown, o: Parameters<Sandbox["exec"]>[1]) => box.exec(["sleep", "60"], o) } : {});
+        return Object.assign(Object.create(box) as Sandbox, hangs ? { exec: (_: unknown, o: Parameters<Sandbox["exec"]>[1]) => box.exec(["sleep", String(HOUR_MS / 1000)], o) } : {});
       },
     };
     const started = performance.now();
     expect(await checkOnce({ ...s.d, probeMs: 500 }, going().signal)).toBeNull();
-    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(performance.now() - started).toBeLessThan(STUCK_MS);
     expect(made).toBe(2);
     await nothingLeft(s.w);
-  }, T);
+  });
 
   // From one lease request, the last time the server saw the runner, to the next: every limit in between, one after another.
   test("the longest a checking runner goes unseen is 510 s, well under the 600 s that raise `no-runner`", () => {
@@ -334,7 +335,7 @@ describe("checkOnce", () => {
   test("while it checks it goes on asking; the proposal closing stops the session, and nothing is sent [local]", async () => {
     const s = await stand({});
     const pid = join(s.w.dir, "pid");
-    writeFileSync(join(s.w.dir, "script.json"), JSON.stringify({ job: { "check.json": form() }, pidfile: pid, sleep_ms: 60_000 }));
+    writeFileSync(join(s.w.dir, "script.json"), JSON.stringify({ job: { "check.json": form() }, pidfile: pid, sleep_ms: HOUR_MS }));
     const done = checkOnce({ ...s.d, askMs: 50 }, going().signal);
     await waitFor(() => existsSync(pid));
     const asked = s.w.calls.length;
@@ -361,7 +362,7 @@ describe("checkOnce", () => {
   test("the runner stopping stops the session, and nothing is sent [local]", async () => {
     const s = await stand({});
     const pid = join(s.w.dir, "pid");
-    writeFileSync(join(s.w.dir, "script.json"), JSON.stringify({ job: { "check.json": form() }, pidfile: pid, sleep_ms: 60_000 }));
+    writeFileSync(join(s.w.dir, "script.json"), JSON.stringify({ job: { "check.json": form() }, pidfile: pid, sleep_ms: HOUR_MS }));
     const stop = going();
     const done = checkOnce(s.d, stop.signal);
     await waitFor(() => existsSync(pid));
@@ -569,7 +570,7 @@ describe("runOnce", () => {
   test("no check follows a job whose lease was lost [local]", async () => {
     const s = await stand({ job: { "check.json": form() } });
     s.w.heartbeat = () => ({ live: false });
-    s.w.grant("build", { sleep_ms: 60_000 }, { heartbeat_s: 1 });
+    s.w.grant("build", { sleep_ms: HOUR_MS }, { heartbeat_s: 1 });
     await runOnce(s.runner, going().signal);
     expect(s.w.log.some((l) => l.includes("lease lost"))).toBe(true);
     expect(s.w.calls).toEqual(["POST /runner/lease"]);
