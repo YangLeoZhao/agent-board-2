@@ -54,7 +54,8 @@ const common = (t: Toml) => ({
 });
 
 // Both Workers as wrangler would deploy them, less any binding named in `drop`. `stderr` gets what workerd prints there.
-function start(tmp: string, drop: readonly string[] = [], stderr?: (text: string) => void): Miniflare {
+// `entry`, a module's text, stands before the factory's own as its main, `entry.js`.
+function start(tmp: string, drop: readonly string[] = [], stderr?: (text: string) => void, entry?: string): Miniflare {
   const keep = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([k]) => !drop.includes(k)));
   const outer = process.env.TMPDIR;
   process.env.TMPDIR = tmp;
@@ -65,7 +66,10 @@ function start(tmp: string, drop: readonly string[] = [], stderr?: (text: string
       workers: [
         {
           name: FACTORY.name as string,
-          modules: modules(FACTORY.main as string),
+          modules: [
+            ...(entry !== undefined ? [{ type: "ESModule" as const, path: join(ROOT, "entry.js"), contents: entry }] : []),
+            ...modules(FACTORY.main as string),
+          ],
           ...common(FACTORY),
           durableObjects: Object.fromEntries(durable.map((d) => [d.name, { className: d.class_name, useSQLite: true }])),
           r2Buckets: list(FACTORY, "r2_buckets").map((b) => b.binding).filter((b) => !drop.includes(b)),
@@ -256,8 +260,15 @@ describe("refused at start, by name", () => {
   });
 
   test("a stored App key that is not a key stops the object, naming the binding and not the value", async () => {
+    // The platform may start the object again, for the alarm it set: each start prints its line once.
+    const mark = "deploy-test: the object starts";
+    const entry = `
+import worker, { FactoryObject as Real } from "./server/worker.ts";
+export class FactoryObject extends Real { constructor(ctx, env) { console.error(${JSON.stringify(mark)}); super(ctx, env); } }
+export default worker;
+`;
     let stderr = "";
-    const mf = start(tmp, [], (t) => void (stderr += t));
+    const mf = start(tmp, [], (t) => void (stderr += t), entry);
     try {
       await store(mf, { BUILDER_APP_KEY: "fake-not-a-key", REVIEWER_APP_KEY: REVIEWER.privateKey, WEBHOOK_SECRET });
       const res = await mf.dispatchFetch("http://factory/factory", { headers: { authorization: `Bearer ${OWNER_TOKEN}` } });
@@ -265,11 +276,17 @@ describe("refused at start, by name", () => {
       expect([res.status, JSON.parse(body)]).toEqual([500, { error: "binding BUILDER_APP_KEY: the stored secret is not a PEM private key" }]);
       expect(body).not.toContain("fake-not-a-key");
       await expect.poll(() => entries(stderr).length).toBeGreaterThan(0);
-      expect(entries(stderr).filter((e) => e.includes("binding BUILDER_APP_KEY"))).toHaveLength(1);
-      expect(stderr).not.toContain("fake-not-a-key");
     } finally {
       await mf.dispose();
     }
+    const [before, ...starts] = stderr.split(mark).map(entries);
+    expect(before).toEqual([]);
+    expect(starts.length).toBeGreaterThan(0);
+    expect(starts[0]).toHaveLength(1);
+    // Only the last start may have printed nothing: the Worker may be gone before it failed.
+    const printed = starts.length > 1 && starts.at(-1)!.length === 0 ? starts.slice(0, -1) : starts;
+    expect(printed).toEqual(printed.map(() => ["secrets: BindingError: binding BUILDER_APP_KEY: the stored secret is not a PEM private key"]));
+    expect(stderr).not.toContain("fake-not-a-key");
   });
 
   test("a secret read that fails once at start: the next request is answered", async () => {
