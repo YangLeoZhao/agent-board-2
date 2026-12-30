@@ -13,6 +13,7 @@ import { runOnce } from "./main.ts";
 import type { Sandboxes } from "./sandbox.ts";
 import { HttpServer } from "./server.ts";
 import { FakeOs, PROBE_PASSES, world, world as makeWorld, type World } from "./test/world.ts";
+import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { BOOT, BRANCH, jobDeps, LIMA, local, runLocal, T, waitFor, watched } from "./test/helpers.ts";
 
@@ -140,7 +141,7 @@ describe("the model account", () => {
   // way is killed with its machine at once, not at its own wall clock.
   test.each(["as the probe's sandbox is made", "while the probe runs"])("a lease lost %s ends the probe and its sandbox at once [local]", async (when) => {
     const w = await world();
-    w.config((c) => void (c.agent.probe = ["sh", "-c", `sleep 30; exec ${c.agent.build[0]} -- ${PROBE_PASSES}`]));
+    w.config((c) => void (c.agent.probe = ["sh", "-c", `sleep ${HOUR_MS / 1000}; exec ${c.agent.build[0]} -- ${PROBE_PASSES}`]));
     const grant = w.grant("build", { exit: 1 });
     const lost = new AbortController();
     let made = 0;
@@ -150,7 +151,7 @@ describe("the model account", () => {
       created: () => void (made++ === 1 && when === "as the probe's sandbox is made" && lost.abort()),
       destroyed: (n) => void destroyed.push(n),
       exec: (argv) => {
-        if (argv[0] === "sh" && argv[2]?.startsWith("sleep 30") === true) {
+        if (argv[0] === "sh" && argv[2]?.startsWith(`sleep ${HOUR_MS / 1000};`) === true) {
           probes++;
           if (when === "while the probe runs") setTimeout(() => lost.abort(), 200);
         }
@@ -159,10 +160,10 @@ describe("the model account", () => {
     });
     const start = Date.now();
     await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-    expect(Date.now() - start).toBeLessThan(10_000);
+    expect(Date.now() - start).toBeLessThan(STUCK_MS);
     expect({ made, probes }).toEqual({ made: 2, probes: when === "while the probe runs" ? 1 : 0 });
     expect(destroyed).toContain(1);
-  }, T);
+  });
 
   test.each(["the session", "the probe"])("a lease lost during %s makes no sandbox for a probe, and gives no result [local]", async (when) => {
     const w = await world();

@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { defaultAnHour, HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 
 const CLI = new URL("factory", import.meta.url).pathname;
 const TOKEN = "owner-test-token";
@@ -403,10 +404,10 @@ describe("door: what is so now, read back (T377)", () => {
 
   test("a read back that never comes: it ends at FACTORY_TIMEOUT_MS, the same", async () => {
     routes = { [SEND]: [200, { seq: 5 }], [READ]: [200, now("open", true, 3)] };
-    slow = { [READ]: [5000] };
+    slow = { [READ]: [HOUR_MS] };
     const started = Date.now();
-    expect(await run(["door", "open"], { FACTORY_TIMEOUT_MS: "300" })).toEqual({ code: 0, out: '{"seq":5}\n', err: UNREAD });
-    expect(Date.now() - started).toBeLessThan(2500);
+    expect(await run(["door", "open"], { FACTORY_TIMEOUT_MS: "300", ...defaultAnHour(10_000) })).toEqual({ code: 0, out: '{"seq":5}\n', err: UNREAD }); // its default hangs
+    expect(Date.now() - started).toBeLessThan(STUCK_MS);
   });
 
   test.each([
@@ -535,10 +536,10 @@ describe("fresh-start", () => {
 
   test("a recovery read slower than the wait: it ends at the deadline, unknown", async () => {
     routes = { [PLAN]: [plan(), plan()], [LOG]: log("archive/old/"), [SEND]: "drop" };
-    slow = { [PLAN]: [0, 3000] }; // only the recovery read is late
+    slow = { [PLAN]: [0, HOUR_MS] }; // only the recovery read is late
     const started = Date.now();
     const r = await run(["fresh-start"], { FACTORY_WAIT_MS: "300" }, `${PHRASE}\n`);
-    expect(Date.now() - started).toBeLessThan(2500);
+    expect(Date.now() - started).toBeLessThan(STUCK_MS);
     expect(r.code).toBe(1);
     expect(r.err).toContain("Unknown: it may still finish.");
   });

@@ -2,6 +2,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { STUCK_MS, waits } from "../../core/test/load.ts";
 import { Owner } from "./owner.ts";
 import { ONLINE_MS } from "../../server/owner.ts";
 import { RUNNER_ONLINE_MS, ownerAsks, runnerOnline } from "./scenarios/common.ts";
@@ -24,16 +25,18 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
-test("waiting for a phase a parked ticket cannot reach ends at once, naming the park reason", async () => {
-  const start = Date.now();
+test("waiting for a phase a parked ticket cannot reach fails without waiting out its deadline, naming the park reason", async () => {
+  const asked = waits();
   await expect(o.phase(17, "merged", 3 * 60 * 60 * 1000)).rejects.toThrow(
     "T17: not merged, and only the owner can move it: phase parked (parked: budget-env), waiting on owner:approve budget-env",
   );
-  expect(Date.now() - start).toBeLessThan(5_000);
+  expect(asked).not.toContain(250); // the wait between two reads
 });
 
 test("a parked ticket ends the wait even while the owner is about to act", async () => {
+  const asked = waits();
   await expect(o.phase(17, "merged", 3 * 60 * 60 * 1000, true)).rejects.toThrow(/^T17: not merged, and only the owner can move it: phase parked/);
+  expect(asked).not.toContain(250); // the wait between two reads
 });
 
 // §6.5 explains every ask from the log: one, plus one per update whose reading showed no approval (#207).
@@ -104,14 +107,14 @@ test("the owner about to act waits; a ticket the factory is moving waits its pat
 });
 
 // #237: §6.3 waited three hours for an expiry on a ticket that had merged. Nothing moves a merged or archived ticket.
-test("a wait on a merged or archived ticket ends at once unless it is met; one met there returns", async () => {
-  const start = Date.now();
+test("a wait on a merged or archived ticket fails without waiting out its deadline unless it is met; one met there returns", async () => {
+  const asked = waits();
   await expect(o.until(20, "expired", (t) => t.env_used >= 1, 3 * 60 * 60 * 1000)).rejects.toThrow(
     "T20: not expired, and nothing moves it now: phase merged, waiting on nothing ",
   );
   await expect(o.until(20, "asked again", (t) => t.waiting.on === "owner:github-review", 3 * 60 * 60 * 1000, true)).rejects.toThrow(/^T20: not asked again, and nothing moves it now/);
   await expect(o.phase(21, "merged", 3 * 60 * 60 * 1000, true)).rejects.toThrow(/^T21: not merged, and nothing moves it now: phase ci, .* \(archived\)$/);
-  expect(Date.now() - start).toBeLessThan(5_000);
+  expect(asked).not.toContain(250); // the wait between two reads
   expect((await o.phase(20, "merged", 600)).id).toBe(20);
   expect((await o.until(20, "merged, or asking the owner again", (t) => t.phase === "merged" || t.waiting.on === "owner:github-review", 600, true)).id).toBe(20);
 });
@@ -121,7 +124,7 @@ test("a scenario counts a runner online as the server does", () => {
 });
 
 // #237: a runner seen as online that never leases the job fails within the short pre-kill bound, not 3h patience.
-test("§6.3 fails within its short pre-kill bound when an online runner never takes the job (#237)", async () => {
+test("§6.3 fails, naming its short pre-kill bound and not waiting out its patience, when an online runner never takes the job (#237)", async () => {
   let kills = 0;
   let starts = 0;
   const fakeOwner: Owner = Object.create(o);
@@ -140,7 +143,7 @@ test("§6.3 fails within its short pre-kill bound when an online runner never ta
   await runnerOnline(w, 1_000);
   const start = Date.now();
   await expect(runnerDiesWith(undefined, 500).run(w)).rejects.toThrow(/^T18: not waiting on job:running after 500 ms/);
-  expect(Date.now() - start).toBeLessThan(5_000);
+  expect(Date.now() - start).toBeLessThan(STUCK_MS);
   expect(kills).toBe(0);
   expect(starts).toBe(0);
 });
