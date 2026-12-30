@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { OWNER_TOKEN } from "../../server/test/access.ts";
 import { readPoint } from "./point.ts";
 import { readUndo, undoFile } from "./rollback.ts";
-import { Back, NEW, OLD, PHRASE } from "./test/back.ts";
+import { Back, NEW, OLD, PHRASE, RUNS_OUT_S } from "./test/back.ts";
 
 const CLI = new URL("../factory", import.meta.url).pathname;
 const run = promisify(execFile);
@@ -133,7 +133,7 @@ test("a read of the list that fails once is made again; one that keeps failing l
 
   sql = 0;
   failing = Infinity;
-  const again = await b.run({ input: "go back to commit aaaaaaa" });
+  const again = await b.run({ input: "go back to commit aaaaaaa", env: { DEPLOY_WAIT_S: RUNS_OUT_S } });
   expect(again.status, again.out + again.err).toBe(0);
   expect(again.out).not.toContain("Before you resume:");
   expect(again.out).toMatch(/The list of what to do by hand before you resume could not be made \(POST \/factory\/sql answered HTTP 500\); the rollback itself is complete: run rollback again to see the list\.\nRollback complete: /);
@@ -217,7 +217,7 @@ test("a number or a key's id given again", async () => {
   expect(b.platform.rows("SELECT id FROM tickets WHERE title LIKE '% again' ORDER BY id")).toEqual([{ id: 5 }, { id: 6 }]);
   expect(id(b, "runners", "newer", "name")).toBe(2);
 
-  const silent = await b.run({ input: PHRASE });
+  const silent = await b.run({ input: PHRASE, env: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
   expect(silent.status, silent.out + silent.err).toBe(1);
   expect(silent.err).toContain(`timed out waiting for the Worker and fresh runner reports at ${OLD} (newer(${NEW}))`);
   expect(silent.out).not.toContain("Before you resume:");

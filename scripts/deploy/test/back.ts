@@ -18,6 +18,9 @@ export const INSTALL = "scripts/runner-service/install.sh";
 export const WRANGLER = ["--yes", "wrangler@4.116.0", "deploy", "--var", `BUILD_COMMIT:${OLD}`];
 const DEPLOY = new URL("../deploy.sh", import.meta.url).pathname;
 export const HEADERS = { authorization: `Bearer ${OWNER_TOKEN}`, "content-type": "application/json" };
+// A wait a test sees met has room, below the 240 seconds of the run; one it sees run out leaves time for the reads before its end.
+export const WAIT_S = "200";
+export const RUNS_OUT_S = "3";
 
 interface Command {
   tool: string;
@@ -222,9 +225,9 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
         BACK_KEEP: String(Number(this.keep)), BACK_NO_INSTALL: this.noInstall ?? "",
         BACK_PASSWORDS: this.sudoV, BACK_MERGED: JSON.stringify(this.merged), BACK_SUDO_MS: String(this.sudoMs),
         FACTORY_URL: this.served!.url, FACTORY_TOKEN_FILE: this.token, FACTORY_RECOVERY_DIR: this.points,
-        DEPLOY_WAIT_S: "0.35", ROLLOUT_POLL_S: "0.025", ROLLOUT_RUNNER_WAIT_S: "0.35",
+        DEPLOY_WAIT_S: WAIT_S, ROLLOUT_POLL_S: "0.025", ROLLOUT_RUNNER_WAIT_S: WAIT_S,
         ROLLOUT_DEVIN_PLIST: join(this.launchd, "com.agentboard2.devin.plist"), ROLLOUT_LAUNCHD_DIR: this.launchd,
-        ROLLBACK_DEAD_S: "0.1", ROLLBACK_LEASE_S: "0.6", ROLLBACK_DATABASE_S: "2.5", ROLLBACK_RUNNER_S: "0.2", ...env,
+        ROLLBACK_DEAD_S: "0.1", ROLLBACK_LEASE_S: WAIT_S, ROLLBACK_DATABASE_S: WAIT_S, ROLLBACK_RUNNER_S: RUNS_OUT_S, ...env,
       },
       timeout: 240_000,
     });

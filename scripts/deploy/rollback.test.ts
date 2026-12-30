@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { LATEST_MIGRATION } from "../../server/migrations.ts";
 import { RECOVERY } from "../../server/recovery.ts";
 import { readUndo, undoFile } from "./rollback.ts";
-import { Back, DEAD, INSTALL, NEW, OLD, PHRASE, WRANGLER } from "./test/back.ts";
+import { Back, DEAD, INSTALL, NEW, OLD, PHRASE, RUNS_OUT_S, WRANGLER } from "./test/back.ts";
 
 const OTHER = "c".repeat(40);
 const opened: Back[] = [];
@@ -85,7 +85,7 @@ describe("deploy.sh rollback", () => {
   test("without a terminal, then again", async () => {
     const b = await rollout();
     await b.runner("devin", { flags: ["--devin"] });
-    const first = await b.run({ args: ["--point", b.file] });
+    const first = await b.run({ args: ["--point", b.file], env: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
     expect(first.status, first.out + first.err).toBe(1);
     expect(first.out).toContain(`git worktree add --detach "$dir/checkout" ${OLD}`);
     expect(first.out).toContain(`sudo ${INSTALL} --devin`);
@@ -160,7 +160,7 @@ describe("deploy.sh rollback", () => {
     expect(failed.err).toContain("failed (exit 1)");
     b.fail = false;
     b.arrive = false;
-    const missing = await b.run();
+    const missing = await b.run({ env: { DEPLOY_WAIT_S: RUNS_OUT_S } });
     expect(missing.status, missing.out + missing.err).toBe(1);
     expect(missing.err).toContain(`the Worker at ${OLD} did not arrive`);
     expect(b.requests).not.toContain("GET /factory");
@@ -260,7 +260,7 @@ describe("deploy.sh rollback", () => {
     b.after = (req) => {
       if (new URL(req.url).pathname === "/factory") b.report("devin", NEW);
     };
-    const newer = await b.run({ terminal: true });
+    const newer = await b.run({ terminal: true, env: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
     expect(newer.status, newer.out + newer.err).toBe(1);
     expect(newer.out).toContain("timed out");
     expect(newer.out).toContain(`devin(${NEW})`);
@@ -312,7 +312,7 @@ describe("deploy.sh rollback", () => {
 
     const c = await rollout();
     await c.runner("mac");
-    const none = await c.run({ terminal: true });
+    const none = await c.run({ terminal: true, env: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
     expect(none.status, none.out + none.err).toBe(1);
     expect(none.out).toContain("No runner service is installed on this host.");
     expect(none.out).toContain(`  sudo ${INSTALL} [--devin | --name N]\n)`);
@@ -331,7 +331,7 @@ describe("deploy.sh rollback", () => {
     b.after = (req) => {
       if (new URL(req.url).pathname === "/factory") b.report("devin");
     };
-    const refused = await b.run();
+    const refused = await b.run({ env: { ROLLOUT_RUNNER_WAIT_S: RUNS_OUT_S } });
     expect(refused.status, refused.out + refused.err).toBe(1);
     expect(refused.err).toContain("timed out");
     expect(refused.err).toContain("devin(config mismatch");
