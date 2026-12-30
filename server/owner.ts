@@ -25,6 +25,7 @@ import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, positive, shaped, text, type Check } from "./http.ts";
 import { afterWait, readOrder, type Order } from "./after.ts";
 import { scrubText, shown } from "./log.ts";
+import { WORKFLOWS_REFUSED, changesWorkflows } from "./owner-only.ts";
 import { holdsBy, pausedDetail, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Holds, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
@@ -64,6 +65,7 @@ interface Command {
   readonly runner?: true; // the id may be a runner's name
   readonly build: Build;
   readonly refuse?: (body: Record<string, unknown>) => string | null; // why a well-formed body is refused, answered 400
+  readonly refuseTicket?: (t: TicketRow) => string | null; // why the ticket, as it stands, is refused, answered 400
 }
 
 const none = shaped({});
@@ -93,13 +95,15 @@ function refuseExpects(b: Record<string, unknown>): string | null {
   for (const [name, value] of fields) if (shown(value, Infinity, " ").text !== value) return `expects: ${name} has a character that is not seen, a tab or a line break`;
   return null;
 }
-const refuseTicket = (b: Record<string, unknown>) => refuseAfter(b) ?? refuseExpects(b);
+const refuseTicketBody = (b: Record<string, unknown>) => refuseAfter(b) ?? refuseExpects(b);
 const COMMANDS: readonly Command[] = [
-  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicket,
+  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicketBody,
     build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b), ...expectsOf(b) } }) },
-  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicket,
+  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicketBody,
     build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b), ...expectsOf(b) } }) },
+  // A ticket that changes a workflow is the owner's to make by hand (T411): refused before any build.
   { method: "POST", path: /^\/tickets\/([^/]+)\/approve$/, ticket: true, body: shaped({ spec_hash: text }),
+    refuseTicket: (t) => (changesWorkflows(t.body) ? WORKFLOWS_REFUSED : null),
     build: (id, b) => ({ kind: "Approved", payload: { ticket: id, spec_hash: b.spec_hash as string } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/stop$/, ticket: true, body: none,
     build: (id) => ({ kind: "Stopped", payload: { ticket: id } }) },
@@ -179,6 +183,11 @@ async function command(f: Factory, actor: Actor, c: Command, id: number, req: Re
   if (!c.body(body)) return json(400, { error: "body does not have this command's fields" });
   const refused = c.refuse?.(body) ?? null;
   if (refused !== null) return json(400, { error: refused });
+  // Asked of the ticket as it is now: if its text changes after, the hash sent is no longer its own, and `step` refuses.
+  // A ticket that does not exist goes on to `step`.
+  const t = c.refuseTicket === undefined ? undefined : row<TicketRow>(f.x.db, "tickets", id);
+  const why = t === undefined ? null : c.refuseTicket!(t);
+  if (why !== null) return json(400, { error: why });
   const e = c.build(id, body);
   const a = await f.submit({ ts: f.x.clock.now(), actor, ticket_id: c.ticket ? id : null, dedup: `owner:${key}`, ...e } as Incoming);
   // A used key writes nothing and gives the first event's seq: no lock is needed to see whose it was.
