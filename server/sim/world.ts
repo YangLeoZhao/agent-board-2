@@ -797,7 +797,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         const active = tickets.filter((t) => !REST_PHASES.has(t.phase));
         const t = active.length > 0 ? rng.pick(active) : rng.pick(tickets);
         await ownerCmd("POST", `/tickets/${t.id}/stop`, {});
-      } else if (sub < 0.78 && !fRow.halted) {
+      } else if (sub < 0.78 && (!fRow.halted || fRow.halt_reason === "baseline")) {
+        // Also during a halt because main is red, which the owner's halt makes the owner's (spec/Halt.tla Press).
         await ownerCmd("POST", "/factory/halt", { note: "sim owner halt" });
       } else if (sub < 0.96 && fRow.halted) {
         // Most of the time fix main in place (same sha turns green -> CiAgain); else advance main.
@@ -918,8 +919,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
     at.step = drainFrom + d;
     if (github.mainCi !== "pass") github.setMainCi("pass");
-    // Main is green on GitHub now, and the owner resumes. An invariant halt has already failed the seed.
-    if (factoryRow(rawDb).halted) await ownerCmd("POST", "/factory/resume", {});
+    // Main is green on GitHub now, and the owner resumes every halt but one because main is red: that one ends by
+    // itself once the factory reads main green (spec/Halt.tla GreenEnds). An invariant halt has already failed the seed.
+    const halt = factoryRow(rawDb);
+    if (halt.halted && halt.halt_reason !== "baseline") await ownerCmd("POST", "/factory/resume", {});
     // Acknowledge any open token-leak or builds-failing faults so paused runners can drain queued jobs.
     for (const f of Object.values(byId<FaultRow>(rawDb, "faults", "class IN ('token-leak', 'builds-failing') AND acked_seq IS NULL"))) {
       const res = await ownerCmd("POST", `/faults/${f.id}/ack`, {});

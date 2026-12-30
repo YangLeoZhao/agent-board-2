@@ -174,6 +174,11 @@ export const PLANTS: readonly Plant[] = [
     [["const revOk = (s: TicketState): boolean => without(s.need, s.yes).length === 0;", "const revOk = (s: TicketState): boolean => s.yes.length > 0;"],
       ["...(without(s.need, yes).length === 0 ? EndJob(\"queued\")", "...(yes.length > 0 ? EndJob(\"queued\")"]],
     /^SeatsMerge/, 100, 24],
+  // T405 (spec/Halt.tla): a halt because main is red ends by itself once main reads green, and no other halt does.
+  ["the owner's halt during it left the factory's", "core/step.ts",
+    [["if (H.Press(H.haltOf(c.factory)) !== null) c.factory", "if (false) c.factory"]], /^OnlyOwner/, 80, 11],
+  ["never ended by the factory", "server/resume.ts",
+    [["export function mainRead(x: Ctx): void {\n", "export function mainRead(x: Ctx): void {\n  return;\n"]], /^GreenEnds/, 25, 2],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());
