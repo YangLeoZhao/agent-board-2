@@ -1593,6 +1593,25 @@ describe("GET /factory says when each switch was last set (T305)", () => {
     expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 5000 });
   });
 
+  test("the factory's own resume, from readings of main, gives its time; a later one of the owner's replaces it", async () => {
+    const w = await world();
+    const read = async (t: number, ci: "pass" | "fail") => {
+      w.clock.t = t;
+      w.github.main = { main_sha: sha("m1"), ci };
+      w.factory.mainMoved(); // a push to main told of by a webhook: main is read at the next alarm
+      await w.alarm();
+    };
+    await read(NOW + 60_000, "fail");
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline" });
+    expect(w.events("MainObserved")).toHaveLength(1);
+    await read(NOW + 120_000, "pass");
+    expect(w.events("Resumed").map((e) => [e.actor, e.payload])).toEqual([["timer", { main: sha("m1") }]]);
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: NOW + 120_000, halted: null });
+    expect((await at(w, NOW + 180_000, "POST", "/factory/halt")).status).toBe(200);
+    expect((await at(w, NOW + 240_000, "POST", "/factory/resume")).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: NOW + 240_000, halted: null });
+  });
+
   test("his commands are found through the index of `dedup`: the query is a SEARCH, never a SCAN of events", async () => {
     const inner = memory();
     const seen: [string, readonly SqlValue[]][] = [];
@@ -1603,7 +1622,7 @@ describe("GET /factory says when each switch was last set (T305)", () => {
     log = true;
     expect((await call(w, "GET", "/factory")).body.switched.door).toBe(NOW);
     log = false;
-    const query = seen.filter(([q]) => /dedup >= 'owner:'/.test(q));
+    const query = seen.filter(([q, p]) => /dedup >= \?/.test(q) && p.includes("owner:")); // the range's ends are bound
     expect(query).toHaveLength(1);
     const plan = w.db.exec(`EXPLAIN QUERY PLAN ${query[0]![0]}`, query[0]![1]).map((d) => d.detail as string);
     expect(plan.filter((d) => /^SCAN events\b/.test(d))).toEqual([]);

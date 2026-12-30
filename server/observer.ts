@@ -10,6 +10,7 @@ import { sweepSeconds, type StepResult } from "../core/step.ts";
 import type { EventPayloads, FactoryRow, Observation, RunnerId, Seq, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
 import type { Sql } from "./sql.ts";
+import { mainRead } from "./resume.ts";
 import { LIVE_FIX, UNSETTLED, applyIf, byId, factoryRow, row, type Incoming } from "./store.ts";
 
 // Since when the ticket's logged readings from `since` on have had no fingerprint; null if the latest has one,
@@ -141,12 +142,14 @@ export class Observer {
 
   // When main is next read on its own, if it is: while a ticket is busy; while the doctor's door is open and only
   // a red main may hold it (#406), or a main that turned green with every ticket at rest would hold it for ever;
-  // and after a push to main, until a reading shows its CI at an end or ci_timeout_s has passed (it may have no CI).
+  // after a push to main, until a reading shows its CI at an end or ci_timeout_s has passed (it may have no CI); and
+  // while it is halted because main is red, which a reading of main green ends (server/resume.ts).
   mainDueAt(): Ts | null {
     const held = () => this.x.db.exec(`SELECT 1 FROM factory WHERE door = 'open' AND main_red = 1
       AND (EXISTS (SELECT 1 FROM tickets WHERE ${UNSETTLED} AND phase = 'parked') OR EXISTS (SELECT 1 FROM proposals WHERE ${LIVE_FIX}))`);
     const pushed = this.pushed !== null && this.x.clock.now() < this.pushed + this.x.env.config.timers.ci_timeout_s * 1000;
-    return pushed || this.busy() || held().length > 0 ? this.mainAt : null;
+    const red = () => factoryRow(this.x.db).halt_reason === "baseline";
+    return pushed || this.busy() || held().length > 0 || red() ? this.mainAt : null;
   }
 
   private busy(): boolean {
@@ -227,5 +230,6 @@ export class Observer {
     // resumed. Any other reading counts, though its last busy ticket came to rest.
     if (payload.ci !== "pass" && !this.busy() && factoryRow(this.x.db).main_red) return;
     this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload });
+    mainRead(this.x); // also when the reading changed nothing and was not logged (server/resume.ts)
   }
 }

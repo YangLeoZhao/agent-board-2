@@ -450,15 +450,18 @@ export function limitsOf(config: Config) {
 }
 
 // When the owner last set each switch, for the settings page: the seats, the doctor's door, the doctor's proposals a day
-// (a `DoorSet` with `proposals_a_day`, T328) and a resume, each the time of his latest such command taken. His commands
-// are found by their keys (`owner:<key>`) through the index of `dedup`, so the log is not walked; a refused one is left
-// out. And `halted`, since when the factory is halted: the time of the event `halt_seq`, whoever halted it. Each is a
-// time or null.
+// (a `DoorSet` with `proposals_a_day`, T328) and a resume, each the time of his latest such command taken; a resume is
+// the later of the owner's and the factory's own (server/resume.ts). His commands are found by their keys (`owner:<key>`), and
+// the factory's resumes by theirs (`resume:<halt_seq>`), through the index of `dedup`, so the log is not walked; a refused
+// one is left out. And `halted`, since when the factory is halted: the time of the event `halt_seq`, whoever halted it.
+// Each is a time or null.
 export function switchedAt(db: Sql): { seats: Ts | null; door: Ts | null; proposals: Ts | null; resumed: Ts | null; halted: Ts | null } {
+  // The ends of each range are bound: the simulation's database takes no `;` inside the SQL.
   const at = new Map(db.exec(
     `SELECT CASE WHEN kind = 'DoorSet' AND json_type(payload, '$.proposals_a_day') IS NOT NULL THEN 'proposals' ELSE kind END AS k,
-      max(ts) AS ts FROM events WHERE dedup >= 'owner:' AND dedup < 'owner;' AND rejected IS NULL
+      max(ts) AS ts FROM events WHERE ((dedup >= ? AND dedup < ?) OR (dedup >= ? AND dedup < ? AND kind = 'Resumed')) AND rejected IS NULL
       AND kind IN ('SeatsSet', 'DoorSet', 'Resumed') GROUP BY k`,
+    ["owner:", "owner;", "resume:", "resume;"],
   ).map((e) => [e.k as string, e.ts as Ts]));
   const f = factoryRow(db);
   const halted = f.halted && f.halt_seq !== null ? ((db.exec("SELECT ts FROM events WHERE seq = ?", [f.halt_seq])[0]?.ts ?? null) as Ts | null) : null;

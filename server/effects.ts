@@ -12,6 +12,7 @@ import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type { EffectId, EffectKind, EffectRow, Event, FaultId, FaultRow, Seq, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { ReadFiles } from "./expects.ts";
 import type { Sql } from "./sql.ts";
+import { mainRead } from "./resume.ts";
 import { apply, factoryRow, row, type Env } from "./store.ts";
 
 export interface Ctx {
@@ -190,6 +191,7 @@ export async function carryOut(x: Ctx, e: EffectRow): Promise<void> {
     }
     code = "answer-failed";
     result = ev === null ? null : answer(x, e, ev);
+    if (ev?.kind === "MainObserved") mainRead(x); // a reading of main itself, in its own turn (server/resume.ts)
   } catch (err) {
     if (err instanceof Deferred) {
       x.db.exec("UPDATE effects SET state = 'pending', attempts = ?, due = ? WHERE id = ?", [e.attempts, err.due, e.id]);
