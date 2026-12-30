@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import type { BuildResult, LeaseGrant, ReviewResult } from "../core/types.ts";
+import { cpuMs } from "../core/test/load.ts";
 import { WORK_DROPPED, type Work } from "../core/work.ts";
 import { TIMING_LINE_MAX } from "./agent.ts";
 import { runJob, type JobDeps } from "./job.ts";
@@ -57,11 +58,9 @@ describe("workLabel", () => {
     expect(workLabel(`${"x".repeat(WORK_READ_MAX)}; npm ci`)).toBe("other");
   });
 
-  test("a command made to be slow to read is read at once", () => {
+  test("a command made to be slow to read is read in under 1 s of processor time", async () => {
     for (const command of ["(vitest ".repeat(50_000), "(npm test ".repeat(40_000), "A=b ".repeat(100_000)]) {
-      const t0 = performance.now();
-      workLabel(command);
-      expect(performance.now() - t0).toBeLessThan(1_000);
+      expect(await cpuMs(() => workLabel(command))).toBeLessThan(1_000);
     }
   });
 });

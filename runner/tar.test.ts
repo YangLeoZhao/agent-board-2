@@ -7,6 +7,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { cpuMs } from "../core/test/load.ts";
 import { listTree, MAX_DATA, packTar, PATH_MAX, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 
 // Reversed, so the order listTree returns is its own sort's: some
@@ -271,11 +272,10 @@ describe("unpackTar refuses an archive that is not whole", () => {
     expect(unpackTar(Buffer.alloc(1024))).toEqual([]);
   });
 
-  test("a header repeated without end is refused in one pass", () => {
+  test("a header repeated without end is refused in one pass", async () => {
     const h = header({ name: "a" });
-    const t0 = Date.now();
-    expect(() => unpackTar(Buffer.concat(Array.from({ length: 20_000 }, () => h)))).toThrow(/does not end/);
-    expect(Date.now() - t0).toBeLessThan(5_000);
+    const archive = Buffer.concat(Array.from({ length: 20_000 }, () => h));
+    expect(await cpuMs(() => expect(() => unpackTar(archive)).toThrow(/does not end/))).toBeLessThan(5_000);
   });
 });
 
@@ -312,12 +312,13 @@ describe("unpackTar bounds what an archive can make it hold", () => {
     expect(unpackTar(tar(h))).toEqual([{ path: `${prefix}/${name}`, type: "link", mode: 0o777, linkname: target }]);
   });
 
-  test("a hundred thousand entries unpack in one pass", () => {
+  test("a hundred thousand entries unpack in one pass", async () => {
     const n = 100_000;
     const parts = Array.from({ length: n }, (_, i) => header({ name: `f${i}` }));
-    const t0 = Date.now();
-    expect(unpackTar(tar(...parts))).toHaveLength(n);
-    expect(Date.now() - t0).toBeLessThan(10_000);
+    const archive = tar(...parts);
+    let entries: TarEntry[] = [];
+    expect(await cpuMs(() => void (entries = unpackTar(archive)))).toBeLessThan(10_000);
+    expect(entries).toHaveLength(n);
   }, 30_000); // building the archive is most of the time, and slow under a loaded machine
 });
 

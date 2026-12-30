@@ -1,6 +1,7 @@
 // What server/log.ts prints for an exception: one entry per error, its first line and its frames,
 // never a query, a credential or the text a parser quoted.
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
+import { cpuMs } from "../core/test/load.ts";
 import { logError, logged, scrubText } from "./log.ts";
 import { ADDRESS, BASIC_VALUE, BEARER_VALUE, INSTALLATION, KEY_LINES, TOKEN, UNSEEN } from "./test/disguised.ts";
 
@@ -230,18 +231,27 @@ test("after a last line of 64, the next line's first word goes: the key may go o
   }
 });
 
-// Both sides run on the same machine at the same moment, so the ratio holds however fast it is.
-test("cleaning takes time in proportion to the length", () => {
+// Both sides run on the same machine at the same moment, so the ratio holds however fast it is. The processor
+// time, not the clock's: time spent waiting for the processor on a busy machine is in neither. That time is
+// counted in ticks of some ms, so the plain words, which the others are held against and are quick, are cleaned
+// again and again until 25 ms of it have passed. The others are cleaned once each time.
+test("cleaning takes time in proportion to the length", async () => {
   const filled = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
-  const best = (s: string) => {
-    let min = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const start = performance.now();
-      scrubText(s);
-      min = Math.min(min, performance.now() - start);
+  const repeated = async (s: string) => {
+    for (let runs = 1; ; runs *= 2) {
+      const ms = await cpuMs(() => {
+        for (let i = 0; i < runs; i++) scrubText(s);
+      });
+      if (ms >= 25) return ms / runs;
     }
+  };
+  const bestOf3 = async (measure: () => Promise<number>) => {
+    let min = Infinity;
+    for (let i = 0; i < 3; i++) min = Math.min(min, await measure());
     return min;
   };
+  const words = (n: number) => bestOf3(() => repeated(filled("word ", n)));
+  const best = (s: string) => bestOf3(() => cpuMs(() => scrubText(s)));
   const units = ["ghp_", "github_pat_", "sk-ant-", "Bearer ", "Basic ", "eyJ-", "eyJ.", "x-access-token:", "a@", "x@a.", "a",
     "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----\nA\n", "-----BEGIN PRIVATE KEY-----\\n> \"A\" +\\n",
     "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,\n", "-----END PRIVATE KEY-----",
@@ -249,8 +259,8 @@ test("cleaning takes time in proportion to the length", () => {
     `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\\n${" ".repeat(1000)}`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\n${" ".repeat(1000)}`,
     "\u{200B}", "a\u{200B}", "\x1b[31m", "\x1b[0", "Bearer\u{200B}", "ghp_a\u{200B}", "x@a.co\u{AD}", "-----BEGIN PRIVATE KEY-----\rA\r"];
   for (const n of [128_000, 1_000_000]) {
-    const words = best(filled("word ", n));
-    for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);
+    const plain = await words(n);
+    for (const unit of units) expect(await best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * plain);
   }
   for (const [name, text] of [
     ["repeated underscore and short token starts", filled("_cog_a", 1_000_000)],
@@ -258,7 +268,7 @@ test("cleaning takes time in proportion to the length", () => {
     ["a million CSI starts", "\x1b[".repeat(1_000_000)],
     ["a million CSI parameter digits", `\x1b[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
   ] as const) {
-    expect(best(text), name).toBeLessThanOrEqual(50 * best(filled("word ", text.length)));
+    expect(await best(text), name).toBeLessThanOrEqual(50 * await words(text.length));
   }
 });
 

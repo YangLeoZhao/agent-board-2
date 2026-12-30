@@ -8,12 +8,13 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { agentEnv } from "./agent.ts";
 import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, hostLine, KILLED_OUTPUT_MS, LimaSandbox, LimaSandboxes, limactlErrorLine, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, START_LIMIT_MS, START_WAIT_MS, StartFailed, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { START_MS } from "./job.ts";
 import { readStepLine } from "../core/reasons.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
+import { hold, HOUR_MS, STUCK_MS, stopClock, waits } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { FAKE_AGENT } from "./test/world.ts";
 
@@ -427,8 +428,8 @@ describe.runIf(process.platform === "linux")("exec through ssh, with a fake ssh"
   test("an exec cut short by destroy ends with the machine, sending nothing more to it", async () => {
     const roots: string[][] = [];
     const run: RunCmd = (argv) => (roots.push([...argv]), Promise.resolve({ code: 0, stdout: Buffer.alloc(0) }));
-    const { sandbox } = fakeSsh("exec sleep 30\n", run);
-    const running = sandbox.exec(["true"], { cwd: "/", env: {}, timeoutMs: 60_000 });
+    const { sandbox } = fakeSsh(`exec sleep ${HOUR_MS / 1000}\n`, run);
+    const running = sandbox.exec(["true"], { cwd: "/", env: {}, timeoutMs: HOUR_MS });
     await new Promise((r) => setTimeout(r, 200));
     await sandbox.destroy();
     expect((await running).code).toBe(null); // killed by the signal
@@ -694,14 +695,14 @@ describe("defaultRun", () => {
       try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* gone */ }
     });
     const t0 = Date.now();
-    const r = await defaultRun(["sh", "-c", `echo oops >&2; sleep 30 >/dev/null </dev/null & echo $! > ${quote(pidFile)}; exit 3`], { stderrFile: file });
+    const r = await defaultRun(["sh", "-c", `echo oops >&2; sleep ${HOUR_MS / 1000} >/dev/null </dev/null & echo $! > ${quote(pidFile)}; exit 3`], { stderrFile: file });
     expect(r.code).toBe(3);
-    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(Date.now() - t0).toBeLessThan(STUCK_MS);
     expect(readFileSync(file, "utf8")).toBe("oops\n");
     expect(statSync(file).mode & 0o777).toBe(0o600);
-  }, 10_000);
+  });
 
-  // T392: sh starts a process that holds its stdout for 30 s, writes its pid,
+  // T392: sh starts a process that holds its stdout for an hour, writes its pid,
   // and prints `late` once sh is gone. The call returns after
   // KILLED_OUTPUT_MS, with what came before the output was closed.
   test.each(["time", "signal"] as const)("a command killed by its %s returns though a process it started still holds its output", async (by) => {
@@ -710,8 +711,9 @@ describe("defaultRun", () => {
     onTestFinished(() => {
       try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* gone */ }
     });
-    const holder = `echo $$ > ${quote(pidFile)}.tmp; mv ${quote(pidFile)}.tmp ${quote(pidFile)}; while kill -0 "$1" 2>/dev/null; do sleep 0.05; done; echo late; exec sleep 30`;
+    const holder = `echo $$ > ${quote(pidFile)}.tmp; mv ${quote(pidFile)}.tmp ${quote(pidFile)}; while kill -0 "$1" 2>/dev/null; do sleep 0.05; done; echo late; exec sleep ${HOUR_MS / 1000}`;
     const ac = new AbortController();
+    const asked = waits();
     const t0 = Date.now();
     const done = defaultRun(["sh", "-c", `sh -c ${quote(holder)} sh $$ & wait`], by === "time" ? { timeoutMs: 300 } : { signal: ac.signal });
     if (by === "signal") {
@@ -721,15 +723,17 @@ describe("defaultRun", () => {
     const r = await done;
     expect(r.code).toBe(null);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(KILLED_OUTPUT_MS);
-    expect(Date.now() - t0).toBeLessThan(KILLED_OUTPUT_MS + 3_000);
+    expect(Date.now() - t0).toBeLessThan(STUCK_MS);
+    expect(asked.filter((ms) => ms >= KILLED_OUTPUT_MS)).toEqual([KILLED_OUTPUT_MS]);
     if (by === "signal") expect(r.stdout.toString()).toBe("late\n");
-  }, 10_000);
+  });
 
   test("a killed command whose output closes by itself returns at once", async () => {
+    hold(KILLED_OUTPUT_MS); // the wait for a held output ends only by itself: never
     const t0 = Date.now();
-    const r = await defaultRun(["sleep", "30"], { timeoutMs: 100 });
+    const r = await defaultRun(["sleep", String(HOUR_MS / 1000)], { timeoutMs: 100 });
     expect(r.code).toBe(null);
-    expect(Date.now() - t0).toBeLessThan(KILLED_OUTPUT_MS);
+    expect(Date.now() - t0).toBeLessThan(STUCK_MS);
   });
 });
 
@@ -885,7 +889,7 @@ describe("LimaSandboxes against a fake limactl", () => {
       setTimeout(() => stop.abort(), 10);
       // The guest's command ends as its machine is stopped; limactl's own, by the signal.
       if (sub === "shell") return new Promise((r) => (stopped = () => r({ code: 255, stdout: Buffer.alloc(0) })));
-      return defaultRun(["sleep", "60"], opts);
+      return defaultRun(["sleep", String(HOUR_MS / 1000)], opts);
     };
     const sandboxes = new LimaSandboxes({ home, image, run, name: () => "factory-test-1" });
     await expect(sandboxes.create(stop.signal)).rejects.toThrow(/failed/);
@@ -1167,7 +1171,7 @@ describe("LimaSandboxes against a fake limactl", () => {
     await sandbox.destroy();
   }, 10_000);
 
-  test("with the turn held, an aborted signal ends the wait within a second, and limactl is never called", async () => {
+  test("with the turn held, an aborted signal ends the wait, not its limit, and limactl is never called", async () => {
     const home = limaHome();
     await holdTurn(home);
     const { state, make } = counting(home);
@@ -1175,10 +1179,10 @@ describe("LimaSandboxes against a fake limactl", () => {
     setTimeout(() => stop.abort(), 200);
     const t0 = Date.now();
     await expect(make("a").create(stop.signal)).rejects.toThrow("the sandbox's start was ended");
-    expect(Date.now() - t0).toBeLessThan(1_200);
+    expect(Date.now() - t0).toBeLessThan(STUCK_MS);
     await expect(make("b").create(stop.signal)).rejects.toThrow("the sandbox's start was ended"); // aborted before
     expect(state.events).toEqual([]);
-  }, 10_000);
+  });
 
   test("a start that fails gives its turn up only after its machine's delete, and the next create gets it", async () => {
     const home = limaHome();
@@ -1242,9 +1246,10 @@ describe("LimaSandboxes against a fake limactl", () => {
 
   // A fake limactl whose start takes `startMs` and exits `startCode` (or, with
   // `bySignal`, runs until the signal kills it), and which answers the three
-  // reads of the host line, or with `silent` never does. The list that proves
-  // a delete ({{.Name}} alone) always answers, with no instance left.
-  function hostSetup(opts: { startMs?: number; startCode?: number; bySignal?: boolean; silent?: boolean; slowStartMs?: number; readMs?: number } = {}) {
+  // reads of the host line, or with `silent` never does. `onStart` is called as
+  // each start begins. The list that proves a delete ({{.Name}} alone) always
+  // answers, with no instance left.
+  function hostSetup(opts: { startMs?: number; startCode?: number; bySignal?: boolean; silent?: boolean; slowStartMs?: number; readMs?: number; onStart?: () => void } = {}) {
     const home = limaHome();
     mkdirSync(join(home, ".lima", "factory-test-1"), { recursive: true });
     writeFileSync(join(home, ".lima", "factory-test-1", "serial.log"), "booting\r\n[  OK  ] Reached target Network\r\n\r\n");
@@ -1256,7 +1261,8 @@ describe("LimaSandboxes against a fake limactl", () => {
       if (cmd === "ssh") return ok();
       if (sub === "shell") return out("-P OUTPUT DROP\n");
       if (sub === "start") {
-        if (opts.bySignal) return defaultRun(["sleep", "60"], runOpts);
+        opts.onStart?.();
+        if (opts.bySignal) return defaultRun(["sleep", String(HOUR_MS / 1000)], runOpts);
         await delay(opts.startMs ?? 0);
         return { code: opts.startCode ?? 0, stdout: Buffer.alloc(0) };
       }
@@ -1290,12 +1296,12 @@ describe("LimaSandboxes against a fake limactl", () => {
   }, 10_000);
 
   test("the slow line is made beside the start: reads that never answer do not hold create, and are left out", async () => {
-    const { sandboxes, lines } = hostSetup({ startMs: 300, slowStartMs: 50, silent: true, readMs: 1_000 });
-    const t0 = Date.now();
+    const { sandboxes, lines } = hostSetup({ startMs: 300, slowStartMs: 50, silent: true, readMs: 1_001 });
+    const giveUp = hold(1_001); // the reads give up only when told
     const sandbox = await sandboxes.create();
-    expect(Date.now() - t0).toBeLessThan(800);
     expect(lines.filter(isHostLine)).toEqual([]);
-    while (!lines.some(isHostLine) && Date.now() - t0 < 3_000) await delay(20);
+    giveUp();
+    await vi.waitFor(() => expect(lines.some(isHostLine)).toBe(true));
     const host = lines.filter(isHostLine);
     expect(host).toHaveLength(1);
     expect(host[0]).toMatch(/still running after 0 s: free pages \d+ of \d+ MiB; load .* on \d+ CPUs; serial: \[ OK \] Reached target Network$/);
@@ -1304,12 +1310,13 @@ describe("LimaSandboxes against a fake limactl", () => {
   }, 10_000);
 
   test("a start that fails logs one failed line, read before the machine's delete, and throws the same error", async () => {
-    const { sandboxes, lines, index } = hostSetup({ startCode: 1 });
+    const forward = stopClock();
+    const { sandboxes, lines, index } = hostSetup({ startCode: 1, onStart: () => forward(7_000) });
     await expect(sandboxes.create()).rejects.toThrow(/^limactl start failed \(exit 1\)$/);
     const host = lines.filter(isHostLine);
     expect(host).toHaveLength(2); // and its second machine's
-    expect(host[0]).toMatch(/^lima: limactl start of factory-test-1 failed after 0 s: instances .*; qemu processes 2; memory level 41%; .*; serial: \[ OK \] Reached target Network$/);
-    expect(host[1]).toMatch(/^lima: limactl start of factory-test-2 failed after 0 s: /);
+    expect(host[0]).toMatch(/^lima: limactl start of factory-test-1 failed after 7 s: instances .*; qemu processes 2; memory level 41%; .*; serial: \[ OK \] Reached target Network$/);
+    expect(host[1]).toMatch(/^lima: limactl start of factory-test-2 failed after 7 s: /);
     const stop = index((c) => c[1] === "stop");
     expect(stop).toBeGreaterThan(0);
     for (const read of [index((c) => c[0] === "/bin/ps"), index((c) => c[0] === "/usr/sbin/sysctl"), index((c) => c[1] === "list" && c[3] !== "{{.Name}}")]) {
@@ -1415,7 +1422,7 @@ describe("LimaSandboxes against a fake limactl", () => {
     ];
     return { home, instances, events, lines, limits, sandboxes, left, count: (sub: string) => events.filter((e) => e.endsWith(` ${sub}`)).length };
   }
-  const hang = (_: number, runOpts?: Parameters<RunCmd>[1]) => defaultRun(["sleep", "60"], runOpts);
+  const hang = (_: number, runOpts?: Parameters<RunCmd>[1]) => defaultRun(["sleep", String(HOUR_MS / 1000)], runOpts);
   const exit1 = () => Promise.resolve({ code: 1, stdout: Buffer.alloc(0) });
   const FIRST = "factory-12-1-01ab23";
   const SECOND = "factory-12-2-01ab23";
@@ -1429,7 +1436,7 @@ describe("LimaSandboxes against a fake limactl", () => {
     expect(events.slice(events.indexOf(`${FIRST} stop`), firstGone + 1)).toEqual([`${FIRST} stop`, `${FIRST} delete`, " list"]);
     expect(events.slice(firstGone + 1)).toEqual([`${SECOND} create`, `${SECOND} start`, `${SECOND} shell`, " ssh"]);
     expect(left(FIRST)).toEqual([]);
-    const host = lines.findIndex((l) => l.startsWith(`lima: limactl start of ${FIRST} failed after 0 s: `));
+    const host = lines.findIndex((l) => new RegExp(`^lima: limactl start of ${FIRST} failed after \\d+ s: `).test(l));
     expect(host).toBeGreaterThanOrEqual(0);
     expect(lines[host + 1]).toBe(`lima: ${FIRST} did not start; second and last try: ${SECOND}`);
     expect((sandbox as LimaSandbox).startupMs).toBeGreaterThanOrEqual(200); // both tries

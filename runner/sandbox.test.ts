@@ -8,6 +8,7 @@ import type * as Fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { HOUR_MS } from "../core/test/load.ts";
 import { copyTree, LocalSandboxes, STDOUT_KEEP } from "./sandbox.ts";
 
 // Runs after copyTree has looked at a path and before it opens it.
@@ -100,7 +101,7 @@ test("exec keeps the last STDOUT_KEEP bytes of output and drops a cut first line
 
 test("exec says when the wall clock ended a command", async () => {
   const s = await sandbox();
-  expect(await s.exec(["sleep", "30"], { cwd: s.work, env: { PATH: s.path }, timeoutMs: 100 })).toMatchObject({ code: null, timedOut: true });
+  expect(await s.exec(["sleep", String(HOUR_MS / 1000)], { cwd: s.work, env: { PATH: s.path }, timeoutMs: 100 })).toMatchObject({ code: null, timedOut: true });
 });
 
 test("exec starts nothing and no copy runs once a destroy has begun, so nothing outlives its kill", async () => {
@@ -108,7 +109,7 @@ test("exec starts nothing and no copy runs once a destroy has begun, so nothing 
   const { src, dst } = tree();
   writeFileSync(join(src, "a"), "a");
   const destroyed = s.destroy();
-  await expect(s.exec(["sleep", "30"], { cwd: s.work, env: { PATH: s.path }, timeoutMs: 60_000 })).rejects.toThrow(/sandbox destroyed/);
+  await expect(s.exec(["sleep", String(HOUR_MS / 1000)], { cwd: s.work, env: { PATH: s.path }, timeoutMs: HOUR_MS })).rejects.toThrow(/sandbox destroyed/);
   await expect(s.copyIn(src, s.work, all)).rejects.toThrow(/sandbox destroyed/);
   await expect(s.copyOut(src, dst, all)).rejects.toThrow(/sandbox destroyed/);
   expect(existsSync(join(dst, "a"))).toBe(false);

@@ -11,6 +11,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { FINDINGS_MAX } from "../core/outside.ts";
 import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
+import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { holdsToken, TOKEN_WINDOW } from "./account.ts";
 import { bashName, COMMAND_WORDS_MAX, commandWords, fillTemplate, NOTE_MAX, runAgent, TIMING_LINE_MAX, TIMING_PENDING_MAX } from "./agent.ts";
@@ -863,8 +864,8 @@ describe("CI log streaming, scrubbing, and caps", () => {
       const lease = new AbortController();
       setTimeout(() => lease.abort(), 50);
       const t0 = Date.now();
-      await expect(pulls.jobLog(1, { signal: lease.signal, timeoutMs: 30_000 })).rejects.toThrow();
-      expect(Date.now() - t0).toBeLessThan(1000);
+      await expect(pulls.jobLog(1, { signal: lease.signal, timeoutMs: HOUR_MS })).rejects.toThrow();
+      expect(Date.now() - t0).toBeLessThan(STUCK_MS);
 
       // Lease abort passed through ciLogsText cancels an in-flight jobLog immediately.
       const lease2 = new AbortController();
@@ -875,9 +876,9 @@ describe("CI log streaming, scrubbing, and caps", () => {
         modelToken: "m",
         githubToken: () => "ghs_tok",
         signal: lease2.signal,
-        logTimeoutMs: 30_000,
+        logTimeoutMs: HOUR_MS,
       }, [1]);
-      expect(Date.now() - tLease).toBeLessThan(1000);
+      expect(Date.now() - tLease).toBeLessThan(STUCK_MS);
       expect(abortedOut).toBe("");
 
       // Total timeout across multiple runs: each run takes 80ms (< 150ms per-call timeout),
