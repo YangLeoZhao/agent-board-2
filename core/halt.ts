@@ -3,9 +3,10 @@
 // The state is the factory's: its last verdict on main, whether that was read on
 // the newest commit it has seen, whether main was read red and not green since, and
 // why it is halted. Main on GitHub and what the
-// factory has seen of it are the world's, and who pressed or ended what is the
-// spec's history; neither is the code's. Read and See guard only on the world, so
-// here they have no guard.
+// factory has seen of it are the world's, and who ended what is the spec's history;
+// neither is the code's. Whether the owner has pressed Halt since is the log's
+// (server/owner.ts), given to RolloutEnds. Read and See guard only on the world, so
+// here they have no guard. A rollout halts as the owner: its Halt is Press.
 import type { FactoryRow, HaltReason } from "./types.ts";
 
 export type Ci = "pending" | "pass" | "fail"; // main's checks on its newest commit
@@ -27,9 +28,10 @@ function green(s: HaltState): boolean {
   return s.base === "pass" && s.at;
 }
 
-// The owner presses Halt: the factory halts, or a red-main halt becomes the owner's.
+// The owner presses Halt: the factory halts, or a red-main halt becomes the owner's. Over the owner's halt it
+// changes nothing.
 export function Press(s: HaltState): HaltState | null {
-  if (s.reason !== "none" && s.reason !== "baseline") return null;
+  if (s.reason !== "none" && s.reason !== "baseline" && s.reason !== "owner") return null;
   return { ...s, reason: "owner" };
 }
 
@@ -44,6 +46,13 @@ export function Resume(s: HaltState): HaltState | null {
 export function ResumeUnlessRed(s: HaltState): HaltState | null {
   if (s.reason !== "owner") return null;
   return { ...s, reason: s.red ? "baseline" : "none" };
+}
+
+// A rollout's resume at its last step: the owner's resume unless main is red, only while the owner has pressed no
+// Halt since (`asked`, the log's).
+export function RolloutEnds(s: HaltState, asked: boolean): HaltState | null {
+  if (asked) return null;
+  return ResumeUnlessRed(s);
 }
 
 // The factory reads main's checks on its newest commit, and halts if main is red. Pending leaves red as it was.

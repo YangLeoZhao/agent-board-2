@@ -6,7 +6,10 @@
 (* main green on the newest commit it has seen; no other halt ends by     *)
 (* itself, and the owner's Halt during a red-main halt makes it the       *)
 (* owner's. The owner's resume unless main is red hands the owner's halt  *)
-(* to a red main, which then ends it by itself.                           *)
+(* to a red main, which then ends it by itself. A rollout halts as the    *)
+(* owner and resumes unless main is red at its last step, but only while  *)
+(* the owner has pressed no Halt since: the code cannot tell its halt     *)
+(* from the owner's, so the log must.                                     *)
 (*                                                                         *)
 (* The world is main on GitHub and what the factory has seen of it; the   *)
 (* read is what it last read of main's checks, and whether it has read    *)
@@ -21,8 +24,8 @@ VARIABLES
     at,      \* that verdict was read on the newest commit the factory has seen
     red,     \* main was read red, and not green since: a new commit does not clear it
     reason,  \* why the factory is halted: none, owner, baseline, invariant
-    asked,   \* history: the owner has pressed Halt since the owner's last Resume
-    by       \* history: who ended the last halt: none, owner, factory
+    asked,   \* the owner has pressed Halt since the owner's last Resume: the log's
+    by       \* history: who ended the last halt: none, owner, factory, rollout
 
 world == <<gh, seen>>
 read  == <<base, at, red>>
@@ -37,7 +40,7 @@ TypeOK ==
     /\ red \in BOOLEAN
     /\ reason \in {"none", "owner", "baseline", "invariant"}
     /\ asked \in BOOLEAN
-    /\ by \in {"none", "owner", "factory"}
+    /\ by \in {"none", "owner", "factory", "rollout"}
 
 Init ==
     /\ gh = "pending" /\ seen = FALSE
@@ -73,6 +76,10 @@ Heedless == FALSE                             \* for a control: it starts the fa
 OwnersOnly == reason = "owner"
 AnyReason  == reason # "none"                 \* for a control: any halt
 
+\* A rollout's resume ends its halt only while the owner has pressed no Halt since.
+Alone    == ~asked
+NotAlone == TRUE                              \* for a control: whatever the owner pressed
+
 (* ------------------------------ the world ------------------------------- *)
 
 \* A new commit lands on main: its checks are pending and the factory has not seen it.
@@ -87,9 +94,10 @@ Check ==
 
 (* ------------------------------ the owner ------------------------------- *)
 
-\* The owner presses Halt: the factory halts, or a red-main halt becomes the owner's.
+\* The owner presses Halt: the factory halts, or a red-main halt becomes the owner's. Over the
+\* owner's halt, a rollout's too, it is logged and changes nothing in the factory.
 Press ==
-    /\ reason \in {"none", "baseline"}
+    /\ reason \in {"none", "baseline", "owner"}
     /\ asked' = TRUE
     /\ reason' = IF reason = "none" \/ Takes THEN "owner" ELSE reason
     /\ UNCHANGED <<world, read, by>>
@@ -108,6 +116,24 @@ ResumeUnlessRed ==
     /\ IF Heeds THEN reason' = "baseline" /\ by' = by
                 ELSE reason' = "none" /\ by' = "owner"
     /\ UNCHANGED <<world, read>>
+
+(* ----------------------------- a rollout -------------------------------- *)
+
+\* A rollout halts as the owner: the factory halts, or a red-main halt becomes the owner's. The
+\* owner pressed nothing.
+RolloutHalt ==
+    /\ reason \in {"none", "baseline"}
+    /\ reason' = IF reason = "none" \/ Takes THEN "owner" ELSE reason
+    /\ UNCHANGED <<world, read, hist>>
+
+\* At its last step a rollout resumes unless main is red, the owner's halt only, and only while
+\* the owner has pressed no Halt since.
+RolloutEnds ==
+    /\ OwnersOnly
+    /\ Alone
+    /\ IF Heeds THEN reason' = "baseline" /\ by' = by
+                ELSE reason' = "none" /\ by' = "rollout"
+    /\ UNCHANGED <<world, read, asked>>
 
 (* ----------------------------- the factory ------------------------------ *)
 
@@ -144,7 +170,7 @@ Go ==
     /\ reason' = "none" /\ by' = "factory"
     /\ UNCHANGED <<world, read, asked>>
 
-Others == Move \/ Check \/ Press \/ Resume \/ ResumeUnlessRed \/ Read \/ See \/ Blame \/ Trip
+Others == Move \/ Check \/ Press \/ Resume \/ ResumeUnlessRed \/ RolloutHalt \/ RolloutEnds \/ Read \/ See \/ Blame \/ Trip
 Next == Others \/ Go
 
 \* The factory reads main and ends the halt it may end. The world and the owner need not act.
@@ -174,9 +200,9 @@ SeenIsRead == [][(~seen /\ seen' /\ at') => base' = (IF gh = "pending" THEN "unk
 \* nothing, and a property of steps does not see a step that changes nothing.
 RedHalts == gh = "fail" => ~ENABLED (Read /\ reason' = "none")
 
-\* The owner's resume unless main is red never starts a factory whose main is red. Said with
-\* ENABLED, as RedHalts is.
-RedKept == red => ~ENABLED (ResumeUnlessRed /\ reason' = "none")
+\* The owner's resume unless main is red, and a rollout's, never start a factory whose main is
+\* red. Said with ENABLED, as RedHalts is.
+RedKept == red => ~ENABLED ((ResumeUnlessRed \/ RolloutEnds) /\ reason' = "none")
 
 \* An invariant's halt never becomes one that ends by itself.
 InvariantStays == [][reason = "invariant" => reason' # "baseline"]_vars

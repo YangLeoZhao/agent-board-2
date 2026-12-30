@@ -7,8 +7,10 @@
 // its event, so a repeated key gets the first answer if its command is the same, and a 409
 // that does nothing if not: another kind, target or body. The SQL, fresh-start, import and recovery
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
-// the required seats is logged when taken only (`setSeats`).
+// the required seats is logged when taken only (`setSeats`), and so is a rollout's resume:
+// one that comes too late (`late`) is answered 409 and not logged.
 import { CAPS } from "../core/door.ts";
+import { RolloutEnds, haltOf } from "../core/halt.ts";
 import { MAX_AFTER, MAX_EXPECTS, expectsOk, mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
 import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
@@ -66,6 +68,9 @@ interface Command {
   readonly build: Build;
   readonly refuse?: (body: Record<string, unknown>) => string | null; // why a well-formed body is refused, answered 400
   readonly refuseTicket?: (t: TicketRow) => string | null; // why the ticket, as it stands, is refused, answered 400
+  // Why the log, as the event would meet it, refuses the command: answered 409, and nothing is logged. Not asked of a
+  // key the log has already, whose first answer stands.
+  readonly late?: (db: Sql, body: Record<string, unknown>) => string | null;
 }
 
 const none = shaped({});
@@ -96,6 +101,17 @@ function refuseExpects(b: Record<string, unknown>): string | null {
   return null;
 }
 const refuseTicketBody = (b: Record<string, unknown>) => refuseAfter(b) ?? refuseExpects(b);
+// The owner has pressed Halt after the event `seq`: of the log, only the events after it are read.
+const askedSince = (db: Sql, seq: Seq): boolean =>
+  db.exec("SELECT 1 FROM events WHERE seq > ? AND kind = 'Halted' AND json_extract(payload, '$.reason') = 'owner' LIMIT 1", [seq]).length > 0;
+// A rollout's resume ends only the halt its event `if_halt` made, and only as core/halt.ts RolloutEnds says, given
+// whether the owner has pressed Halt since: a Halt of his before it is the halt in force, `halt_seq` his event.
+function haltedSince(db: Sql, b: Record<string, unknown>): string | null {
+  if (b.if_halt === undefined) return null;
+  const f = factoryRow(db);
+  const seq = b.if_halt as Seq;
+  return f.halt_seq === seq && RolloutEnds(haltOf(f), askedSince(db, seq)) !== null ? null : "halted-since";
+}
 const COMMANDS: readonly Command[] = [
   { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicketBody,
     build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard"), ...sortedAfter(b), ...expectsOf(b) } }) },
@@ -112,8 +128,11 @@ const COMMANDS: readonly Command[] = [
   { method: "POST", path: /^\/factory\/halt$/, ticket: false, body: shaped({ note: maybe(text) }, ["note"]),
     build: (_, b) => ({ kind: "Halted", payload: { reason: "owner", note: (b.note ?? null) as string | null } }) },
   // With `unless_red`, the owner's halt only, and over a red main it becomes the red main's (core/halt.ts ResumeUnlessRed).
-  { method: "POST", path: /^\/factory\/resume$/, ticket: false, body: shaped({ unless_red: (v) => v === true }, ["unless_red"]),
-    build: (_, b) => ({ kind: "Resumed", payload: b.unless_red === true ? { unless_red: true } : {} }) },
+  // With `if_halt` too, a rollout's, of the halt that event made, and only while the owner has set no other (T418).
+  { method: "POST", path: /^\/factory\/resume$/, ticket: false, body: shaped({ unless_red: (v) => v === true, if_halt: positive }, ["unless_red", "if_halt"]),
+    refuse: (b) => (b.if_halt !== undefined && b.unless_red !== true ? "if_halt: only with unless_red" : null),
+    late: haltedSince,
+    build: (_, b) => ({ kind: "Resumed", payload: b.unless_red === true ? { unless_red: true, ...opt(b, "if_halt") } : {} }) },
   // The doctor's door (#406): the owner's switch, and the only way the breaker is reset; or the number of proposals the
   // doctor may make in any 24 hours (T328). One of the two, never both.
   { method: "POST", path: /^\/factory\/door$/, ticket: false, body: (v) => shaped({ open: flag })(v) || shaped({ proposals_a_day: Number.isInteger })(v),
@@ -194,7 +213,16 @@ async function command(f: Factory, actor: Actor, c: Command, id: number, req: Re
   const why = t === undefined ? null : c.refuseTicket!(t);
   if (why !== null) return json(400, { error: why });
   const e = c.build(id, body);
-  const a = await f.submit({ ts: f.x.clock.now(), actor, ticket_id: c.ticket ? id : null, dedup: `owner:${key}`, ...e } as Incoming);
+  const dedup = `owner:${key}`;
+  let late: string | null = null;
+  // Looked at on the very state the event would meet (Factory.submit), so that nothing comes between.
+  const a = await f.submit((): Incoming | null => {
+    const made = { ts: f.x.clock.now(), actor, ticket_id: c.ticket ? id : null, dedup, ...e } as Incoming;
+    if (c.late === undefined || f.x.db.exec("SELECT 1 FROM events WHERE dedup = ?", [dedup]).length > 0) return made;
+    late = c.late(f.x.db, body);
+    return late === null ? made : null;
+  });
+  if (a === null) return json(409, { why: late });
   // A used key writes nothing and gives the first event's seq: no lock is needed to see whose it was.
   if (!madeFrom(f.x.db, a.seq, e)) return keyUsed();
   return answer(f.x.db, a.seq);
