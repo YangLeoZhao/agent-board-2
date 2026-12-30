@@ -21,6 +21,7 @@ import { diagnoseTicket, failureLines } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { ticketHistory } from "./history.ts";
 import { flag, idOf, idempotencyKey, json, jsonType, keyUsed, objectBody, oneOf, positive, shaped, type Check } from "./http.ts";
+import { WORKFLOWS_REFUSED, changesWorkflows } from "./owner-only.ts";
 import { iso, recentReviews, reviewsFor, seatReviews } from "./outside.ts";
 import { keyRunner } from "./runner-api.ts";
 import type { Sql } from "./sql.ts";
@@ -117,6 +118,9 @@ export class DoorApi {
     // The body may have been slow to come: the key as it is now. Nothing else happens from here to the event.
     const r = row<RunnerRow>(this.f.x.db, "runners", key.id);
     if (r === undefined || !r.enabled) return json(401, { error: "not a key of this factory" });
+    // A fix that changes a workflow is the owner's to make by hand (T411): refused before it is an event, so it costs
+    // none of the doctor's proposals.
+    if (call === "propose" && changesWorkflows((body as unknown as Proposed).body)) return json(400, { error: WORKFLOWS_REFUSED });
     if (call === "propose") return this.propose(r, idempotency, body as unknown as Proposed);
     const id = idOf(at.exec(path)![1]);
     if (call === "reviewed") {
