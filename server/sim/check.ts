@@ -97,6 +97,9 @@ export class InvariantTracker {
   readonly seatsJudged = new Set<number>(); // the merged PRs SeatsMerge has judged
   lastCheckedEventSeq = 0;
   halted = false; // as the log's actions left it
+  // spec/Halt.tla's history, by the log: the last event read, whether the owner has halted since the owner's last
+  // resume, and the commit the last accepted MainObserved read green on (null: it did not read green).
+  readonly resume: { seq: number; owner: boolean; green: Sha | null } = { seq: 0, owner: false, green: null };
 }
 
 export function fail(seed: number, step: number, invariant: string, detail: string): never {
@@ -456,6 +459,7 @@ export function checkStep(
   }
   // The log's Halt, Baseline and Resume actions account for the factory's halt (HaltGates reads them).
   if (tracker.halted !== (f.halted === 1)) fail(seed, step, "HaltGates", `the log's actions leave halted=${tracker.halted}, the factory has ${f.halted}`);
+  checkResume(seed, step, db, tracker);
 
   // AlertSent: an alert the server counts reached the channel (the fake's own record of each fault's alerts).
   for (const fl of db.exec("SELECT id, class, subject, notify_count FROM faults")) {
@@ -463,6 +467,40 @@ export function checkStep(
     if ((fl.notify_count as number) > got) {
       fail(seed, step, "AlertSent", `fault ${fl.id} (${fl.class} ${fl.subject}) counts ${fl.notify_count} alerts, the channel got ${got}`);
     }
+  }
+}
+
+// Who ends a halt (spec/Halt.tla), by the log's accepted Halted, Resumed and MainObserved and by the factory row.
+// OnlyOwner: no factory's own resume (Resumed with `main`) between the owner's Halt and the owner's Resume.
+// OnGreen: the factory's own resume names the commit the last MainObserved read green on.
+// GreenEnds: no halt because main is red stands once the factory has read main green on the newest commit it has seen.
+function checkResume(seed: number, step: number, db: Sql, tracker: InvariantTracker): void {
+  const r = tracker.resume;
+  const events = db.exec(
+    "SELECT seq, kind, payload FROM events WHERE seq > ? AND rejected IS NULL AND kind IN ('Halted', 'Resumed', 'MainObserved') ORDER BY seq",
+    [r.seq],
+  );
+  for (const ev of events) {
+    const seq = ev.seq as number;
+    if (ev.kind === "Halted") {
+      if ((JSON.parse(ev.payload as string) as EventPayloads["Halted"]).reason === "owner") r.owner = true;
+    } else if (ev.kind === "MainObserved") {
+      const p = JSON.parse(ev.payload as string) as EventPayloads["MainObserved"];
+      r.green = p.ci === "pass" ? p.main_sha : null;
+    } else {
+      const main = (JSON.parse(ev.payload as string) as EventPayloads["Resumed"]).main;
+      if (main === undefined) r.owner = false;
+      else {
+        if (r.owner) fail(seed, step, "OnlyOwner", `event ${seq} resumed the factory by itself on ${main} after the owner's halt`);
+        if (main !== r.green) fail(seed, step, "OnGreen", `event ${seq} resumed the factory by itself on ${main}, main last read green on ${r.green}`);
+      }
+    }
+  }
+  const last = db.exec("SELECT MAX(seq) AS seq FROM events")[0]?.seq;
+  if (typeof last === "number") r.seq = last;
+  const f = db.exec("SELECT halted, halt_reason, halt_seq, baseline, baseline_sha, main_sha FROM factory WHERE id = 1")[0]!;
+  if (f.halted === 1 && f.halt_reason === "baseline" && f.baseline === "green" && f.main_sha !== null && f.baseline_sha === f.main_sha) {
+    fail(seed, step, "GreenEnds", `the factory stands halted for the reason baseline (seq ${f.halt_seq}) with main read green on ${f.main_sha}`);
   }
 }
 
