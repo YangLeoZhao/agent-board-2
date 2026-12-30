@@ -470,7 +470,7 @@ export interface EventPayloads {
   Approved: { ticket: TicketId; spec_hash: Hash };
   Stopped: { ticket: TicketId; missing?: readonly Expect[] }; // missing: the expects main does not meet
   Halted: { reason: HaltReason; note: string | null };
-  Resumed: Record<string, never>;
+  Resumed: { readonly main?: Sha }; // absent: the owner's resume; main: the factory's own, on the commit it read green (core/halt.ts Go)
   TicketArchived: { ticket: TicketId };
   FaultAcked: { fault: FaultId };
   RunnerRegistered: { name: string; token_hash: Hash; can?: Capability[] }; // absent can: DEFAULT_CAN. The hash of a credential the owner's client made (scripts/factory)

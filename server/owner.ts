@@ -151,8 +151,9 @@ function answer(db: Sql, seq: Seq): Response {
     return json(409, { seq, rejected: e.rejected, why });
   }
   if (event.kind === "TicketCreated") return json(200, { seq, ticket: e.ticket_id });
-  // A halt of a factory already halted is logged and changes nothing (core/step.ts): its reason stays.
-  if (event.kind === "Halted" && e.actions === "[]") return json(200, { seq, already: "the factory was already halted: nothing changed" });
+  // A halt of a factory already halted is logged and takes no action (core/step.ts). A red-main halt
+  // becomes the owner's, and any halt, the owner's or not, lasts until the owner resumes.
+  if (event.kind === "Halted" && e.actions === "[]") return json(200, { seq, already: "the factory was already halted: it stays halted until you resume it" });
   if (event.kind === "RunnerRegistered") {
     return json(200, { seq, runner: db.exec("SELECT id FROM runners WHERE name = ?", [event.payload.name])[0]!.id });
   }

@@ -5,7 +5,7 @@
 // factory has seen of it are the world's, and who pressed or ended what is the
 // spec's history; neither is the code's. Read and See guard only on the world, so
 // here they have no guard.
-import type { HaltReason } from "./types.ts";
+import type { FactoryRow, HaltReason } from "./types.ts";
 
 export type Ci = "pending" | "pass" | "fail"; // main's checks on its newest commit
 export type Base = "unknown" | "pass" | "fail"; // a verdict on main
@@ -67,4 +67,11 @@ export function Trip(s: HaltState): HaltState | null {
 export function Go(s: HaltState): HaltState | null {
   if (!(s.reason === "baseline" && green(s))) return null;
   return { ...s, reason: "none" };
+}
+
+// The factory row as this spec's state: its last verdict on main, whether that was read on the
+// newest commit it has seen, and why it is halted.
+export function haltOf(f: FactoryRow): HaltState {
+  const base: Base = f.baseline === "green" ? "pass" : f.baseline === "red" ? "fail" : "unknown";
+  return { base, at: f.main_sha !== null && f.baseline_sha === f.main_sha, reason: f.halt_reason ?? "none" };
 }
