@@ -1234,9 +1234,11 @@ function apply(c: Ctx): void {
     case "Halted":
       // The owner's halt of a factory already halted is logged and takes no action. A halt because
       // main is red becomes the owner's, from this event (core/halt.ts Press); any other stays as it
-      // is. The import's halt of a restored, halted factory is one (server/import.ts, issue #211).
+      // is, the owner's with its `halt_seq`. The import's halt of a restored, halted factory is one (server/import.ts, issue #211).
       if (c.factory.halted && e.payload.reason === "owner") {
-        if (H.Press(H.haltOf(c.factory)) !== null) c.factory = { ...c.factory, halt_reason: "owner", halt_seq: e.seq };
+        const before = H.haltOf(c.factory);
+        const next = H.Press(before);
+        if (next !== null && next.reason !== before.reason) c.factory = { ...c.factory, halt_reason: "owner", halt_seq: e.seq };
         return;
       }
       need(c.factoryAction("Halt", e.payload.reason));
@@ -1253,8 +1255,12 @@ function apply(c: Ctx): void {
       if (main !== undefined) need(H.Go(H.haltOf(c.factory)) !== null && main === c.factory.main_sha);
       // With `unless_red`, the owner's resume of the owner's halt unless main is red (core/halt.ts ResumeUnlessRed). Main
       // red, the halt becomes one because main is red, from this event, which keys the factory's own resume of it.
-      const { unless_red } = e.payload;
+      // With `if_halt` too, a rollout's (core/halt.ts RolloutEnds): of the halt that event made. That the owner pressed
+      // no Halt since is the server's to check, before the event is made: `step` cannot see the log.
+      const { unless_red, if_halt } = e.payload;
       need(unless_red === undefined || unless_red === true, "invalid");
+      need(if_halt === undefined || (unless_red === true && Number.isInteger(if_halt)), "invalid");
+      if (if_halt !== undefined) need(c.factory.halt_seq === if_halt);
       if (unless_red === true) {
         const next = H.ResumeUnlessRed(H.haltOf(c.factory));
         need(next !== null);

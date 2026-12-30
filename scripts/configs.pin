@@ -49,6 +49,7 @@ spec/Halt.kept.cfg | expect: violates-action SeenIsRead | SPECIFICATION Spec CON
 spec/Halt.leaves.cfg | expect: violates-action OnlyOwner | SPECIFICATION Spec CONSTANT Takes <- Leaves PROPERTY OnlyOwner
 spec/Halt.older.cfg | expect: violates-action OnGreen | SPECIFICATION Spec CONSTANT MayGo <- AnyGreen PROPERTY OnGreen
 spec/Halt.once.cfg | expect: violates RedHalts | SPECIFICATION Spec CONSTANT RedStops <- FirstRed INVARIANT RedHalts
+spec/Halt.rollout.cfg | expect: violates-action OnlyOwner | SPECIFICATION Spec CONSTANT Alone <- NotAlone PROPERTY OnlyOwner
 spec/Halt.stays.cfg | expect: violates-temporal GreenEnds | SPECIFICATION SpecStays PROPERTY GreenEnds
 spec/Halt.taken.cfg | expect: violates-action InvariantStays | SPECIFICATION Spec CONSTANT OwnersOnly <- AnyReason PROPERTY InvariantStays
 spec/Lease.can.cfg | expect: pass | SPECIFICATION Spec CONSTANTS Jobs = {j1, j2} Runners = {r1, r2} MaxGen = 2 Fenced = TRUE MaxTrip = 2 Picky = {j1} Picker = {r1} MaxMain = 1 FetchMain = TRUE NoJob = NoJob NoRunner = NoRunner INVARIANTS TypeOK OneLiveHolder LeaseShape LiveTokenIsHolders NoStaleAccept PROPERTIES NoLeaseWhilePaused AllSettle SettledStays

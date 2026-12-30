@@ -107,7 +107,7 @@ TypeOK ==
     /\ red \in BOOLEAN
     /\ reason \in {"none", "owner", "baseline", "invariant"}
     /\ asked \in BOOLEAN
-    /\ by \in {"none", "owner", "factory"}
+    /\ by \in {"none", "owner", "factory", "rollout"}
 Spec == Init /\ [][Next]_vars /\ WF_vars(Read) /\ WF_vars(Go)
 SpecStays == Init /\ [][Others]_vars /\ WF_vars(Read)
 SpecBlind == Init /\ [][Next]_vars /\ WF_vars(Go)
@@ -116,7 +116,7 @@ OnlyOwner == [][(reason # "none" /\ (asked \/ reason = "invariant") /\ reason' =
 OnGreen == [][(reason # "none" /\ reason' = "none" /\ by' = "factory") => (base = "pass" /\ at)]_vars
 SeenIsRead == [][(~seen /\ seen' /\ at') => base' = (IF gh = "pending" THEN "unknown" ELSE gh)]_vars
 RedHalts == gh = "fail" => ~ENABLED (Read /\ reason' = "none")
-RedKept == red => ~ENABLED (ResumeUnlessRed /\ reason' = "none")
+RedKept == red => ~ENABLED ((ResumeUnlessRed \/ RolloutEnds) /\ reason' = "none")
 InvariantStays == [][reason = "invariant" => reason' # "baseline"]_vars
 spec/Lease.tla
 EXTENDS Naturals, FiniteSets

@@ -41,6 +41,9 @@ const c = <K extends EventKind>(x: Case<K>): Case => x as unknown as Case;
 const CASES: readonly Case[] = [
   c({ name: "the owner's resume", kind: "Resumed", payload: {}, actor: "owner:leo", model: H.Resume }),
   c({ name: "the owner's resume unless main is red", kind: "Resumed", payload: { unless_red: true }, actor: "owner:leo", model: H.ResumeUnlessRed }),
+  // A rollout's: the server has found no Halt of the owner's since, which `step` cannot see.
+  c({ name: "a rollout's resume of its own halt", kind: "Resumed", payload: { unless_red: true, if_halt: BEGAN }, actor: "owner:leo", model: (s) => H.RolloutEnds(s, false) }),
+  c({ name: "a rollout's resume of another halt", kind: "Resumed", payload: { unless_red: true, if_halt: BEGAN + 1 }, actor: "owner:leo", model: () => null }),
   c({ name: "the factory's own resume on the newest commit", kind: "Resumed", payload: { main: MAIN }, actor: "server", model: H.Go }),
   c({ name: "the factory's own resume on another commit", kind: "Resumed", payload: { main: OLDER }, actor: "server", model: () => null }),
   c({ name: "the owner's halt", kind: "Halted", payload: { reason: "owner", note: null }, actor: "owner:leo", model: H.Press }),

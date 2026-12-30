@@ -1,7 +1,9 @@
 // core/halt.ts against TLC's state graph of core/test/Halt.conf.cfg: the whole
-// graph. The state compared is the code's with the world, gh and seen; the
-// history, asked and by, only the spec's properties read. Move and Check are the
-// world's, so they are this test's own; Read and See read the world here.
+// graph. The state compared is the code's with the world, gh and seen, and with
+// asked, which the log keeps (server/owner.ts); the history, by, only the spec's
+// properties read. Move and Check are the world's, so they are this test's own;
+// Read and See read the world here. Press sets asked, the owner's resumes clear it,
+// and a rollout's Halt is Press that leaves it.
 // Needs the graph:
 // scripts/tlc-graph.sh Halt core/test/Halt.conf.cfg
 import { describe, expect, test } from "vitest";
@@ -13,14 +15,15 @@ import { bool, str, type TlaState } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
 const NAME = "Halt.conf";
-const VARS = ["at", "base", "gh", "reason", "red", "seen"];
-// The history: what the owner and the factory did, which the code does not keep.
-const HISTORY = ["asked", "by"];
+const VARS = ["asked", "at", "base", "gh", "reason", "red", "seen"];
+// The history: who ended the last halt, which the code does not keep.
+const HISTORY = ["by"];
 
 type Impl = Omit<typeof H, "Init">;
 // The code's state and the world: main's checks on its newest commit, and whether
-// the factory has seen that commit.
-type World = HaltState & { readonly gh: Ci; readonly seen: boolean };
+// the factory has seen that commit; and the log's: whether the owner has pressed
+// Halt since the owner's last resume.
+type World = HaltState & { readonly gh: Ci; readonly seen: boolean; readonly asked: boolean };
 
 const graph = new URL(`.tlc/graph/${NAME}.dot`, root).pathname;
 
@@ -29,6 +32,7 @@ const decode = (v: TlaState): World => {
   return {
     gh: str(v.get("gh")) as Ci,
     seen: bool(v.get("seen")),
+    asked: bool(v.get("asked")),
     base: str(v.get("base")) as Base,
     at: bool(v.get("at")),
     red: bool(v.get("red")),
@@ -36,8 +40,8 @@ const decode = (v: TlaState): World => {
   };
 };
 
-// The code's next state, with the world as it was.
-const keep = (w: World, next: HaltState | null): World | null => next && { ...next, gh: w.gh, seen: w.seen };
+// The code's next state, with the world as it was, and what the log has of the owner's Halts.
+const keep = (w: World, next: HaltState | null, asked = w.asked): World | null => next && { ...next, gh: w.gh, seen: w.seen, asked };
 
 const table = (impl: Impl): Action<World>[] => [
   { name: "Move", params: [], fn: (w: World) => ({ ...w, gh: "pending", seen: false }) },
@@ -46,11 +50,14 @@ const table = (impl: Impl): Action<World>[] => [
     params: [["pass", "fail"] as Ci[]],
     fn: (w: World, ci: Ci) => (ci === w.gh ? null : { ...w, gh: ci }),
   },
-  { name: "Press", params: [], fn: (w: World) => keep(w, impl.Press(w)) },
-  { name: "Resume", params: [], fn: (w: World) => keep(w, impl.Resume(w)) },
-  { name: "ResumeUnlessRed", params: [], fn: (w: World) => keep(w, impl.ResumeUnlessRed(w)) },
-  { name: "Read", params: [], fn: (w: World) => ({ ...impl.Read(w, w.gh), gh: w.gh, seen: true }) },
-  { name: "See", params: [], fn: (w: World) => (w.seen ? null : { ...impl.See(w), gh: w.gh, seen: true }) },
+  { name: "Press", params: [], fn: (w: World) => keep(w, impl.Press(w), true) },
+  { name: "Resume", params: [], fn: (w: World) => keep(w, impl.Resume(w), false) },
+  { name: "ResumeUnlessRed", params: [], fn: (w: World) => keep(w, impl.ResumeUnlessRed(w), false) },
+  // The rollout's Halt is the owner's Halted: a halt of the owner's is already its own.
+  { name: "RolloutHalt", params: [], fn: (w: World) => (w.reason === "owner" ? null : keep(w, impl.Press(w))) },
+  { name: "RolloutEnds", params: [], fn: (w: World) => keep(w, impl.RolloutEnds(w, w.asked)) },
+  { name: "Read", params: [], fn: (w: World) => ({ ...impl.Read(w, w.gh), gh: w.gh, seen: true, asked: w.asked }) },
+  { name: "See", params: [], fn: (w: World) => (w.seen ? null : { ...impl.See(w), gh: w.gh, seen: true, asked: w.asked }) },
   { name: "Blame", params: [], fn: (w: World) => keep(w, impl.Blame(w)) },
   { name: "Trip", params: [], fn: (w: World) => keep(w, impl.Trip(w)) },
   { name: "Go", params: [], fn: (w: World) => keep(w, impl.Go(w)) },
@@ -78,12 +85,17 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
     action: "ResumeUnlessRed",
     impl: { ...H, ResumeUnlessRed: (s) => (s.reason === "owner" ? { ...s, reason: s.base === "fail" ? "baseline" : "none" } : null) },
   },
+  {
+    name: "RolloutEnds ends the owner's halt too",
+    action: "RolloutEnds",
+    impl: { ...H, RolloutEnds: (s) => H.ResumeUnlessRed(s) },
+  },
 ];
 
 // One walk of the graph checks the real code and every mutant.
 let run: Promise<Report> | undefined;
 const report = (): Promise<Report> => (run ??= conform<World>({
-  graph, decode, actions: table(H), init: [{ ...H.Init(), gh: "pending", seen: false }], ignore: HISTORY,
+  graph, decode, actions: table(H), init: [{ ...H.Init(), gh: "pending", seen: false, asked: false }], ignore: HISTORY,
   mutants: MUTANTS.flatMap((x) => table(x.impl).filter((a) => a.name === x.action).map((action) => ({ name: x.name, action }))),
 }));
 
