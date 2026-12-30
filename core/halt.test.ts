@@ -67,7 +67,12 @@ describe("step against core/halt.ts, from each of the 24 rows", () => {
           : before.reason === "none" || (before.reason === "baseline" && want.reason === "owner") ? SEQ
           : s.factory.halt_seq;
         expect(f.halt_seq, label(r)).toBe(seq);
-        if (x.kind === "Halted" && before.reason !== "none") expect([res.rejected, res.actions], label(r)).toEqual([null, []]);
+        // A resume its rule does not allow is refused; any other event is taken, a no-op included.
+        const rejected = x.kind === "Resumed" && x.model(before) === null ? "not-enabled" : null;
+        const actions = before.reason === "none" && want.reason !== "none" ? ["Halt"]
+          : before.reason !== "none" && want.reason === "none" ? ["Resume"]
+          : [];
+        expect([res.rejected, res.actions], label(r)).toEqual([rejected, actions]);
       }
     });
   }
