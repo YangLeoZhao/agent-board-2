@@ -8,6 +8,7 @@ import { RUNNER_PROTOCOL, type EventPayloads, type TicketId } from "../core/type
 import { ALARM_MS } from "./do.ts";
 import { DoorApi } from "./door-api.ts";
 import { NO_REASON } from "./diagnose.ts";
+import { WORKFLOWS_REFUSED } from "./owner-only.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { RunnerApi } from "./runner-api.ts";
 import { factoryRow, init, rebuild } from "./store.ts";
@@ -473,6 +474,21 @@ describe("POST /doctor/proposals", () => {
     const w = await ApiWorld.open();
     await w.proposed(undefined, { title: "x".repeat(TITLE_MAX), body: "y".repeat(BODY_MAX) });
     expect((await w.ask(await w.parked(), { body: "y".repeat(1 << 20) })).status).toBe(413);
+  });
+
+  test("a fix that changes a workflow is refused 400 with why, writes nothing and costs no proposal; one that does not is taken for the same park (T411)", async () => {
+    const w = await ApiWorld.open();
+    for (let i = 0; i < CAP - 1; i++) await w.proposed();
+    const parent = await w.parked();
+    const before = w.rows();
+    for (const key of ["one", "one", "two"]) {
+      expect(await w.ask(parent, { body: "Why: x.\nChange only `.github/workflows/ci.yml`." }, key)).toEqual({ status: 400, body: { error: WORKFLOWS_REFUSED } });
+    }
+    expect(w.rows()).toBe(before);
+    expect(w.events("FixProposed")).toHaveLength(CAP - 1);
+    const r = await w.ask(parent, { body: "Why: `.github/workflows/ci.yml` runs it.\nChange only `server/a.ts`." });
+    expect(r).toMatchObject({ status: 200, body: { proposal: CAP } });
+    expect(w.proposal(CAP)).toMatchObject({ parent, park_seq: w.ticket(parent).phase_seq, state: "open" });
   });
 
   test("newlines and tabs are taken in a body and a note, and any script in a title", async () => {

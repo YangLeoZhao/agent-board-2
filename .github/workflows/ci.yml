@@ -15,7 +15,7 @@ concurrency:
 jobs:
   model-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 45 # a full run, without a pass marker, took 22 to 29 minutes on 2026-12-24
+    timeout-minutes: 55 # a full run, without a pass marker, took 20 to 34 minutes on 2026-12-29 and 30, by the machine it got; under the hour after which the factory gives up on a run
     steps:
       - uses: actions/checkout@v5
         with:

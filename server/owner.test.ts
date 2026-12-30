@@ -6,6 +6,7 @@ import { specHash } from "../core/step.ts";
 import { sha } from "../core/test/fixture.ts";
 import type { JsonWebKey } from "./auth.ts";
 import { OUTSIDE_WAIT_MS } from "./faults.ts";
+import { WORKFLOWS_REFUSED } from "./owner-only.ts";
 import { limitsOf, owner, type OwnerAuth } from "./owner.ts";
 import { MAX_BODY } from "./http.ts";
 import { shown } from "./log.ts";
@@ -241,6 +242,25 @@ describe("commands that are taken", () => {
     const t = await w.create();
     expect((await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: w.ticket(t).spec_hash } })).status).toBe(200);
     expect(w.ticket(t)).toMatchObject({ phase: "build", approved_by: "owner:cli" });
+  });
+
+  test("approving a ticket that changes a workflow is refused 400 with why, no event and no job; once edited, it is taken (T411)", async () => {
+    const w = await world();
+    const title = "Speed up CI";
+    const body = "Why: it is slow.\n\nChange only `.github/workflows/ci.yml` and `scripts/ci.sh`. Nothing else.";
+    expect((await call(w, "POST", "/tickets", { body: { title, body } })).status).toBe(200);
+    const t = 1;
+    const events = w.events().length;
+    for (const key of ["k", "k", "k2"]) {
+      expect(await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: specHash(title, body) }, key })).toEqual({ status: 400, body: { error: WORKFLOWS_REFUSED } });
+    }
+    expect(w.events()).toHaveLength(events);
+    expect(Object.keys(w.state.jobs)).toEqual([]);
+    expect(w.ticket(t)).toMatchObject({ phase: "idle", approved: false, body });
+    const edited = "Why: it is slow.\n\nChange only `scripts/ci.sh`. Change nothing in `.github/workflows/`.";
+    expect((await call(w, "PUT", `/tickets/${t}`, { body: { version: 1, title, body: edited } })).status).toBe(200);
+    expect((await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: specHash(title, edited) } })).status).toBe(200);
+    expect(w.ticket(t)).toMatchObject({ phase: "build", approved: true });
   });
 
   test("POST /runners registers a runner by its credential's hash, and DELETE disables it", async () => {
