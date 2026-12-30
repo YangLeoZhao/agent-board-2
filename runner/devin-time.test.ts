@@ -196,13 +196,15 @@ describe("the Devin job's own limit", () => {
 
   test("a lease lost on the first session read gives no result and ends the session", async () => {
     const lost = new AbortController();
-    const { fake, devin, d } = await stand(WORKING, 60, { signal: lost.signal });
+    const { fake, devin, d } = await stand(WORKING, 3_600, { signal: lost.signal });
     const get = devin.get.bind(devin);
     devin.get = (id) => {
       lost.abort();
       return get(id);
     };
+    const t0 = performance.now();
     await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
+    expect(performance.now() - t0).toBeLessThan(STUCK_MS);
     expect(fake.deleted).toEqual(["devin-1"]);
   });
 
