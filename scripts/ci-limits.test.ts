@@ -18,9 +18,15 @@ test("the conformance and model-check jobs have time for a run without their cac
 
 // Main's red halts the factory, so what a pull request passes is what main runs. The one difference left makes a pull
 // request run more: it does not trust the pass markers when it changes the workflow or the key.
+// Every line that reads one of GitHub's own values is listed, so a new one fails here until whoever adds it says why.
 test("a pull request runs what main runs: the workflow asks which of the two it is only for the pass markers", () => {
   expect(WORKFLOW).not.toContain("SIM_CHUNK_SEEDS");
-  const asks = WORKFLOW.split("\n").filter((l) => /github\.(event_name|ref_name|head_ref|base_ref)|GITHUB_(EVENT_NAME|REF|HEAD_REF|BASE_REF)/.test(l));
-  expect(asks).toEqual(Array(2).fill('          if [ "${{ github.event_name }}" = "pull_request" ]; then'));
-  for (const block of WORKFLOW.split(asks[0]!).slice(1)) expect(block.trimStart()).toMatch(/^if scripts\/ci-key\.sh trust-markers /);
+  const lines = WORKFLOW.split("\n");
+  const uses = lines.filter((l) => !l.trimStart().startsWith("#") && /github[.[]|tojson\(github|GITHUB_(?!OUTPUT\b)/i.test(l));
+  const ask = '          if [ "${{ github.event_name }}" = "pull_request" ]; then';
+  const trust = '            if scripts/ci-key.sh trust-markers "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"; then';
+  expect(uses).toEqual(["  group: ci-${{ github.ref }}", ask, trust, "          GH_TOKEN: ${{ github.token }}", ask, trust]);
+  lines.forEach((l, i) => l === ask && expect(lines[i + 1]).toBe(trust));
+  const on = lines.indexOf("on:");
+  expect(lines.slice(on, lines.indexOf("  schedule:", on) + 1)).toEqual(["on:", "  push:", "    branches: [main, staging]", "  pull_request:", "  schedule:"]);
 });
