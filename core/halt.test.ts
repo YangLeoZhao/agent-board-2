@@ -97,6 +97,22 @@ describe("step against core/halt.ts, from each of the 32 rows", () => {
     expect(ROWS.filter((r) => run(stateOf(r), elsewhere).rejected === null)).toEqual([]);
   });
 
+  test("a rollout's resume is refused, and changes nothing, without unless_red, of a halt that is no event's, or of an earlier one", () => {
+    for (const r of ROWS) {
+      const s = stateOf(r);
+      const seq = s.factory.halt_seq ?? BEGAN; // no halt: the number the others would have
+      const refusals: [EventPayloads["Resumed"], string][] = [
+        [{ if_halt: seq }, "invalid"],
+        [{ unless_red: true, if_halt: seq + 0.5 }, "invalid"],
+        [{ unless_red: true, if_halt: seq - 1 }, "not-enabled"],
+      ];
+      for (const [payload, why] of refusals) {
+        const res = run(s, c({ name: "", kind: "Resumed", payload, actor: "owner:leo", model: () => null }));
+        expect([res.rejected, res.actions, res.state], `${label(r)}, ${JSON.stringify(payload)}`).toEqual([why, [], s]);
+      }
+    }
+  });
+
   test("the owner's resume unless main is red takes the owner's halt alone, and starts no factory whose main is red", () => {
     const taken = ROWS.filter((r) => run(stateOf(r), unlessRed).rejected === null);
     expect(taken.map((r) => r.reason)).toEqual(taken.map(() => "owner"));

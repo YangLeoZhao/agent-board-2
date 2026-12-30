@@ -78,7 +78,7 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
   {
     name: "Press leaves a halt as it is",
     action: "Press",
-    impl: { ...H, Press: (s) => (s.reason === "none" ? H.Press(s) : s.reason === "baseline" ? s : null) },
+    impl: { ...H, Press: (s) => (s.reason === "baseline" ? s : H.Press(s)) },
   },
   {
     name: "ResumeUnlessRed looks at the last verdict alone",

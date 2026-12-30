@@ -7,8 +7,10 @@
 // its event, so a repeated key gets the first answer if its command is the same, and a 409
 // that does nothing if not: another kind, target or body. The SQL, fresh-start, import and recovery
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
-// the required seats is logged when taken only (`setSeats`).
+// the required seats is logged when taken only (`setSeats`), and so is a rollout's resume:
+// one that comes too late (`late`) is answered 409 and not logged.
 import { CAPS } from "../core/door.ts";
+import { RolloutEnds, haltOf } from "../core/halt.ts";
 import { MAX_AFTER, MAX_EXPECTS, expectsOk, mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
 import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
@@ -102,13 +104,13 @@ const refuseTicketBody = (b: Record<string, unknown>) => refuseAfter(b) ?? refus
 // The owner has pressed Halt after the event `seq`: of the log, only the events after it are read.
 const askedSince = (db: Sql, seq: Seq): boolean =>
   db.exec("SELECT 1 FROM events WHERE seq > ? AND kind = 'Halted' AND json_extract(payload, '$.reason') = 'owner' LIMIT 1", [seq]).length > 0;
-// A rollout's resume (core/halt.ts RolloutEnds) ends only the halt its event `if_halt` made, while the owner's, and while
-// the owner has pressed no Halt since: a Halt of his before it is the halt in force, `halt_seq` his event.
+// A rollout's resume ends only the halt its event `if_halt` made, and only as core/halt.ts RolloutEnds says, given
+// whether the owner has pressed Halt since: a Halt of his before it is the halt in force, `halt_seq` his event.
 function haltedSince(db: Sql, b: Record<string, unknown>): string | null {
   if (b.if_halt === undefined) return null;
   const f = factoryRow(db);
   const seq = b.if_halt as Seq;
-  return f.halt_reason === "owner" && f.halt_seq === seq && !askedSince(db, seq) ? null : "halted-since";
+  return f.halt_seq === seq && RolloutEnds(haltOf(f), askedSince(db, seq)) !== null ? null : "halted-since";
 }
 const COMMANDS: readonly Command[] = [
   { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag, after: afterList, expects: expectsList }, ["lane", "hard", "after", "expects"]), refuse: refuseTicketBody,
