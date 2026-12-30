@@ -216,7 +216,7 @@ describe("scripts/test.sh --changed", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: changed (0 files): nothing to run");
     expect(r.markers).toEqual([]);
-  }, 30_000);
+  });
 
   test("a new untracked test file runs in related mode", () => {
     const repo = makeScratchRepo();
@@ -234,7 +234,7 @@ test("new", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: related (1 files)");
     expect(r.markers).toEqual(["test:new"]);
-  }, 30_000);
+  });
 
   test("a .json change that a test names runs in related mode; package.json falls back to full mode", () => {
     const repo = makeScratchRepo();
@@ -259,7 +259,7 @@ test("new", () => {
     expect(r.markers).toContain("test:b");
     expect(r.markers).toContain("lima:lima:runner.test.ts");
     expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
-  }, 30_000);
+  });
 
   test("the reduced fallback still runs the unit tests under server/ and scripts/", () => {
     const repo = makeScratchRepo();
@@ -268,7 +268,7 @@ test("new", () => {
     expect(r.status).toBe(0);
     expect(r.markers).toContain("test:server");
     expect(r.markers).toContain("test:scripts");
-  }, 30_000);
+  });
 
   test("a deleted .ts file falls back to full mode", () => {
     const repo = makeScratchRepo();
@@ -280,7 +280,7 @@ test("new", () => {
     expect(r.markers).toContain("full:text-budget");
     expect(r.markers).not.toContain("full:aggregate");
     expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
-  }, 30_000);
+  });
 
   test("a renamed .ts file falls back to full mode", () => {
     const repo = makeScratchRepo();
@@ -292,7 +292,7 @@ test("new", () => {
     expect(r.markers).toContain("full:text-budget");
     expect(r.markers).not.toContain("full:aggregate");
     expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
-  }, 30_000);
+  });
 
   test("a fallback with a file under server/sim or scripts/e2e runs everything (#407)", () => {
     const cases: [string, (repo: string) => void][] = [
@@ -314,7 +314,7 @@ test("new", () => {
         expect(r.markers, `${name}: ${mark}`).toContain(mark);
       }
     }
-  }, 90_000);
+  });
 
   test("a .ts change under runner/ runs related mode plus the RUNNER_SANDBOX=lima guard", () => {
     const repo = makeScratchRepo();
@@ -327,7 +327,7 @@ test("new", () => {
     expect(r.markers).toContain("lima:lima:runner-lease.test.ts");
     expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).not.toContain("sim:one");
-  }, 30_000);
+  });
 
   test("a change with no file under server/sim or scripts/e2e runs no test there and says so (#310)", () => {
     const repo = makeScratchRepo();
@@ -337,7 +337,7 @@ test("new", () => {
     expect(r.stdout).toContain("test.sh: related (1 files)");
     expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toEqual(["test:a"]);
-  }, 30_000);
+  });
 
   test("a change outside together with an end-to-end file runs related as on main (#310)", () => {
     const repo = makeScratchRepo();
@@ -349,7 +349,7 @@ test("new", () => {
     expect(r.stdout).toContain("test.sh: related (2 files)");
     expect(r.stdout).not.toContain(NOT_RUN_HERE);
     expect([...r.markers].sort()).toEqual(["e2e:e", "test:b"]);
-  }, 30_000);
+  });
 
   test("a changed simulation helper runs the simulation tests (#310)", () => {
     const repo = makeScratchRepo();
@@ -359,7 +359,7 @@ test("new", () => {
     expect(r.stdout).toContain("test.sh: related (1 files)");
     expect(r.stdout).not.toContain(NOT_RUN_HERE);
     expect([...r.markers].sort()).toEqual(["e2e:e", "sim:one", "sim:two", "test:h"]);
-  }, 30_000);
+  });
 
   test("a change outside together with a simulation file runs related as on main (#310)", () => {
     const repo = makeScratchRepo();
@@ -370,7 +370,7 @@ test("new", () => {
     expect(r.stdout).toContain("test.sh: related (2 files)");
     expect(r.stdout).not.toContain(NOT_RUN_HERE);
     expect([...r.markers].sort()).toEqual(["e2e:e", "sim:one", "sim:two", "test:a"]);
-  }, 30_000);
+  });
 
   test("a change only whole-system tests import runs them, not the full suite (#310)", () => {
     const repo = makeScratchRepo();
@@ -380,7 +380,7 @@ test("new", () => {
     expect(r.stdout).toContain("test.sh: related (1 files)");
     expect(r.stdout).not.toContain(NOT_RUN_HERE);
     expect(r.markers).toEqual(["sim:one"]);
-  }, 30_000);
+  });
 
   test("a failing related test fails the run and shows vitest's output", () => {
     const repo = makeScratchRepo();
@@ -390,7 +390,7 @@ test("new", () => {
     expect(r.stdout).toContain("test.sh: related (1 files)");
     expect(r.stdout).toContain("AssertionError");
     expect(r.markers).toEqual(["test:a"]);
-  }, 30_000);
+  });
 
   test("an optional base ref compares against that commit and rejects an unknown ref", () => {
     const repo = makeScratchRepo();
@@ -404,7 +404,7 @@ test("new", () => {
 
     const bad = runChanged(repo, ["nonexistent-ref"]);
     expect(bad.status).not.toBe(0);
-  }, 30_000);
+  });
 
   test("a changed .ts file with no importing test falls back to full mode (#282 item 22)", () => {
     const repo = makeScratchRepo();
@@ -425,7 +425,7 @@ test("new", () => {
     const bad = runChanged(repo);
     expect(bad.status).not.toBe(0);
     expect(bad.markers).toEqual([]);
-  }, 30_000);
+  });
 
   test("a changed .ts path starting with '-' is not parsed as a vitest option (#282 item 22)", () => {
     const repo = makeScratchRepo();
@@ -448,7 +448,7 @@ test("dash", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: related (1 files)");
     expect(r.markers).toEqual(["test:dash"]);
-  }, 30_000);
+  });
 
   test("a failed git diff or git ls-files listing fails instead of succeeding as a no-op", () => {
     const repo = makeScratchRepo();
@@ -473,7 +473,7 @@ exec "${realGit}" "$@"
       expect(r.status).not.toBe(0);
       expect(r.stdout).not.toContain("nothing to run");
     }
-  }, 30_000);
+  });
 
   test("a changed file that is not .ts runs the test that names it, and no other", () => {
     const repo = makeScratchRepo();
@@ -492,7 +492,7 @@ exec "${realGit}" "$@"
     expect(both.status).toBe(0);
     expect(both.stdout).toContain("test.sh: related (3 files)\ntest.sh: ops/tool.sh: 2 files name it\n");
     expect([...both.markers].sort()).toEqual(["test:a", "test:new", "test:tool"]);
-  }, 30_000);
+  });
 
   test("with color.ui always, the test that names a changed file still runs beside a related .ts change", () => {
     const repo = makeScratchRepo();
@@ -505,7 +505,7 @@ exec "${realGit}" "$@"
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: ops/tool.sh: 1 files name it\n");
     expect([...r.markers].sort()).toEqual(["test:a", "test:tool"]);
-  }, 30_000);
+  });
 
   test("a changed file that only a helper names runs the test that imports the helper", () => {
     const repo = makeScratchRepo();
@@ -517,7 +517,7 @@ exec "${realGit}" "$@"
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: ops/tool.sh: 1 files name it\n");
     expect(r.markers).toEqual(["test:tool"]);
-  }, 30_000);
+  });
 
   test("a changed file that nothing names runs its own directory's tests, not those below it", () => {
     const repo = makeScratchRepo();
@@ -529,7 +529,7 @@ exec "${realGit}" "$@"
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: related (1 files)\ntest.sh: ops/tool.sh: 0 files name it\n");
     expect(r.markers).toEqual(["test:beside"]);
-  }, 30_000);
+  });
 
   test("a changed file that nothing names, with no test beside it, falls back and says so", () => {
     const repo = makeScratchRepo();
@@ -541,7 +541,7 @@ exec "${realGit}" "$@"
     for (const mark of ["full:text-budget", "test:a", "test:b", "lima:lima:runner.test.ts"]) {
       expect(r.markers, mark).toContain(mark);
     }
-  }, 30_000);
+  });
 
   /**
    * Each file is named by a test, so only the list of paths that always fall back can choose the fallback.
@@ -570,19 +570,19 @@ exec "${realGit}" "$@"
 
   test("a spec, a model-check config and a pin fall back, though a test names each", () => {
     expectFallback(["spec/Queue.cfg", "core/test/Queue.conf.cfg", "scripts/configs.pin", "scripts/properties.pin", "scripts/mutants.count", "scripts/tests.floor"]);
-  }, 30_000);
+  });
 
   test("a prompt falls back, though a test names it", () => {
     expectFallback(["prompts/build.md"]);
-  }, 30_000);
+  });
 
   test("wrangler.toml and the rest of the factory's and CI's configuration fall back, though a test names each", () => {
     expectFallback(["wrangler.toml", "wrangler.health.toml", "factory.config.json", "factory.deploy.json", ".github/CODEOWNERS", ".github/workflows/ci.yml"]);
-  }, 30_000);
+  });
 
   test("the lock file, the TypeScript, vitest and vite configs and the test scripts fall back, though a test names each", () => {
-    expectFallback(["package-lock.json", "tsconfig.json", "vitest.config.ts", "vitest.e2e.config.mts", "vite.config.ts", "scripts/test.sh", "scripts/vitest-tmp.sh"]);
-  }, 60_000);
+    expectFallback(["package-lock.json", "tsconfig.json", "vitest.config.ts", "vitest.setup.ts", "vitest.e2e.config.mts", "vite.config.ts", "scripts/test.sh", "scripts/vitest-tmp.sh"]);
+  });
 
   test("a path with a leading '-', a space or a quote is searched for as text", () => {
     const repo = makeScratchRepo();
@@ -600,7 +600,7 @@ exec "${realGit}" "$@"
       expect(r.markers).toEqual([mark]);
       git(repo, "checkout", "-q", "--", file);
     }
-  }, 30_000);
+  });
 
   test("a base name of three characters is not searched for, its path is", () => {
     const repo = makeScratchRepo();
@@ -612,7 +612,7 @@ exec "${realGit}" "$@"
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: ops/t.x: 1 files name it\n");
     expect(r.markers).toEqual(["test:path"]);
-  }, 30_000);
+  });
 
   test("a changed .md file runs the text budget, then the tests that name it", () => {
     const repo = makeScratchRepo();
@@ -634,7 +634,7 @@ exec "${realGit}" "$@"
     const over = runChanged(repo);
     expect(over.status).not.toBe(0);
     expect(over.markers).toEqual([]);
-  }, 30_000);
+  });
 
   test("a change under runner/ with no related test still runs the RUNNER_SANDBOX=lima guard", () => {
     const repo = makeScratchRepo();
@@ -647,7 +647,7 @@ exec "${realGit}" "$@"
     expect(r.markers).toContain("lima:lima:runner.test.ts");
     expect(r.markers).toContain("lima:lima:runner-lease.test.ts");
     expect(r.markers.filter((m) => m.startsWith("test:"))).toEqual([]);
-  }, 30_000);
+  });
 
   test("a changed symbolic link falls back, tracked or new, though a test names it", () => {
     const repo = makeScratchRepo();
@@ -668,7 +668,7 @@ exec "${realGit}" "$@"
     expect(untracked.status).toBe(0);
     expect(untracked.stdout).toContain("test.sh: reduced (1 files)\n");
     expect(untracked.markers).toContain("test:a");
-  }, 60_000);
+  });
 
   test("a failed git grep fails the run", () => {
     const repo = makeScratchRepo();
@@ -679,7 +679,7 @@ exec "${realGit}" "$@"
     const r = runChanged(repo, [], { PATH: `${binDir}:${process.env.PATH ?? ""}` });
     expect(r.status).toBe(2);
     expect(r.markers).toEqual([]);
-  }, 30_000);
+  });
 });
 
 describe("scripts/test.sh full check", () => {
@@ -702,7 +702,7 @@ describe("scripts/test.sh full check", () => {
     }
     expect(r.stdout).not.toContain(NOT_RUN_HERE);
     expect(r.stdout).not.toContain("reduced");
-  }, 60_000);
+  });
 
   test("a committed type error fails the fallback and the full check before any test runs", () => {
     const repo = makeScratchRepo();
@@ -713,7 +713,7 @@ describe("scripts/test.sh full check", () => {
       expect(r.status, name).not.toBe(0);
       expect(r.markers, name).toEqual(["full:text-budget"]);
     }
-  }, 60_000);
+  });
 
   test("a committed failing test fails the fallback and the full check, and stops them there", () => {
     const repo = makeScratchRepo();
@@ -726,5 +726,5 @@ describe("scripts/test.sh full check", () => {
       expect(r.markers, name).toContain("test:b");
       expect(r.markers.filter((m) => m.startsWith("lima:lima:")), name).toEqual([]);
     }
-  }, 60_000);
+  });
 });

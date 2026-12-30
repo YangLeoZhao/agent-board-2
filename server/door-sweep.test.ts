@@ -155,7 +155,7 @@ test("without both passes it is dropped at the alarm set for the limit, and a fr
   expect(now).toMatchObject({ resolved_seq: null, detail: { ticket: parent, reason: "budget-work", doctor: "timed-out" } });
   expect(faultAction(now)).toContain("did not get its two passes within 2 hours");
   expect(formatFaultBody(now, "leo")).toContain("- doctor: `timed-out`");
-}, 60_000); // two hours of alarms: some 500, slow on a busy machine
+});
 
 test("a veto drops it in the checker's own request, and a fresh alert says so; the parent's alert is raised once more, not for ever", async () => {
   const w = await DoorWorld.open();
@@ -537,7 +537,7 @@ describe("a step that is due but held is told once for each cause, though the pa
     expect(cause()).toEqual(["main-red", false]);
     await alarms(w, 3);
     expect(Object.values(w.state.faults).filter((f) => f.subject === `P${p}`)).toHaveLength(2);
-  }, 60_000);
+  });
 
   test("the owner's own halt raises none, as at every deploy; a fault or a shut door under it still does", async () => {
     const w = await DoorWorld.open();
@@ -558,7 +558,7 @@ describe("a step that is due but held is told once for each cause, though the pa
     expect(w.fault("doctor", `P${p}`)!.resolved_seq).not.toBeNull(); // the owner's halt is left, and is silent
     await w.send("Resumed", {});
     expect(w.proposal(p).state).toBe("approved");
-  }, 60_000);
+  });
 
   test.each(["owner", "breaker"] as const)("a merged fix's retry behind a door shut by the %s is told under the owner's halt too", async (door) => {
     const w = await DoorWorld.open();

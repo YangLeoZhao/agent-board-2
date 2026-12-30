@@ -44,7 +44,7 @@ always_falls_back() {
     spec/*|core/test/*.cfg|prompts/*|.github/*) return 0 ;;
     scripts/configs.pin|scripts/properties.pin|scripts/mutants.count|scripts/tests.floor) return 0 ;;
     */*) return 1 ;;
-    package.json|package-lock.json|tsconfig.json|vitest*.config.*|vite.config.*) return 0 ;;
+    package.json|package-lock.json|tsconfig.json|vitest.*|vite.config.*) return 0 ;;
     factory.config.json|factory.deploy.json|wrangler*.toml) return 0 ;;
   esac
   return 1

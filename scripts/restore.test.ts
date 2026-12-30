@@ -90,7 +90,7 @@ const stoppedAt = async (at: number, from: string, name: string): Promise<boolea
   const count = join(bin, "count");
   writeFileSync(join(bin, "npx"), `#!/bin/sh
 n=$(( $(cat '${count}' 2>/dev/null || echo 0) + 1 )); echo $n > '${count}'
-if [ $n -ge ${at} ]; then touch '${mark}'; exec sleep 60; fi
+if [ $n -ge ${at} ]; then touch '${mark}'; exec sleep 3600; fi
 exec cat '${from}/'"\${6#bucket/prefix/}"
 `);
   chmodSync(join(bin, "npx"), 0o755);
@@ -122,13 +122,13 @@ const anExport = async (to: string): Promise<{ from: string; m: Manifest }> => {
 
 test("a restore stopped while it reads a bucket leaves no file", async () => {
   expect(await stoppedAt(1, join(dir, "none"), "stopped.sqlite")).toBe(false);
-}, 20_000);
+});
 
 test("a restore stopped at its third read, after the manifest and a chunk were read, leaves no file", async () => {
   const { from, m } = await anExport("export-stopped");
   expect(m.chunks.length).toBeGreaterThanOrEqual(2);
   expect(await stoppedAt(3, from, "stopped-third.sqlite")).toBe(false);
-}, 20_000);
+});
 
 test("an export whose load fails, after every object was read and checked, leaves neither the file nor its journal", async () => {
   // The manifest leaves out the count of a table that has no rows: every chunk reads and checks, the load refuses.

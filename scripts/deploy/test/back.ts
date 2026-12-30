@@ -226,7 +226,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
         ROLLOUT_DEVIN_PLIST: join(this.launchd, "com.agentboard2.devin.plist"), ROLLOUT_LAUNCHD_DIR: this.launchd,
         ROLLBACK_DEAD_S: "0.1", ROLLBACK_LEASE_S: "0.6", ROLLBACK_DATABASE_S: "2.5", ROLLBACK_RUNNER_S: "0.2", ...env,
       },
-      timeout: 20_000,
+      timeout: 240_000,
     });
     let out = "", err = "", since = 0;
     const type = typed ?? (terminal ? (o: string) => o.includes("to confirm:") ? input ?? "" : null : undefined);

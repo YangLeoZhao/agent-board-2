@@ -58,7 +58,7 @@ describe("scripts/test-count.ts", () => {
     expect(reports.map((x) => x.name)).toEqual(["tests-1-of-1.json"]);
     expect([...reports[0]!.statuses].sort()).toEqual(["passed", "skipped", "todo"]);
     expect(countProblems(reports, 1)).toEqual({ ran: 1, problems: [] });
-  }, 60_000);
+  });
 
   test("CI's aggregate check fails on the count alone", () => {
     const dir = tempDir("test-count-ci-");
@@ -75,7 +75,7 @@ describe("scripts/test-count.ts", () => {
     expect(enough.status, "the simulation's summaries are missing").toBe(1);
     const local = run("false");
     expect(local.stderr + local.stdout).not.toMatch(/floor/);
-  }, 30_000);
+  });
 
   test(`${FLOOR} holds a whole number above 0`, () => {
     const raw = readFileSync(join(ROOT, FLOOR), "utf8");

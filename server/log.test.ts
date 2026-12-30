@@ -260,7 +260,7 @@ test("cleaning takes time in proportion to the length", () => {
   ] as const) {
     expect(best(text), name).toBeLessThanOrEqual(50 * best(filled("word ", text.length)));
   }
-}, 60_000);
+});
 
 test("the place loses its query, its fragment and a token, and is cut, in the entry and in the fixed line", () => {
   const token = `ghp_${"t".repeat(40)}`;

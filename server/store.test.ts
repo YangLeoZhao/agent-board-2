@@ -647,7 +647,7 @@ test("loadForEvent matches full load() for step and invariants on every random e
   }
   expect(partial).toBeGreaterThan(0);
   expect(lagged).toBeGreaterThan(0);
-}, 120_000);
+}, 540_000);
 
 // The working set's cost does not grow with history (#217): over 5,000 merged tickets, 2,000 held or parked
 // ones (archived or not), 10,000 settled

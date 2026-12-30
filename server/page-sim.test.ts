@@ -8,11 +8,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
-import { afterAll, expect, onTestFinished, test as vitest, vi } from "vitest";
+import { afterAll, expect, onTestFinished, test as vitest } from "vitest";
 import { runSeed, type SimStepHandle } from "./sim/world.ts";
 import { launchBrowser } from "./test/browser.ts";
-
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 const HTML = readFileSync(new URL("./page/index.html", import.meta.url), "utf8");
 const SCRIPT = readFileSync(new URL("./page/page.js", import.meta.url), "utf8");
