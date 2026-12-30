@@ -122,7 +122,7 @@ describe("ticketHistory", () => {
         { kind: "build", ...push, step: null, outcome: "pushed", head, note: null },
         { kind: "review", at: seatAt, job: seatJob, runner: w.instinct, step: null, by: "instinct", verdict: "changes", head, findings: [outsideFinding] },
         { kind: "build", ...nothing, step: null, outcome: "no-change", head: null, note: "nothing to change: the outside finding is about code this ticket does not touch" },
-        { kind: "review", ...silent, step: "model", by: "factory", verdict: null, head, findings: [] },
+        { kind: "review", ...silent, step: "model", by: "factory", verdict: null, head, findings: [], note: "model: review.json is invalid" },
         { kind: "review", ...changes, step: null, by: "factory", verdict: "changes", head, findings: [finding] },
         { kind: "build", ...failed, step: "model", outcome: "failed", head: null, note: `${session}\n\nI got halfway` },
       ],
