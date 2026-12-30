@@ -3,12 +3,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, expect, onTestFinished, test as vitest, vi } from "vitest";
+import { afterAll, expect, onTestFinished, test as vitest } from "vitest";
 import { ownerAuth } from "./test/access.ts";
 import { launchBrowser } from "./test/browser.ts";
 import { startWorker } from "./test/workerd.ts";
-
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 const tmp = mkdtempSync(join(tmpdir(), "board-test-"));
 const browser = await launchBrowser();

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Miniflare } from "miniflare";
 import type { Browser, BrowserContext, Locator, Page, Request } from "playwright-core";
-import { afterAll, beforeEach, expect, onTestFinished, test as vitest, vi } from "vitest";
+import { afterAll, beforeEach, expect, onTestFinished, test as vitest } from "vitest";
 import { specHash } from "../core/step.ts";
 import { holdsToken } from "../runner/account.ts";
 import { fp, sha } from "../core/test/fixture.ts";
@@ -19,8 +19,6 @@ import { CLAIMS, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts"
 import { ciSet, launchBrowser } from "./test/browser.ts";
 import { ROOT, startWorker } from "./test/workerd.ts";
 import { ENV, gate } from "./test/world.ts";
-
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 const NOW = 4_102_444_800_000; // 2100: the object's alarm never fires during the test
 

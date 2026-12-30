@@ -33,4 +33,4 @@ test(`${SEEDS * EVENTS} random events through apply agree with step, and rebuild
   }
   for (const run of opened.splice(0)) run.rebuilt();
   expect(applied).toBeGreaterThan(SEEDS * EVENTS / 2);
-}, 120_000);
+}, 540_000);

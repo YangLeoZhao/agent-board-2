@@ -101,7 +101,7 @@ test("the undo shows its loss, then the way back can be taken once more", async 
   expect(again.status, again.out + again.err).toBe(0);
   expect(await b.status()).toMatchObject({ commit: OLD, migration: point.migration, last_seq: point.seq });
   expect(posts(b)).toHaveLength(3);
-}, 20_000);
+});
 
 test.each([false, true])("a stop between the two, then the next run (undo: %s)", async (undo) => {
   const { b, phrase } = await rollout();
@@ -120,7 +120,7 @@ test.each([false, true])("a stop between the two, then the next run (undo: %s)",
   expect(deploys(b)).toEqual(undo ? [`BUILD_COMMIT:${OLD}`, `BUILD_COMMIT:${NEW}`] : [`BUILD_COMMIT:${OLD}`]);
   expect(await b.status()).toMatchObject({ commit: undo ? NEW : OLD, halted: true, too_new: false });
   expect(posts(b)).toHaveLength(undo ? 1 : 2);
-}, 20_000);
+});
 
 test("a lost answer: the log says it went back", async () => {
   const { b, point, phrase } = await rollout();
@@ -169,7 +169,7 @@ test("a job still with a runner: wait for its lease before the database goes bac
   expect(r.status, r.out + r.err).toBe(0);
   expect(expired).toBe(true);
   expect(posts(b)).toHaveLength(1);
-}, 20_000);
+});
 
 test("a dead newer Worker: the older one first, then the database question on the same input", async () => {
   const { b, point, phrase } = await rollout();
@@ -192,7 +192,7 @@ test("a dead newer Worker: the older one first, then the database question on th
   const yes = await other.b.run({ input: `${DEAD}\n${other.phrase}` });
   expect(yes.status, yes.out + yes.err).toBe(0);
   expect(yes.out.indexOf(`Type "${DEAD}"`)).toBeLessThan(yes.out.indexOf(`Type "${other.phrase}"`));
-}, 20_000);
+});
 
 test("a dead Worker whose database stays still has an undo", async () => {
   const { b } = await rollout(false);
@@ -269,7 +269,7 @@ test.each([false, true])("a dead Worker's way back that did not arrive, then onc
   expect(deploys(b)).toEqual([`BUILD_COMMIT:${OLD}`, `BUILD_COMMIT:${OLD}`, `BUILD_COMMIT:${NEW}`]);
   expect(await b.status()).toMatchObject({ commit: NEW, halted: true, migration: newer.migration, last_seq: newer.last_seq });
   expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "on the newer Worker" }]);
-}, 20_000);
+});
 
 test("Wrangler is asked before the question: a Worker that answers after it is not replaced", async () => {
   const { b } = await rollout();
@@ -310,7 +310,7 @@ test("and the factory ran: nothing is forgotten without --without-undo", async (
   expect(await b.status()).toMatchObject({ commit: OLD, last_seq: point.seq, halted: true });
   expect(posts(b)).toHaveLength(1);
   expect(deploys(b)).toHaveLength(1);
-}, 20_000);
+});
 
 test("it stays, unless --database; an earlier way back is not repeated", async () => {
   const { b, point, phrase } = await rollout(false);
@@ -362,7 +362,7 @@ test("past a fresh start, and its undo", async () => {
   const undo = await b.run({ args: ["--undo"], input: `go back to seq ${newer.last_seq}` });
   expect(undo.status, undo.out + undo.err).toBe(0);
   expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "after fresh start" }]);
-}, 20_000);
+});
 
 test("--database past a fresh start saves a new undo after a code-only rollback", async () => {
   const { b, point, phrase } = await rollout(false, async (b) => ticket(b, "before the rollout"));
@@ -386,7 +386,7 @@ test("--database past a fresh start saves a new undo after a code-only rollback"
   const undo = await b.run({ args: ["--undo"], input: `go back to seq ${live.last_seq}` });
   expect(undo.status, undo.out + undo.err).toBe(0);
   expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "after the fresh start" }]);
-}, 20_000);
+});
 
 test.each([true, false])("an undo that stopped, then the way back: its undo stays (changed database: %s)", async (changed) => {
   const { b, point, phrase } = await rollout(changed);
@@ -429,7 +429,7 @@ test.each([true, false])("an undo that stopped, then the way back: its undo stay
   expect(undo.status, undo.out + undo.err).toBe(0);
   expect(await b.status()).toMatchObject({ commit: NEW, migration: newer.migration, last_seq: newer.last_seq, halted: true });
   expect(b.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "before rollback" }]);
-}, 20_000);
+});
 
 test("an undo that the log still holds is saved anew", async () => {
   const { b, phrase } = await rollout();

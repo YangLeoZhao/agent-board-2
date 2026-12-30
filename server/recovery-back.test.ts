@@ -69,7 +69,7 @@ async function halted(p: Platform): Promise<any> {
 }
 
 describe("POST /factory/recovery", () => {
-  test("of a factory that ran: the newer build records a ticket, the older finds the database too new and goes back, halted; its undo is refused", { timeout: 20_000 }, async () => {
+  test("of a factory that ran: the newer build records a ticket, the older finds the database too new and goes back, halted; its undo is refused", async () => {
     const p = platform({ commit: OLD });
     const before = await halted(p);
 
@@ -97,7 +97,7 @@ describe("POST /factory/recovery", () => {
     expect((await get(p)).body).toMatchObject({ too_new: false, migration: LATEST_MIGRATION, last_seq: before.last_seq });
   });
 
-  test("of a factory halted: the undo is a point, and gives the later database again", { timeout: 20_000 }, async () => {
+  test("of a factory halted: the undo is a point, and gives the later database again", async () => {
     const p = platform({ commit: OLD });
     const before = await halted(p);
     expect((await post(p, "/factory/resume")).status).toBe(200);
@@ -368,7 +368,7 @@ describe("POST /factory/recovery and the backups", () => {
   test.each([
     ["at the bucket's root", false],
     ["under a fresh start's prefix", true],
-  ])("left as it was, %s: the next backups go to the new place, and the older one restores the ticket that was forgotten", { timeout: 20_000 }, async (_, fresh) => {
+  ])("left as it was, %s: the next backups go to the new place, and the older one restores the ticket that was forgotten", async (_, fresh) => {
     const bucket = new MemoryBucket();
     const p = platform({ commit: OLD }, bucket);
     let prefix = "";
@@ -390,7 +390,7 @@ describe("POST /factory/recovery and the backups", () => {
     expect(count(p, "tickets")).toBe(0);
   });
 
-  test("to before a fresh start, then a fresh start, then back once more: the backups go on, and the answers give the whole path", { timeout: 30_000 }, async () => {
+  test("to before a fresh start, then a fresh start, then back once more: the backups go on, and the answers give the whole path", async () => {
     const bucket = new MemoryBucket();
     const p = platform({ commit: OLD }, bucket);
     const s = await ahead(p, bucket, ""); // the older history's own backup, ahead of the point
@@ -415,7 +415,7 @@ describe("POST /factory/recovery and the backups", () => {
     expect(manifestAt(bucket, first).seq).toBeGreaterThan(0);
   });
 
-  test("3,000 more chunks, and one call to the bucket", { timeout: 20_000 }, async () => {
+  test("3,000 more chunks, and one call to the bucket", async () => {
     const bucket = new MemoryBucket();
     const p = platform({ commit: OLD }, bucket);
     const s = await ahead(p, bucket, "");
@@ -529,7 +529,7 @@ describe("in workerd", () => {
     auth = await ownerAuth(async () => keys);
   });
 
-  test("the bookmark is the platform's; it cannot restore one here, so going back is refused and the factory goes on", { timeout: 60_000 }, async () => {
+  test("the bookmark is the platform's; it cannot restore one here, so going back is refused and the factory goes on", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "recovery-back-test-"));
     try {
       const mf = startWorker({ now: 4_102_444_800_000, auth, keys, tmp, commit: OLD });

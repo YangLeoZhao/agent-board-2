@@ -93,7 +93,7 @@ test("names the tickets merged since, what is built again, what is gone and the 
   ]);
   expect(b.platform.rows("SELECT id, enabled FROM runners")).toEqual([{ id: 1, enabled: 0 }]);
   expect(await b.status()).toMatchObject({ halted: true });
-}, 20_000);
+});
 
 test("the list comes again, and says first when git cannot say what was merged", async () => {
   const { b, point, phrase } = await since();
@@ -115,7 +115,7 @@ test("the list comes again, and says first when git cannot say what was merged",
   // The rest is the first run's: what git says changes nothing else.
   expect(list.slice(2).filter((l) => !gone(l))).toEqual(listOf(first.out).slice(1).filter((l) => !gone(l) && !merged(l)));
   expect(list.at(-1)).toBe(LAST);
-}, 20_000);
+});
 
 test("a read of the list that fails once is made again; one that keeps failing leaves the rollback complete", async () => {
   const { b, phrase } = await since();
@@ -138,7 +138,7 @@ test("a read of the list that fails once is made again; one that keeps failing l
   expect(again.out).not.toContain("Before you resume:");
   expect(again.out).toMatch(/The list of what to do by hand before you resume could not be made \(POST \/factory\/sql answered HTTP 500\); the rollback itself is complete: run rollback again to see the list\.\nRollback complete: /);
   expect(await b.status()).toMatchObject({ halted: true });
-}, 20_000);
+});
 
 test("an undo saved by the release before still reads, and the list says it names no ticket or key", async () => {
   const { b, phrase } = await since();
@@ -166,7 +166,7 @@ test("an undo saved by the release before still reads, and the list says it name
   const undone = await b.run({ args: ["--undo"], input: `go back to seq ${(older as { seq: number }).seq}` });
   expect(undone.status, undone.out + undone.err).toBe(0);
   expect(undone.out).toContain("Undo complete");
-}, 20_000);
+});
 
 test("a way back that leaves the database keeps in its undo the tickets with an event since its base, and lists nothing", async () => {
   const { b } = await since(false);
@@ -179,7 +179,7 @@ test("a way back that leaves the database keeps in its undo the tickets with an 
   expect(readUndo(undoFile(b.file))).toMatchObject({
     database: false, tickets: [3, 4, 5, 6], runners: [{ id: 1, name: "old", enabled: false }, { id: 2, name: "new", enabled: true }],
   });
-}, 20_000);
+});
 
 test("an undo that stopped, then the way back", async () => {
   const { b, phrase } = await since();
@@ -202,7 +202,7 @@ test("an undo that stopped, then the way back", async () => {
   expect(readUndo(undoFile(b.file))).toMatchObject({
     seq: saved.seq, tickets: [1, 3, 4, 5, 6], runners: [{ id: 1, name: "old", enabled: false }, { id: 2, name: "new", enabled: true }],
   });
-}, 20_000);
+});
 
 test("a number or a key's id given again", async () => {
   const { b, phrase } = await since();
@@ -238,7 +238,7 @@ test("a number or a key's id given again", async () => {
     LAST,
   ]);
   expect(list.filter((l) => /T5|T6|newer|runner-disable 2/.test(l))).toEqual([]);
-}, 20_000);
+});
 
 test("a ticket whose pull request was open at the point", async () => {
   const b = new Back();
@@ -260,4 +260,4 @@ test("a ticket whose pull request was open at the point", async () => {
   expect(readUndo(undoFile(b.file))).toMatchObject({ tickets: [t] });
   expect(b.platform.rows("SELECT phase, pr FROM tickets WHERE id = ?", t)).toEqual([{ phase: "build", pr: "open" }]);
   expect(listOf(r.out)).toEqual(["Before you resume:", LAST]);
-}, 20_000);
+});

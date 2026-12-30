@@ -392,7 +392,7 @@ describe("the object in workerd", () => {
     expect(r.alarm).toBe(r.now + 15_000);
   });
 
-  test("an alarm whose work throws rejects, after setting its next alarm, and prints what it threw once", { timeout: 30_000 }, async () => {
+  test("an alarm whose work throws rejects, after setting its next alarm, and prints what it threw once", async () => {
     const before = stderr.length;
     await exec("ALTER TABLE runners RENAME TO runners_gone"); // the fault conditions read runners: that step throws
     const now = await call({ op: "tick", ms: 1000 });
@@ -400,7 +400,7 @@ describe("the object in workerd", () => {
     await exec("ALTER TABLE runners_gone RENAME TO runners");
     expect(r).toEqual({ error: "factory: work failed", alarm: now + 15_000 });
     const printed = () => stderr.slice(before).split("no such table").length - 1;
-    await expect.poll(printed, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(printed).toBeGreaterThan(0);
     expect(printed()).toBe(1);
   });
 

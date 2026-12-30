@@ -125,7 +125,7 @@ async function run(s: Stand): Promise<{ ok: boolean; out: string; err: string }>
 
 const left = (): string[] => readdirSync(tmp).filter((n) => n.startsWith("drill-"));
 
-test("passes", { timeout: 60_000 }, async () => {
+test("passes", async () => {
   const s = await stand();
   route({ [DRILL_HOST]: s.served.url });
   const r = await run(s);
@@ -154,7 +154,7 @@ test("passes", { timeout: 60_000 }, async () => {
   expect(kinds.indexOf("Halted", resumed)).toBeGreaterThan(resumed);
 });
 
-test("a platform that does not go back: it stops, and leaves its Worker", { timeout: 30_000 }, async () => {
+test("a platform that does not go back: it stops, and leaves its Worker", async () => {
   const s = await stand();
   s.platform.forgetRestores = true;
   route({ [DRILL_HOST]: s.served.url });
@@ -169,7 +169,7 @@ test("a platform that does not go back: it stops, and leaves its Worker", { time
   expect(existsSync(join(tmp, left()[0]!, "token"))).toBe(true);
 });
 
-test("an address that does not answer with the drill's own commit: no command is sent", { timeout: 30_000 }, async () => {
+test("an address that does not answer with the drill's own commit: no command is sent", async () => {
   const s = await stand();
   s.ignoreCommit = true;
   route({ [DRILL_HOST]: s.served.url });
@@ -182,7 +182,7 @@ test("an address that does not answer with the drill's own commit: no command is
   expect(s.deploys).toHaveLength(1);
 });
 
-test("an address of another Worker: nothing is sent to it", { timeout: 30_000 }, async () => {
+test("an address of another Worker: nothing is sent to it", async () => {
   const s = await stand();
   s.address = `https://${LIVE_HOST}`;
   const other = new Platform({ commit: "e".repeat(40) });
@@ -197,7 +197,7 @@ test("an address of another Worker: nothing is sent to it", { timeout: 30_000 },
   expect(s.requests).toEqual([]);
 });
 
-test("a database left by an earlier drill: it stops before any command", { timeout: 30_000 }, async () => {
+test("a database left by an earlier drill: it stops before any command", async () => {
   const s = await stand();
   const earlier = await s.platform.fetch(new Request("http://factory/tickets", {
     method: "POST", body: JSON.stringify({ title: "an earlier drill's", body: "b" }),
@@ -213,7 +213,7 @@ test("a database left by an earlier drill: it stops before any command", { timeo
   expect(s.platform.rows("SELECT title FROM tickets")).toEqual([{ title: "an earlier drill's" }]);
 });
 
-test.each([null, "e".repeat(40)])("Wrangler names %s as deployed: the dead Worker is not replaced", { timeout: 30_000 }, async (named) => {
+test.each([null, "e".repeat(40)])("Wrangler names %s as deployed: the dead Worker is not replaced", async (named) => {
   const s = await stand();
   s.named = named;
   route({ [DRILL_HOST]: s.served.url });
@@ -236,7 +236,7 @@ test("its configuration is the live one cut down", () => {
   expect(() => drillToml(LIVE.replace(/\[\[durable_objects\.bindings\]\][^[]*/, ""))).toThrow("no date, flags, Text rule, object");
 });
 
-test("its Worker, in workerd: the older code, the newer, the older again, each with a point; and dead", { timeout: 120_000 }, async () => {
+test("its Worker, in workerd: the older code, the newer, the older again, each with a point; and dead", async () => {
   const dir = mkdtempSync(join(tmp, "workerd-"));
   const persist = join(dir, "objects");
   const cut = parseToml(drillToml(LIVE));

@@ -157,7 +157,7 @@ describe("scripts/old-tests.ts", () => {
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
     expect(r.out).toContain(DECLARE);
-  }, 60_000);
+  });
 
   test("the same, declared in a commit message: exit 0", () => {
     const repo = makeScratchRepo();
@@ -168,7 +168,7 @@ describe("scripts/old-tests.ts", () => {
     expect(r.status).toBe(0);
     expect(r.out).toContain("old-tests: src/a.test.ts: declared, left out");
     expect(r.out).not.toContain(DECLARE);
-  }, 60_000);
+  });
 
   test("a declaration names the path exactly, not a prefix of it", () => {
     const repo = makeScratchRepo();
@@ -178,7 +178,7 @@ describe("scripts/old-tests.ts", () => {
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
-  }, 60_000);
+  });
 
   test("the same with --report: exit 0, and the file is still named", () => {
     const repo = makeScratchRepo();
@@ -188,7 +188,7 @@ describe("scripts/old-tests.ts", () => {
     const r = run(repo, ["--report"]);
     expect(r.status).toBe(0);
     expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right (--report: not counted)");
-  }, 60_000);
+  });
 
   test("code broken and the test file deleted: exit 1", () => {
     const repo = makeScratchRepo();
@@ -198,7 +198,7 @@ describe("scripts/old-tests.ts", () => {
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
-  }, 60_000);
+  });
 
   test("the test file deleted and the code sound: exit 0", () => {
     const repo = makeScratchRepo();
@@ -208,7 +208,7 @@ describe("scripts/old-tests.ts", () => {
     expect(r.status).toBe(0);
     expect(r.out).toContain("1 old versions to run");
     expect(r.out).not.toContain(DECLARE);
-  }, 60_000);
+  });
 
   test("a test.skip added to an existing file: exit 1, and with --report exit 0 and still named", () => {
     const repo = makeScratchRepo();
@@ -221,7 +221,7 @@ describe("scripts/old-tests.ts", () => {
     expect(report.status).toBe(0);
     expect(report.out).toContain("old-tests: src/a.test.ts: turns off 1 more tests");
     expect(report.out).toContain("(--report: not counted)");
-  }, 60_000);
+  });
 
   test("a test.todo in a new file: exit 1", () => {
     const repo = makeScratchRepo();
@@ -230,7 +230,7 @@ describe("scripts/old-tests.ts", () => {
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/b.test.ts: turns off 1 more tests");
-  }, 60_000);
+  });
 
   test("a .skip( in a comment and in a string does not count: exit 0", () => {
     const repo = makeScratchRepo();
@@ -239,7 +239,7 @@ describe("scripts/old-tests.ts", () => {
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(r.out).not.toContain(DECLARE);
-  }, 60_000);
+  });
 
   test("skips already in the old version are not counted again: exit 0", () => {
     const repo = makeScratchRepo({ "src/a.test.ts": TEST_A(1, 'test.skip("off", () => {});\n') });
@@ -248,7 +248,7 @@ describe("scripts/old-tests.ts", () => {
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(r.out).not.toContain(DECLARE);
-  }, 60_000);
+  });
 
   // Each turns "a is right" off in a way the text search does not see; only the count of tests run does.
   const ALIAS = (line: string) => `import { expect, test as vitest } from "vitest";
@@ -276,7 +276,7 @@ test("a is right", () => {
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: fewer of its tests ran: 1 in its old version, 0 now (no longer run: a is right)");
     expect(r.out).not.toContain("turns off");
-  }, 60_000);
+  });
 
   test("fewer tests run, declared in a commit message: exit 0", () => {
     const repo = makeScratchRepo();
@@ -285,7 +285,7 @@ test("a is right", () => {
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(r.out).not.toContain("fewer of its tests ran");
-  }, 60_000);
+  });
 
   test("a test turned off and a trivial one added: exit 1, the test is named", () => {
     const repo = makeScratchRepo();
@@ -294,7 +294,7 @@ test("a is right", () => {
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: tests of its old version no longer run: a is right");
-  }, 60_000);
+  });
 
   test("one of two tests of the same name turned off and a trivial one added: exit 1", () => {
     const twice = TEST_A(1, 'test("a is right", () => {});\n');
@@ -304,7 +304,7 @@ test("a is right", () => {
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: tests of its old version no longer run: a is right");
-  }, 60_000);
+  });
 
   test("a test file moved with a test turned off: exit 1, the new path is named", () => {
     const repo = makeScratchRepo();
@@ -314,7 +314,7 @@ test("a is right", () => {
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/c.test.ts: fewer of its tests ran: 1 in its old version, 0 now (no longer run: a is right)");
-  }, 60_000);
+  });
 
   test("a test turned off and two trivial ones added, so that more tests run: exit 1, the test is named", () => {
     const repo = makeScratchRepo();
@@ -323,7 +323,7 @@ test("a is right", () => {
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: tests of its old version no longer run: a is right");
-  }, 60_000);
+  });
 
   // Declaring the old path leaves the deleted file out, and the new one alone is never compared.
   test("a test file moved with a test turned off, only the old path declared: exit 0", () => {
@@ -336,7 +336,7 @@ test("a is right", () => {
     expect(r.out).toContain("old-tests: src/a.test.ts: declared, left out");
     expect(r.out).toContain("0 old versions to run");
     expect(r.out).not.toContain(DECLARE);
-  }, 60_000);
+  });
 
   test("a test file moved and unchanged: exit 0", () => {
     const repo = makeScratchRepo();
@@ -345,7 +345,7 @@ test("a is right", () => {
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(r.out).not.toContain(DECLARE);
-  }, 60_000);
+  });
 
   test("a test file moved with a test turned off, the new path declared: exit 0", () => {
     const repo = makeScratchRepo();
@@ -355,7 +355,7 @@ test("a is right", () => {
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(r.out).not.toContain(DECLARE);
-  }, 60_000);
+  });
 
   test("a new version that ends vitest before its report: exit 1", () => {
     const repo = makeScratchRepo();
@@ -364,7 +364,7 @@ test("a is right", () => {
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("left no report of the new versions");
-  }, 60_000);
+  });
 
   test("started through a symbolic link to the checkout: it still runs, exit 1", () => {
     const repo = makeScratchRepo();
@@ -376,7 +376,7 @@ test("a is right", () => {
     const r = run(repo, [], "main", { script: join(link, "scripts", "old-tests.ts") });
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
-  }, 60_000);
+  });
 
   test("with GITHUB_ACTIONS=true a finding is an annotation on its file", () => {
     const repo = makeScratchRepo();
@@ -389,7 +389,7 @@ test("a is right", () => {
     const report = run(repo, ["--report"], "main", { actions: "true" });
     expect(report.status).toBe(0);
     expect(report.out).toContain("\n::warning file=src/a.test.ts::src/a.test.ts: its old version fails: a is right\n");
-  }, 60_000);
+  });
 
   test("a path with a comma and a colon is escaped in the annotation's file", () => {
     const repo = makeScratchRepo();
@@ -398,7 +398,7 @@ test("a is right", () => {
     const r = run(repo, [], "main", { actions: "true" });
     expect(r.status).toBe(1);
     expect(r.out).toContain("\n::error file=src/b%2Cc%3Ad.test.ts::src/b,c:d.test.ts: turns off 1 more tests");
-  }, 60_000);
+  });
 
   test("an error of the script's own: exit 2", () => {
     const repo = makeScratchRepo();
@@ -421,7 +421,7 @@ process.exit(1);
     expect(r.stderr).toContain("TypeError");
     expect(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
     expect(readdirSync(tmp)).toEqual([]);
-  }, 60_000);
+  });
 
   test("an old version that does not load is named: exit 1", () => {
     const repo = makeScratchRepo();
@@ -432,7 +432,7 @@ process.exit(1);
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: its old version did not load: ");
-  }, 60_000);
+  });
 
   test("an old version vitest does not run is named: exit 1", () => {
     const repo = makeScratchRepo({ "src/b.test.ts": TEST_A(1) });
@@ -444,7 +444,7 @@ process.exit(1);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/b.test.ts: its old version did not run");
     expect(r.out).not.toContain("old-tests: src/a.test.ts:");
-  }, 60_000);
+  });
 
   test("vitest leaving no report is a failed old version: exit 1", () => {
     const repo = makeScratchRepo();
@@ -454,7 +454,7 @@ process.exit(1);
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: vitest exited 1 and left no report of the old versions");
-  }, 60_000);
+  });
 
   test("vitest exiting non-zero with no failed file is a failed old version: exit 1", () => {
     const repo = makeScratchRepo();
@@ -467,7 +467,7 @@ process.exit(1);
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: vitest exited 1 on the old versions and named no failed file");
-  }, 60_000);
+  });
 
   test("the merge base is used, not the base itself: what main gained since does not count", () => {
     const repo = makeScratchRepo();
@@ -480,7 +480,7 @@ process.exit(1);
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(r.out).toContain("0 test files changed");
-  }, 60_000);
+  });
 
   test("a checkout that is not clean: exit 2, and the change is left as it was", () => {
     const repo = makeScratchRepo();
@@ -489,7 +489,7 @@ process.exit(1);
     expect(r.status).toBe(2);
     expect(r.stderr).toContain("old-tests: the checkout is not clean");
     expect(readFileSync(join(repo, "src", "a.ts"), "utf8")).toBe("export const a = 2;\n");
-  }, 60_000);
+  });
 
   test("no merge base: exit 2 with a one-line message, also with --report", () => {
     const repo = makeScratchRepo();
@@ -501,7 +501,7 @@ process.exit(1);
       expect(r.status).toBe(2);
       expect(r.out.trim()).toBe("old-tests: no merge base of other and HEAD");
     }
-  }, 60_000);
+  });
 
   test("a test file that does not parse: exit 2 with a one-line message", () => {
     const repo = makeScratchRepo();
@@ -510,7 +510,7 @@ process.exit(1);
     const r = run(repo);
     expect(r.status).toBe(2);
     expect(r.out).toMatch(/^old-tests: src\/a\.test\.ts at HEAD does not parse: .+\n$/);
-  }, 60_000);
+  });
 
   test("a test file that does not parse: the message has the parser's reason", () => {
     const repo = makeScratchRepo();
@@ -519,7 +519,7 @@ process.exit(1);
     const r = run(repo);
     expect(r.status).toBe(2);
     expect(r.out).toContain("does not parse: Parse failed with 1 error: Expected `)`");
-  }, 60_000);
+  });
 
   test("a checkout whose path holds a space: the old version still runs", () => {
     const repo = makeScratchRepo({}, "old tests ");
@@ -529,7 +529,7 @@ process.exit(1);
     const r = run(repo);
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
-  }, 60_000);
+  });
 
   test("files the old and new versions write stay out of the checkout", () => {
     const writes = TEST_A(1, `import { mkdirSync, writeFileSync } from "node:fs";
@@ -543,7 +543,7 @@ writeFileSync(new URL("./__snapshots__/written.txt", import.meta.url), "x");
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(r.out).toContain("1 old versions to run");
-  }, 60_000);
+  });
 
   test("a deleted test whose path is now a directory is named, and the others still run", () => {
     const repo = makeScratchRepo({ "src/x.test.ts": TEST_A(1) });
@@ -556,7 +556,7 @@ writeFileSync(new URL("./__snapshots__/written.txt", import.meta.url), "x");
     expect(r.status).toBe(1);
     expect(r.out).toContain("old-tests: src/x.test.ts: its old version could not be put in place: src/x.test.ts is now a directory");
     expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
-  }, 60_000);
+  });
 
   test("a test directory replaced by a link to a directory outside: nothing is written through it", () => {
     const outside = tempDir("old-tests-outside-");
@@ -570,7 +570,7 @@ writeFileSync(new URL("./__snapshots__/written.txt", import.meta.url), "x");
     expect(r.out).toContain("old-tests: src/t/a.test.ts: its old version could not be put in place: src/t is now a symbolic link");
     expect(readdirSync(outside)).toEqual(["a.test.ts"]);
     expect(readFileSync(join(outside, "a.test.ts"), "utf8")).toBe("outside\n");
-  }, 60_000);
+  });
 
   test("a file the old and new versions write directly in node_modules stays out of the checkout's", () => {
     const name = `old-tests-written-${process.pid}`;
@@ -589,7 +589,7 @@ writeFileSync(new URL("../node_modules/${name}", import.meta.url), "x");
       // The scratch repository's node_modules is a link to this one's.
       rmSync(join(ROOT, "node_modules", name), { force: true });
     }
-  }, 60_000);
+  });
 
   // .bin and each @scope are directories of the worktree's own, so neither a file added to them nor
   // an npm install there reaches the checkout's; other dot entries are left out.
@@ -619,7 +619,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     expect(existsSync(join(modules, "@own", "pkg", "index.js"))).toBe(true);
     expect(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
     expect(readdirSync(tmp)).toEqual([]);
-  }, 60_000);
+  });
 
   test("a worktree of a run still alive is left alone", () => {
     const repo = makeScratchRepo();
@@ -633,7 +633,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     } finally {
       git(repo, "worktree", "remove", "--force", "--force", dir);
     }
-  }, 60_000);
+  });
 
   test("a worktree of a dead run the next one runs inside is left alone", () => {
     const repo = makeScratchRepo();
@@ -648,7 +648,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     } finally {
       git(repo, "worktree", "remove", "--force", "--force", dir);
     }
-  }, 60_000);
+  });
 
   test("the directories of two dead runs are both removed by one run", () => {
     const repo = makeScratchRepo();
@@ -659,7 +659,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     const r = run(repo);
     expect(r.status).toBe(0);
     for (const d of dirs) expect(existsSync(dirname(d))).toBe(false);
-  }, 60_000);
+  });
 
   test("worktrees not named as a dead run's are left alone", () => {
     const repo = makeScratchRepo();
@@ -679,7 +679,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     } finally {
       for (const d of dirs) git(repo, "worktree", "remove", "--force", "--force", d);
     }
-  }, 60_000);
+  });
 
   test("a vitest a dead run recorded is not ended when its start time differs", async () => {
     const repo = makeScratchRepo();
@@ -699,7 +699,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     } finally {
       other.kill("SIGKILL");
     }
-  }, 60_000);
+  });
 
   test("a vitest a dead run recorded is ended with its whole process group", async () => {
     const repo = makeScratchRepo();
@@ -716,7 +716,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     } finally {
       g.end();
     }
-  }, 60_000);
+  });
 
   test("a vitest record with an empty start time ends nothing", async () => {
     const repo = makeScratchRepo();
@@ -731,7 +731,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     } finally {
       g.end();
     }
-  }, 60_000);
+  });
 
   test("a dead run's directory that cannot be removed is named, and its worktree kept for the next run", () => {
     const repo = makeScratchRepo();
@@ -748,7 +748,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(existsSync(dir)).toBe(false);
-  }, 60_000);
+  });
 
   test("a dead run's directory that cannot be removed does not keep the others from being removed", () => {
     const repo = makeScratchRepo();
@@ -768,7 +768,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     expect(existsSync(other)).toBe(false);
     expect(run(repo).status).toBe(0);
     expect(existsSync(kept)).toBe(false);
-  }, 60_000);
+  });
 
   test("a vitest record that names process 1 ends nothing; one that names a live vitest ends its group with SIGKILL", async () => {
     const init = startOf(1);
@@ -785,7 +785,7 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     } finally {
       g.end();
     }
-  }, 60_000);
+  });
 
   test("a run killed by SIGKILL: the next one ends the vitest it left", async () => {
     const outside = tempDir("old-tests-mark-");
@@ -823,7 +823,7 @@ test("writes", async () => {
       child.kill("SIGKILL");
       if (existsSync(pidFile)) try { process.kill(-Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
     }
-  }, 60_000);
+  });
 
   test.each([false, true])("a run killed by SIGKILL is cleaned up by the next one (its directory removed by hand: %s)", async (byHand) => {
     const mark = join(tempDir("old-tests-mark-"), "pid");
@@ -859,7 +859,7 @@ test("waits", async () => {
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(readdirSync(tmp)).toEqual([]);
-  }, 60_000);
+  });
 
   test.each([["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]] as const)("%s while an old test runs: it stops and leaves nothing behind", async (signal, code) => {
     const outside = tempDir("old-tests-mark-");
@@ -889,5 +889,5 @@ test("waits", async () => {
       try { process.kill(worker, 0); await new Promise((r) => setTimeout(r, 100)); } catch { alive = false; }
     }
     expect(alive).toBe(false);
-  }, 60_000);
+  });
 });

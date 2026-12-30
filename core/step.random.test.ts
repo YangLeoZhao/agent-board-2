@@ -417,7 +417,7 @@ describe("step on random events", () => {
       const over = ["dropped veto", "dropped timeout", "dropped park-over", "dropped door-closed", "lapsed park-over", "lapsed archived", then === "retry" ? "retried null" : "superseded null"];
       expect(over.filter((x) => !ends.has(`${then} ${x}`))).toEqual([]);
     }
-  }, 120_000);
+  });
 
   test(`${SEEDS_2 * EVENTS} events with both seats, SeatsSet (T204), SeatReported and PauseSet (T282): the same checks`, () => {
     const { seen, merged, seat, paused, own, orderRefused, orderGranted } = runs(SEEDS_2, EVENTS, withBothSeats, true);
@@ -431,5 +431,5 @@ describe("step on random events", () => {
     const missing = ["SetSeats", "ReviewMoved", "NeedReview", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "Cancel", "SlotGrant", "MergeOk"].filter((a) => !seen.has(a));
     expect(missing).toEqual([]);
     expect(merged).toBeGreaterThan(0);
-  }, 60_000);
+  });
 });

@@ -488,7 +488,7 @@ describe("what a ticket expects of main", () => {
     const wrong = answers.flatMap((r, i) => (r.status === 400 && r.body.error === unseenIn("the path of entry 1").body.error ? [] : [[changed[i]!.codePointAt(1), r]]));
     expect(wrong).toEqual([]);
     expect(w.events().filter((e) => e.kind === "TicketCreated")).toHaveLength(0);
-  }, 60_000);
+  });
 
   test("letters of other scripts, an emoji, quotes, a written \\n and signs of code are taken", async () => {
     const w = await world();

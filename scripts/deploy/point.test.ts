@@ -227,7 +227,7 @@ setTimeout(() => globalThis.gc(), 700);`;
     expect(r.stdout).toBe("");
     expect(r.stderr).toBe(`recovery point not saved: GET ${RECOVERY} did not answer (The operation was aborted due to timeout)\n`);
     expect(files(r.dir)).toEqual([]);
-  }, 10_000);
+  });
 
   test("the 404 of a Worker older than recovery points, in its own words: no point, exit 0", async () => {
     const w = await fixed((_q, res) => send(res, 404, { error: "no such read" }));

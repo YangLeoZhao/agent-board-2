@@ -44,7 +44,7 @@ afterAll(async () => {
   rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
 });
 
-test("a request that throws prints one entry, with its path and frames and no credential or ticket text; a refusal prints none", { timeout: 30_000 }, async () => {
+test("a request that throws prints one entry, with its path and frames and no credential or ticket text; a refusal prints none", async () => {
   const hash = createHash("sha256").update(CREDENTIAL).digest("hex");
   expect((await send("POST", "/runners", OWNER_TOKEN, { name: "mac-1", token_hash: hash }, "add")).status).toBe(200);
   expect((await send("POST", "/tickets", OWNER_TOKEN, { title: TITLE, body: BODY }, "create")).status).toBe(200);
@@ -59,7 +59,7 @@ test("a request that throws prints one entry, with its path and frames and no cr
   // A push comes with a reading of its PR, and the stand-in's observePr rejects.
   const result = { pushed: "c".repeat(40), pr_number: 5, failed_step: null, note: null, usage: null, leak: false };
   expect((await send("POST", "/runner/report", CREDENTIAL, { job: g.job, token: g.token, result })).status).toBe(500);
-  await expect.poll(() => entries().length, { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(() => entries().length).toBeGreaterThan(0);
   expect(entries()).toEqual(["POST /runner/report: Error: not called here"]);
   expect(count(stderr, "not called here")).toBe(1);
   expect(stderr).toMatch(/^ {4}at /m);
@@ -71,11 +71,11 @@ test("a request that throws prints one entry, with its path and frames and no cr
   expect((await send("POST", "/runner/nothing", CREDENTIAL, {})).status).toBe(404);
   expect((await send("POST", "/tickets/1/approve", OWNER_TOKEN, { spec_hash: "0".repeat(64) }, "approve-other")).status).toBe(409);
   expect((await send("POST", "/runner/report", CREDENTIAL, { job: g.job, token: g.token, result })).status).toBe(500);
-  await expect.poll(() => entries().length, { timeout: 10_000 }).toBeGreaterThan(1);
+  await expect.poll(() => entries().length).toBeGreaterThan(1);
   expect(entries()).toEqual(["POST /runner/report: Error: not called here", "POST /runner/report: Error: not called here"]);
 });
 
-test("the 500 of a failed request is the error main rethrows, as miniflare renders it, and no print holds the request's body", { timeout: 30_000 }, async () => {
+test("the 500 of a failed request is the error main rethrows, as miniflare renders it, and no print holds the request's body", async () => {
   const before = stderr.length;
   const credential = "runner-log-test-credential-2";
   const note = "Note-of-the-logged-report";
@@ -94,7 +94,7 @@ test("the 500 of a failed request is the error main rethrows, as miniflare rende
   // The Worker answers nothing of its own: it rethrows, and miniflare (the platform, deployed) writes the 500.
   // Its only frame is miniflare's: nothing printed here, nor the request, reaches it.
   expect(await res.text()).toMatch(/^Error: not called here\n {4}at async Object\.fetch \(file:\/\/\S+\/node_modules\/miniflare\/dist\/src\/workers\/core\/entry\.worker\.js:\d+:\d+\)$/);
-  await expect.poll(() => count(stderr.slice(before), "not called here"), { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(() => count(stderr.slice(before), "not called here")).toBeGreaterThan(0);
   const printed = stderr.slice(before);
   expect(count(printed, "POST /runner/report: Error: not called here")).toBe(1);
   for (const part of [note, credential, "d".repeat(40), '"pushed"']) expect(printed).not.toContain(part);
@@ -202,45 +202,45 @@ describe("the deployed object's own entries", () => {
     await deployed.dispose();
   });
 
-  test("a secrets read that fails at the start is printed once, naming the binding", { timeout: 30_000 }, async () => {
+  test("a secrets read that fails at the start is printed once, naming the binding", async () => {
     expect((await deployed.dispatchFetch("http://factory/SecretsObject")).status).toBe(500);
-    await expect.poll(() => entriesOf("secrets").length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(() => entriesOf("secrets").length).toBeGreaterThan(0);
     expect(entriesOf("secrets")).toEqual(["secrets: BindingError: binding BUILDER_APP_KEY: the Secrets Store could not be read"]);
     expect(printed).not.toContain(STORE_MARK);
     expect(printed).not.toContain(PEM.split("\n")[1]);
   });
 
-  test("an object that cannot be built is printed once, naming the binding", { timeout: 30_000 }, async () => {
+  test("an object that cannot be built is printed once, naming the binding", async () => {
     expect((await deployed.dispatchFetch("http://factory/BrokenObject")).status).toBe(500);
-    await expect.poll(() => entriesOf("object").length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(() => entriesOf("object").length).toBeGreaterThan(0);
     expect(entriesOf("object")).toEqual(["object: BindingError: binding EXPORTS: missing"]);
   });
 
-  test("the alarm's background work that rejects is printed once", { timeout: 30_000 }, async () => {
+  test("the alarm's background work that rejects is printed once", async () => {
     expect(await (await deployed.dispatchFetch("http://factory/BackgroundObject")).text()).toBe("alarm run");
-    await expect.poll(() => entriesOf("background").length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(() => entriesOf("background").length).toBeGreaterThan(0);
     expect(entriesOf("background")).toEqual([`background: Error: ${BACKGROUND_MARK}`]);
     expect(count(printed, BACKGROUND_MARK)).toBe(1);
   });
 
-  test("a start that fails is printed once", { timeout: 30_000 }, async () => {
+  test("a start that fails is printed once", async () => {
     expect((await deployed.dispatchFetch("http://factory/StartObject")).status).toBe(500);
-    await expect.poll(() => entriesOf("start").length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(() => entriesOf("start").length).toBeGreaterThan(0);
     expect(entriesOf("start")).toHaveLength(1);
   });
 
-  test("a command refused while an import runs is a 503 with the reason, and prints nothing", { timeout: 30_000 }, async () => {
+  test("a command refused while an import runs is a 503 with the reason, and prints nothing", async () => {
     const before = entriesOf("background").length;
     const res = await deployed.dispatchFetch("http://factory/ImportingObject");
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: "an import is running: wait for it to end" });
     // The alarm's entry comes after any the halt would have printed, on the one stream.
     expect(await (await deployed.dispatchFetch("http://factory/BackgroundObject")).text()).toBe("alarm run");
-    await expect.poll(() => entriesOf("background").length, { timeout: 10_000 }).toBe(before + 1);
+    await expect.poll(() => entriesOf("background").length).toBe(before + 1);
     expect(entriesOf("POST /factory/halt")).toEqual([]);
   });
 
-  test("the deployed Worker throws again an error from the object it does not know", { timeout: 30_000 }, async () => {
+  test("the deployed Worker throws again an error from the object it does not know", async () => {
     expect(await (await deployed.dispatchFetch("http://factory/DeployedWorker")).text()).toBe(`threw: ${THROWN_MARK}`);
   });
 });

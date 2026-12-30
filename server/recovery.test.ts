@@ -150,7 +150,7 @@ describe("an older Worker on a newer database", () => {
 });
 
 describe("in workerd", () => {
-  test("halt, stop, add a migration to the file, start again: only /factory/recovery answers", { timeout: 60_000 }, async () => {
+  test("halt, stop, add a migration to the file, start again: only /factory/recovery answers", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "recovery-test-"));
     const persist = join(tmp, "objects");
     const now = 4_102_444_800_000; // 2100: an alarm set from the virtual clock never fires during the test

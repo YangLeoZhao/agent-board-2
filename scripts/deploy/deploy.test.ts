@@ -808,7 +808,7 @@ describe("deploy.sh rollout (#339)", () => {
       launchd?: string[]; // files in the LaunchDaemons directory step 7 reads named runners from
       sudoKeeps?: boolean; // false: the fake sudo keeps no password (timestamp_timeout=0), so it asks every time
       sudoLoses?: boolean; // the fake sudo loses its password after each successful -n -v
-      sudoHangs?: number; // the fake sudo's n-th -n -v hangs: it becomes a 20 s sleep
+      sudoHangs?: number; // the fake sudo's n-th -n -v hangs: it becomes an hour's sleep
       slowPs?: boolean; // pgrep and pkill wait 0.5 s after their work: a stop in two steps leaves time between them
       interrupt?: Promise<void>; // stdin is a pipe, and Ctrl-C is typed into it when this resolves
     } = {},
@@ -848,7 +848,7 @@ start=\${EPOCHREALTIME-}
 asked=0
 if [[ $1 != -n && ! -e "${stamp}" ]]; then asked=1; ${opts.sudoKeeps === false ? ":" : `touch "${stamp}"`}; fi
 curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" -H "x-asked: $asked" -H "x-ppid: $PPID" -H "x-start: $start" --data-raw "$*" "${url}/_test/sudo" >/dev/null
-${opts.sudoHangs ? `if [[ "$*" == "-n -v" ]]; then echo >>"${checks}"; [[ $(wc -l <"${checks}") -ne ${opts.sudoHangs} ]] || exec /bin/sleep 20; fi` : ""}
+${opts.sudoHangs ? `if [[ "$*" == "-n -v" ]]; then echo >>"${checks}"; [[ $(wc -l <"${checks}") -ne ${opts.sudoHangs} ]] || exec /bin/sleep 3600; fi` : ""}
 [[ $1 != -n || -e "${stamp}" ]] || exit 1
 ${opts.sudoLoses ? `[[ "$*" != "-n -v" ]] || rm -f "${stamp}"` : ""}
 [[ "$*" != "${opts.sudoFails ?? ""}" ]]
@@ -1318,7 +1318,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.sudo).toEqual([MAIN, DEVIN]);
       expect(state.halted).toBe(false);
     });
-  }, 20_000);
+  });
 
   ttyTest("password: a sudo that keeps none says so once, keeps nothing fresh, and step 7 asks as before", async () => {
     await withRolloutFactory(twoServices(), async (url, state, log) => {
@@ -1329,7 +1329,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.order).toEqual([...SUDO_ASK, "halt", `ask sudo ${MAIN}`, `ask sudo ${DEVIN}`]);
       expect(state.halted).toBe(false);
     });
-  }, 20_000);
+  });
 
   ttyTest("password: refused, the rollout ends before the halt and changes nothing", async () => {
     await withRolloutFactory(twoServices(), async (url, state, log) => {
@@ -1341,7 +1341,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.deploys).toBe(0);
       expect(state.halted).toBe(false);
     });
-  }, 20_000);
+  });
 
   ttyTest("password: a run after a failed install asks at its start, though halted already; one with nothing behind asks nothing", async () => {
     await withRolloutFactory(twoServices(), async (url, state, log) => {
@@ -1358,7 +1358,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(third.status).toBe(0);
       expect(log.order).toEqual([]);
     });
-  }, 20_000);
+  });
 
   ttyTest("password: a Worker that reports no commit is still halted before its deploy", async () => {
     await withRolloutFactory({ ...oneService(), commit: "" }, async (url, _state, log) => {
@@ -1366,7 +1366,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.order.slice(0, 3)).toEqual([...SUDO_ASK, "halt"]);
       expect(log.deploys).toBe(1);
     });
-  }, 20_000);
+  });
 
   ttyTest.each<[string, Partial<FakeState>, Parameters<typeof runRollout>[1], number]>([
     ["success", {}, {}, 0],
@@ -1383,7 +1383,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.order.slice(0, 2)).toEqual(SUDO_ASK);
       expect(r.loop).toBe("");
     });
-  }, 20_000);
+  });
 
   ttyTest("password: Ctrl-C while waiting for leased jobs ends the loop that keeps it fresh", async () => {
     let typed!: () => void;
@@ -1400,7 +1400,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(r.loop).toBe("");
       expect(state.halted).toBe(true);
     });
-  }, 20_000);
+  });
 
   // T231: a lost password is said once, the loop survives no SIGKILL, and step 5 survives a failed query.
   const LOST = "deploy.sh: rollout: sudo no longer keeps the password: step 7 will ask";
@@ -1446,7 +1446,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.order).toEqual([...SUDO_ASK, "halt", "sudo -n -v", `ask sudo ${MAIN}`]);
       expect(state.halted).toBe(false);
     });
-  }, 20_000);
+  });
 
   ttyTest("password: a SIGKILL to the rollout while jobs drain ends the loop that keeps it fresh", async () => {
     let killRollout = () => {};
@@ -1462,7 +1462,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(r.loop).toBe("");
       expect(state.halted).toBe(true);
     });
-  }, 20_000);
+  });
 
   ttyTest("password: the loop that keeps it fresh stops after step 7's install, saying nothing", async () => {
     await withRolloutFactory({ ...oneService() }, async (url, state, log) => {
@@ -1487,7 +1487,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(r.stdout).not.toContain("no longer keeps");
       expect(state.halted).toBe(true);
     });
-  }, 20_000);
+  });
 
   test.each<[number, boolean]>([[1, true], [4, true], [5, false]])("password: step 5 after %i failed queries for leased jobs in a row deploys: %s", async (failures, deploys) => {
     await withRolloutFactory({
@@ -1557,7 +1557,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(span).toBeGreaterThanOrEqual(700);
       expect(span).toBeLessThanOrEqual(2500);
     });
-  }, 20_000);
+  });
 
   // Reads of GET /factory: 1 preflight, 2 the check after step 5, 3 its read again before the deploy, 4 the deploy's wait,
   // 5 step 7's runner versions.
@@ -1654,7 +1654,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.deploys).toBe(1);
       expect(state.halted).toBe(false);
     });
-  }, 20_000);
+  });
 
   ttyTest("password: a refresh that hangs when step 7 is done is stopped before it can fail, saying nothing", async () => {
     let order: string[] = [];
@@ -1670,7 +1670,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(r.stdout).not.toContain("no longer keeps");
       expect(state.halted).toBe(false);
     });
-  }, 30_000);
+  });
 
   test("stops and leaves the factory halted when a config-mismatch fault is open", async () => {
     await withRolloutFactory({
@@ -1748,7 +1748,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         expect(r.stdout.indexOf("recovery point saved")).toBeLessThan(r.stdout.indexOf("deploying Worker commit"));
         expect(state.halted).toBe(false);
       });
-    }, 20_000);
+    });
 
     test("one that cannot be saved stops the rollout before the deploy, the factory halted; with --without-recovery-point it goes on", async () => {
       const dir = pointsDir();
@@ -1780,7 +1780,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         expect(log.resumes).toBe(1);
         expect(files(dir)).toEqual([]);
       });
-    }, 20_000);
+    });
 
     test("a Worker older than recovery points answers 404: there is no point, and the rollout goes on", async () => {
       const dir = pointsDir();
@@ -1797,7 +1797,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         expect(state.halted).toBe(false);
         expect(files(dir)).toEqual([]);
       });
-    }, 20_000);
+    });
 
     test("a point with an empty bookmark is none: the rollout stops before the deploy, the factory halted", async () => {
       const dir = pointsDir();
@@ -1817,7 +1817,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         expect(state.halted).toBe(true);
         expect(files(dir)).toEqual([]);
       });
-    }, 20_000);
+    });
 
     ttyTest("a rollout with --without-recovery-point that stops at step 7 names the option in the command to run again", async () => {
       const dir = pointsDir();
@@ -1852,7 +1852,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         expect(log.deploys).toBe(1);
         expect(files(dir)).toEqual(saved);
       });
-    }, 20_000);
+    });
   });
 
   test("a second run continues from where the first stopped (skips halt and deploy)", async () => {
@@ -2101,7 +2101,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.deploys).toBe(call === "halt" ? 0 : 1);
       expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
     });
-  }, 20_000);
+  });
 
   test("a halt that was taken but timed out: a rerun reads the halt, continues and resumes", async () => {
     await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: "halt", hangTaken: true, onDeploy: fullDeploy }, async (url, state, log) => {
@@ -2118,7 +2118,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.resumes).toBe(1);
       expect(state.halted).toBe(false);
     });
-  }, 20_000);
+  });
 
   test("a resume that was taken but timed out: a rerun does not halt again, verifies and finishes", async () => {
     await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: "resume", hangTaken: true, onDeploy: fullDeploy }, async (url, state, log) => {
@@ -2137,7 +2137,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.resumes).toBe(1);
       expect(state.halted).toBe(false);
     });
-  }, 20_000);
+  });
 
   // An answer without its lists is a failed read, not "none": anything but the server may answer.
   const without = (body: unknown, key: string) => {

@@ -147,11 +147,11 @@ describe("deployed as wrangler.toml binds it", () => {
     const { spec_hash } = (await owner("GET", "/tickets/1")).body.ticket;
     expect((await owner("POST", "/tickets/1/approve", { spec_hash })).status).toBe(200);
     const install = (FACTORY.vars as Record<string, string>).REVIEWER_INSTALLATION_ID;
-    await expect.poll(() => calls.find((c) => c.path === `/app/installations/${install}/access_tokens`), { timeout: 10_000 }).toBeDefined();
+    await expect.poll(() => calls.find((c) => c.path === `/app/installations/${install}/access_tokens`)).toBeDefined();
     const [h, p, s] = calls.find((c) => c.jwt !== null)!.jwt!.split(".");
     expect(JSON.parse(Buffer.from(p!, "base64url").toString()).iss).toBe((FACTORY.vars as Record<string, string>).REVIEWER_APP_ID);
     expect(createVerify("sha256").update(`${h}.${p}`).verify(createPublicKey(REVIEWER.publicKey), Buffer.from(s!, "base64url"))).toBe(true);
-    await expect.poll(() => calls.some((c) => c.path.startsWith(`/repos/${CONFIG.repo.name}/`)), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => calls.some((c) => c.path.startsWith(`/repos/${CONFIG.repo.name}/`))).toBe(true);
   });
 
   test("the health Worker reads the factory through its service binding, as the reviewer App signed with the stored key", async () => {
@@ -238,7 +238,7 @@ describe("with no Access application yet (walkthrough 3.5 not done)", () => {
 const entries = (text: string) => text.match(/^(?:[A-Z]+ \/\S*|worker|object|secrets|start|alarm|background|export): .*/gm) ?? [];
 
 describe("refused at start, by name", () => {
-  test("a binding wrangler.toml leaves out: every request is a 500 that names it, printed once", { timeout: 30_000 }, async () => {
+  test("a binding wrangler.toml leaves out: every request is a 500 that names it, printed once", async () => {
     let stderr = "";
     const mf = start(tmp, ["EXPORTS"], (t) => void (stderr += t));
     try {
@@ -248,14 +248,14 @@ describe("refused at start, by name", () => {
         expect([res.status, await res.json()]).toEqual([500, { error: "binding EXPORTS: missing" }]);
         expect([res.headers.get("cache-control"), res.headers.get("x-content-type-options")]).toEqual(["no-store", "nosniff"]);
       }
-      await expect.poll(() => entries(stderr).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(paths.length);
+      await expect.poll(() => entries(stderr).length).toBeGreaterThanOrEqual(paths.length);
       expect(entries(stderr)).toEqual(paths.map(() => "worker: BindingError: binding EXPORTS: missing"));
     } finally {
       await mf.dispose();
     }
   });
 
-  test("a stored App key that is not a key stops the object, naming the binding and not the value", { timeout: 30_000 }, async () => {
+  test("a stored App key that is not a key stops the object, naming the binding and not the value", async () => {
     let stderr = "";
     const mf = start(tmp, [], (t) => void (stderr += t));
     try {
@@ -264,7 +264,7 @@ describe("refused at start, by name", () => {
       const body = await res.text();
       expect([res.status, JSON.parse(body)]).toEqual([500, { error: "binding BUILDER_APP_KEY: the stored secret is not a PEM private key" }]);
       expect(body).not.toContain("fake-not-a-key");
-      await expect.poll(() => entries(stderr).length, { timeout: 10_000 }).toBeGreaterThan(0);
+      await expect.poll(() => entries(stderr).length).toBeGreaterThan(0);
       expect(entries(stderr).filter((e) => e.includes("binding BUILDER_APP_KEY"))).toHaveLength(1);
       expect(stderr).not.toContain("fake-not-a-key");
     } finally {
@@ -272,7 +272,7 @@ describe("refused at start, by name", () => {
     }
   });
 
-  test("a secret read that fails once at start: the next request is answered", { timeout: 60_000 }, async () => {
+  test("a secret read that fails once at start: the next request is answered", async () => {
     const entry = `
 import worker, { FactoryObject as Real } from "./server/worker.ts";
 let reads = 0;

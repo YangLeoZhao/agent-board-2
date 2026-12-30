@@ -110,7 +110,7 @@ beforeAll(() => {
   const caches = [join(ROOT, "node_modules/.vitest-cache"), join(ROOT, "node_modules/.vite")];
   cpSync(join(ROOT, "node_modules"), join(repo, "node_modules"), { recursive: true, verbatimSymlinks: true, filter: (src) => !caches.includes(src) });
   for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "plants"]]) execFileSync("git", args, { cwd: repo, env: ENV });
-}, 120_000);
+});
 
 afterAll(() => {
   if (dir !== "") rmSync(dir, { recursive: true, force: true });
@@ -130,7 +130,7 @@ describe("scripts/keyed-run.sh conformance", () => {
       const reachable = r.plant.startsWith("control") || (r.plant === ABSOLUTE && !STRICT);
       expect(r.tree.status, `${r.plant} in the tree: ${r.tree.message}`).toBe(reachable ? "passed" : "failed");
     }
-  }, 180_000);
+  });
 
   test("the tree holds exactly the files the key hashes, and nothing of the checkout's .git", () => {
     for (const mode of ["model-check", "graph", "conformance"]) {
@@ -154,7 +154,7 @@ describe("scripts/keyed-run.sh conformance", () => {
     const deleted = spawnSync("bash", ["scripts/keyed-run.sh", "model-check", "test", "!", "-e", last], { cwd: repo, encoding: "utf8", env: ENV });
     execFileSync("git", ["checkout", "--", last], { cwd: repo });
     expect(deleted.status, deleted.stderr).toBe(0);
-  }, 120_000);
+  });
 
   test("the jar TLA2TOOLS names is copied into the model checker's trees alone, and refused unless it is the lock's", () => {
     const jar = join(dir, "tla2tools.jar");
@@ -183,7 +183,7 @@ describe("scripts/keyed-run.sh conformance", () => {
     } finally {
       execFileSync("git", ["checkout", "--", "scripts/tla2tools.lock"], { cwd: repo });
     }
-  }, 120_000);
+  });
 
   test("every keyed symlink is refused, a chained pair and one pointing inside included, from HEAD and from the working tree", () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env: ENV });
@@ -213,7 +213,7 @@ describe("scripts/keyed-run.sh conformance", () => {
       expect(head.stderr, what).toMatch(/has mode 120000 \(120000 is a symlink\); a keyed tree holds only files/);
     }
     expect(run("--head").status).toBe(0);
-  }, 120_000);
+  });
 
   test.runIf(STRICT)("strict: no process of the run survives it, and its /tmp is private", () => {
     const marker = `/tmp/keyed-run-test-${process.pid}`;
@@ -222,7 +222,7 @@ describe("scripts/keyed-run.sh conformance", () => {
     expect(r.stdout).toContain("started");
     expect(spawnSync("pgrep", ["-u", "keyed-run"]).status).toBe(1);
     expect(existsSync(marker)).toBe(false);
-  }, 60_000);
+  });
 
   test.runIf(STRICT)("strict: a run refused before taking the lock leaves another run's processes alone", async () => {
     const first = spawn("bash", ["scripts/keyed-run.sh", "--head", "model-check", "sleep", "6"], { cwd: repo, env: ENV, stdio: "ignore" });
@@ -233,7 +233,7 @@ describe("scripts/keyed-run.sh conformance", () => {
     rmSync(join(repo, "spec/zz-link"));
     expect(refused.status).not.toBe(0);
     expect(await done).toBe(0);
-  }, 60_000);
+  });
 
   test.runIf(STRICT)("strict: two runs at once in one checkout both get the carried node_modules", async () => {
     const cmd = ["scripts/keyed-run.sh", "--head", "conformance", "sh", "-c", "test -d node_modules/vitest && sleep 2"];
@@ -247,5 +247,5 @@ describe("scripts/keyed-run.sh conformance", () => {
     expect(a.startsWith("0 "), a).toBe(true);
     expect(b.startsWith("0 "), b).toBe(true);
     expect(existsSync(join(repo, "node_modules/vitest"))).toBe(true);
-  }, 120_000);
+  });
 });

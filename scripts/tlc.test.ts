@@ -122,7 +122,7 @@ function run(dir: string, mode: Mode, keyed?: string, names: string[] = []) {
   };
 }
 
-describe("scripts/tlc.sh with a stand-in java", { timeout: 120_000 }, () => {
+describe("scripts/tlc.sh with a stand-in java", () => {
   test("the pin lists the spec/*.cfg there are", () => {
     const onDisk = readdirSync(join(ROOT, "spec")).filter((f) => f.endsWith(".cfg")).map((f) => f.slice(0, -".cfg".length)).sort();
     expect(ALL).toEqual(onDisk);
@@ -270,7 +270,7 @@ describe("scripts/tlc.sh with a stand-in java", { timeout: 120_000 }, () => {
 });
 
 // T356: names choose the configs run, so that a build checks the spec it changed in seconds.
-describe("scripts/tlc.sh with names", { timeout: 120_000 }, () => {
+describe("scripts/tlc.sh with names", () => {
   const named = (names: string[]) => PINNED.filter((p) => names.some((n) => p.name === n || p.name.startsWith(`${n}.`)));
   const calls = (ps: Pinned[]) => ps.map((p) => `${p.path} spec/${p.name.split(".")[0]}.tla`).sort();
   const PASS = "\\* expect: pass\nSPECIFICATION Spec\n";
