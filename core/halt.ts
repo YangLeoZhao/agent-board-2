@@ -1,0 +1,70 @@
+// spec/Halt.tla, action for action: who ends a halt. Each action is a pure
+// function from a state to the next state, or null when its guard is false.
+// The state is the factory's: its last verdict on main, whether that was read on
+// the newest commit it has seen, and why it is halted. Main on GitHub and what the
+// factory has seen of it are the world's, and who pressed or ended what is the
+// spec's history; neither is the code's. Read and See guard only on the world, so
+// here they have no guard.
+import type { HaltReason } from "./types.ts";
+
+export type Ci = "pending" | "pass" | "fail"; // main's checks on its newest commit
+export type Base = "unknown" | "pass" | "fail"; // a verdict on main
+
+export interface HaltState {
+  readonly base: Base; // the last verdict on main
+  readonly at: boolean; // it was read on the newest commit the factory has seen
+  readonly reason: "none" | HaltReason; // why the factory is halted
+}
+
+export function Init(): HaltState {
+  return { base: "unknown", at: false, reason: "none" };
+}
+
+// Green: the last verdict passed and was read on the newest commit seen.
+function green(s: HaltState): boolean {
+  return s.base === "pass" && s.at;
+}
+
+// The owner presses Halt: the factory halts, or a red-main halt becomes the owner's.
+export function Press(s: HaltState): HaltState | null {
+  if (s.reason !== "none" && s.reason !== "baseline") return null;
+  return { ...s, reason: "owner" };
+}
+
+// The owner resumes: any halt ends.
+export function Resume(s: HaltState): HaltState | null {
+  if (s.reason === "none") return null;
+  return { ...s, reason: "none" };
+}
+
+// The factory reads main's checks on its newest commit, and halts if main is red.
+export function Read(s: HaltState, ci: Ci): HaltState {
+  return {
+    base: ci === "pending" ? "unknown" : ci,
+    at: true,
+    reason: ci === "fail" && s.reason === "none" ? "baseline" : s.reason,
+  };
+}
+
+// A pull request's reading: it shows main's newest commit and not its checks.
+export function See(s: HaltState): HaltState {
+  return { ...s, at: false };
+}
+
+// Ticket.tla's Baseline: a failure while main is read red halts the factory.
+export function Blame(s: HaltState): HaltState | null {
+  if (!(s.reason === "none" && s.base === "fail" && s.at)) return null;
+  return { ...s, reason: "baseline" };
+}
+
+// A broken invariant halts the factory, whatever halted it before.
+export function Trip(s: HaltState): HaltState | null {
+  if (s.reason === "invariant") return null;
+  return { ...s, reason: "invariant" };
+}
+
+// The factory ends a red-main halt by itself once main reads green. No other halt.
+export function Go(s: HaltState): HaltState | null {
+  if (!(s.reason === "baseline" && green(s))) return null;
+  return { ...s, reason: "none" };
+}
