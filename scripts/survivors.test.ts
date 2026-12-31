@@ -172,12 +172,13 @@ describe("scripts/survivors.ts planOf and planText", () => {
       ["server/alone.ts", [[2, 2]]],
       ["server/less.ts", []],
       ["server/less.test.ts", []],
+      ["server/shrunk.ts", []],
       ["runner/slow.ts", [[7, 7]]],
       ["server/sim/world.test.ts", []],
       ["server/sim/world.ts", [[1, 1]]],
       ["server/gone.test.ts", [[1, 1]]],
     ]);
-    const files = new Set(["server/owner.test.ts", "core/step.test.ts", "server/less.test.ts", "runner/slow.test.ts", "server/sim/world.test.ts"]);
+    const files = new Set(["server/owner.test.ts", "core/step.test.ts", "server/less.test.ts", "server/shrunk.test.ts", "runner/slow.test.ts", "server/sim/world.test.ts"]);
     const p = planOf(changed, SLOW, (f) => files.has(f));
     expect(p).toEqual({
       plant: [
@@ -226,6 +227,7 @@ function repository(): string {
   write(repo, "runner/job.ts", lines(1, 5));
   git(repo, "init", "-q", "-b", "main");
   git(repo, "config", "diff.renames", "false");
+  git(repo, "config", "diff.interHunkContext", "3");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "base");
   git(repo, "checkout", "-q", "-b", "change");

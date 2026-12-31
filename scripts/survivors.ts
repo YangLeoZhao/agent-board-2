@@ -117,7 +117,7 @@ const git = (root: string, ...args: string[]): string =>
 // The plan of the checkout at root: HEAD against where it left base.
 export function plan(root: string, base: string): Plan {
   const from = git(root, "merge-base", base, "HEAD").trim();
-  const diff = git(root, "-c", "core.quotePath=false", "diff", "--unified=0", "-M", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", from, "HEAD", "--");
+  const diff = git(root, "-c", "core.quotePath=false", "diff", "--unified=0", "--inter-hunk-context=0", "--no-textconv", "-M", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", from, "HEAD", "--");
   const slow = slowPatterns(readFileSync(join(root, "scripts/test.sh"), "utf8"));
   return planOf(changedLines(diff), slow, (file) => existsSync(join(root, file)));
 }
