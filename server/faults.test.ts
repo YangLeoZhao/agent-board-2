@@ -1074,7 +1074,7 @@ describe("faultEvents", () => {
     });
     // The document gains nothing since the owner's rule of 2026-12-24 (#406): a class added after it is named here, and
     // its meaning is the comment beside its condition in server/faults.ts.
-    const since = ["doctor", "no-review", "after"];
+    const since = ["doctor", "no-review", "after", "flaky-test"];
     expect([...docClasses, ...since]).toEqual([...FAULT_CLASSES]);
   });
 

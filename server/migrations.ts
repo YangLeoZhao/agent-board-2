@@ -244,6 +244,18 @@ export const MIGRATIONS: readonly Migration[] = [
     description: "tickets.expects: the files a ticket rests on in main, each there and holding its line (T352)",
     statements: ["ALTER TABLE tickets ADD COLUMN expects TEXT NOT NULL DEFAULT '[]'"],
   },
+  {
+    version: 22,
+    // No row changes: the index is built from the log as it stands.
+    description: "faults.class gains flaky-test, and the index ci_failures: the failed CI readings of pull requests (T443)",
+    statements: [
+      "DROP TRIGGER faults_class_insert",
+      "CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after', 'flaky-test') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
+      "DROP TRIGGER faults_class_update",
+      "CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after', 'flaky-test') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
+      "CREATE INDEX ci_failures ON events (ts) WHERE kind = 'PrObserved' AND rejected IS NULL AND json_extract(payload, '$.ci.state') = 'fail'",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

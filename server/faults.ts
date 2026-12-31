@@ -2,8 +2,8 @@
 // time: which faults to raise, which to resolve, and when an alert is due again.
 // The server turns them into FaultRaised and FaultResolved events (server/do.ts).
 import type {
-  Config, EffectRow, EventPayloads, Expect, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, ProposalReason, ProposalRow, RunnerId, RunnerRow, Seq, TicketId,
-  TicketRow, Ts,
+  Config, EffectRow, EventPayloads, Expect, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, ProposalReason, ProposalRow, RunnerId, RunnerRow, Seq, Sha,
+  TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { mayTake, needs, ownWork } from "../core/step.ts";
 import { OUTSIDE, type Seat } from "../core/ticket.ts";
@@ -13,6 +13,7 @@ import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.
 import { EXPORT_REFUSALS } from "./export.ts";
 import { lacks } from "./expects.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
+import { SOURCE_FILE } from "./github/ci.ts";
 import { shown } from "./log.ts";
 import { pausedFor } from "./pause.ts";
 import type { DbCalls } from "./sql.ts";
@@ -23,6 +24,15 @@ export const MODEL_ACCOUNT_NOTE_MAX = 500;
 export function boundAccountNote(raw: string | null | undefined): string | null {
   if (raw === null || raw === undefined || raw.length === 0) return null;
   return shown(raw, MODEL_ACCOUNT_NOTE_MAX).text;
+}
+
+// A file in which CI failed and then passed on the same commit of a ticket's pull request: the events of both readings.
+export interface FlakyFile {
+  readonly file: string;
+  readonly ticket: TicketId;
+  readonly sha: Sha;
+  readonly failed: Seq;
+  readonly passed: Seq;
 }
 
 export interface Tables {
@@ -57,6 +67,8 @@ export interface Tables {
   readonly begun?: (ticket: TicketId) => Ts | null;
   // What main lacked when the server stopped the ticket, of what it still expects, shown clean (server/expects.ts missingOf).
   readonly missing?: (t: TicketRow) => readonly Expect[];
+  // The files to raise flaky-test for, one entry for a file.
+  readonly flaky?: readonly FlakyFile[];
 }
 
 // The tripwire (#259): this many tickets in a row parked by a failed job (BuildFail, BuildEnvFail or ReviewEnvFail), with no build
@@ -426,6 +438,11 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       }
     },
   },
+  // No `since`: a file listed again after its alarm ended raises a new one, also for readings older than that alarm.
+  "flaky-test": {
+    raise: (v) => (v.flaky ?? []).map((k) => ({ subject: k.file, detail: { file: k.file, ticket: k.ticket, sha: k.sha, failed: k.failed, passed: k.passed } })),
+    ended: (f, v) => !(v.flaky ?? []).some((k) => k.file === f.subject),
+  },
 };
 
 // A ticket that stands still while others wait for it raises `blocks` once one has waited so this long: the time to
@@ -600,6 +617,13 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
     return `A database call ${cost}: ${typeof f.detail.statement === "string" ? f.detail.statement : "?"}. ` +
       "The factory does one thing at a time, so every ticket waited for it; a call slows as the history grows. " +
       `Find what it reads too much of (an index, or a bound). \`scripts/factory ack ${fid}\` stops the reminders.`;
+  }
+  if (f.class === "flaky-test") {
+    const file = typeof f.detail.file === "string" && SOURCE_FILE.test(f.detail.file) ? f.detail.file : "a file";
+    const sha = typeof f.detail.sha === "string" && /^[0-9a-f]{40}$/.test(f.detail.sha) ? f.detail.sha.slice(0, 10) : "?";
+    return `CI failed in ${file} on commit ${sha} of ${t("ticket")}, and passed on the same commit when the failed jobs ran again: the test that failed there fails at random. ` +
+      "Two such failures in a row cost a ticket an attempt, and on main they halt the factory. Create a ticket to fix it. " +
+      `This alarm ends by itself a week after the last such commit; \`scripts/factory ack ${f.id !== undefined ? f.id : "<fault>"}\` stops the reminders.`;
   }
   if (f.class !== "token-leak") return null;
   const id = (k: string) => (Number.isSafeInteger(f.detail[k]) ? String(f.detail[k]) : "?");
