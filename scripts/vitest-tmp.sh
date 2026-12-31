@@ -15,14 +15,18 @@ if [[ ${1-} == related ]]; then
   TMPDIR=$tmp node_modules/.bin/vitest related --maxWorkers=100% "$@"
 else
   # A CI shard also writes vitest's JSON report, which CI's `test` job counts against
-  # scripts/tests.floor (scripts/test-count.ts). Naming reporters drops vitest's own choice, so the
-  # GitHub Actions one is named again.
+  # scripts/tests.floor (scripts/test-count.ts). In CI, scripts/hang-reporter.ts ends the run at the
+  # first test over its limit. Naming reporters drops vitest's own choice, so the default and the
+  # GitHub Actions ones are named again.
   report=()
   if [[ -n ${SIM_SUMMARY_DIR-} && ${1-} =~ ^--shard=([0-9]+)/([0-9]+)$ ]]; then
-    report=(--reporter=default --reporter=json "--outputFile.json=$SIM_SUMMARY_DIR/tests-${BASH_REMATCH[1]}-of-${BASH_REMATCH[2]}.json")
-    if [[ ${GITHUB_ACTIONS-} == true ]]; then
-      report+=(--reporter=github-actions)
-    fi
+    report=(--reporter=json "--outputFile.json=$SIM_SUMMARY_DIR/tests-${BASH_REMATCH[1]}-of-${BASH_REMATCH[2]}.json")
+  fi
+  if [[ ${GITHUB_ACTIONS-} == true ]]; then
+    report+=(--reporter=github-actions --reporter=./scripts/hang-reporter.ts)
+  fi
+  if [[ ${#report[@]} -gt 0 ]]; then
+    report=(--reporter=default ${report[@]+"${report[@]}"})
   fi
   TMPDIR=$tmp node_modules/.bin/vitest run --maxWorkers=100% ${report[@]+"${report[@]}"} "$@"
 fi

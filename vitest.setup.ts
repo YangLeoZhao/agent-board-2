@@ -15,3 +15,15 @@ beforeEach(({ task }) => {
     throw new Error(`this test has its own limit of ${task.timeout} ms, under the run's ${run} ms: take it out, for the run's limit is the one (vitest.config.ts)`);
   }
 });
+
+// In CI, scripts/hang-reporter.ts ends the run at this line: the test is over its limit and has failed
+// already, so the tests after it would only wait their own limits out and the job's limit cut the run
+// off unnamed. The signal is aborted as the limit passes, before any clean-up; a test.fails passes by it.
+const error = console.error;
+beforeEach(({ task, signal }) => {
+  signal.addEventListener("abort", () => {
+    const reason: unknown = signal.reason;
+    if (task.fails || !(reason instanceof Error) || !reason.name.endsWith("TimeoutError")) return;
+    error(`over its limit: ${task.file.name} > ${task.fullTestName}, ${task.timeout / 1000} s`);
+  }, { once: true });
+});
