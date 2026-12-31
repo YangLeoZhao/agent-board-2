@@ -6,16 +6,34 @@ describe("server/github/fingerprint inputs", () => {
     expect(diffFingerprint({ files: [{ status: "modified", filename: "a.bin", patch: null, sha: "abc" }] })).not.toBeNull();
   });
 
-  test("a patch-less file with additions but no changes count is null", () => {
-    expect(
-      diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, sha: "abc", additions: 1 }] }),
-    ).toBeNull();
+  const bare = (sha: string) => diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, sha }] });
+
+  test("a patch-less file with additions but no changes count has its blob sha's fingerprint", () => {
+    const fp = diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, sha: "abc", additions: 1 }] });
+    expect(fp).not.toBeNull();
+    expect(fp).toBe(bare("abc"));
+    expect(fp).not.toBe(bare("abd"));
   });
 
-  test("a patch-less file with deletions but no changes count is null", () => {
-    expect(
-      diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, sha: "abc", deletions: 1 }] }),
-    ).toBeNull();
+  test("a patch-less file with deletions but no changes count has its blob sha's fingerprint", () => {
+    const fp = diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, sha: "abc", deletions: 1 }] });
+    expect(fp).not.toBeNull();
+    expect(fp).toBe(bare("abc"));
+    expect(fp).not.toBe(bare("abd"));
+  });
+
+  test("a patch-less file with only a changes count has its blob sha's fingerprint", () => {
+    const fp = diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, sha: "abc", changes: 1 }] });
+    expect(fp).not.toBeNull();
+    expect(fp).toBe(bare("abc"));
+    expect(fp).not.toBe(bare("abd"));
+  });
+
+  test("a patch-less file with line counts and no blob sha is null", () => {
+    const counts = { additions: 1, deletions: 1, changes: 2 };
+    expect(diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, sha: "", ...counts }] })).toBeNull();
+    expect(diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, sha: null, ...counts }] })).toBeNull();
+    expect(diffFingerprint({ files: [{ status: "modified", filename: "a.ts", patch: null, ...counts }] })).toBeNull();
   });
 
   test("a patch-less file with an empty blob sha is null", () => {

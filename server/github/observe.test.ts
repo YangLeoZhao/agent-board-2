@@ -572,6 +572,54 @@ describe("server/github/observe", () => {
     expect(r.owner_review).toBeNull();
   });
 
+  test("observePr fingerprints a complete compare whose large text file has no patch, and reads the owner's approval", async () => {
+    // T446: GitHub lists every file and leaves out the patch of a large one; its blob sha stands for it.
+    const compareOf = (dir: string, lock: Record<string, unknown> = {}): FakeRoute => ({
+      body: {
+        behind_by: 0,
+        files: [
+          { status: "modified", filename: `${dir}/tool.ts`, patch: "@@ -1 +1 @@\n-a\n+b", additions: 1, deletions: 1, changes: 2 },
+          { status: "added", filename: `${dir}/package-lock.json`, sha: "b10b5ha", additions: 2808, deletions: 0, changes: 2808, ...lock },
+        ],
+      },
+    });
+    const approved: FakeRoute = { body: [{ id: 1, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "head111" }] };
+    const reading = (compare: FakeRoute) => {
+      const server = makeServer(basePrRoutes({
+        "GET /repos/o/r/compare/main000...head111": compare,
+        "GET /repos/o/r/pulls/42/reviews?per_page=100": approved,
+      }));
+      const obs = new GitHubObserver(server.auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
+      const reviewCalls = () => server.calls.filter((c) => c.path.includes("/reviews")).length;
+      return { obs, reviewCalls };
+    };
+
+    const owned = reading(compareOf("owned"));
+    const r = await owned.obs.observePr(42);
+    expect(r.diff_fp).toMatch(/^[0-9a-f]{64}$/);
+    expect(r.owner_lane).toBe(true);
+    expect(r.owner_review).toEqual({ state: "approved", id: "1", present: "1", on_head: true });
+    expect(r.files).toEqual(["owned/package-lock.json", "owned/tool.ts"]);
+    expect(owned.reviewCalls()).toBe(1);
+    expect((await owned.obs.observePr(42)).diff_fp).toBe(r.diff_fp);
+
+    const otherSha = await reading(compareOf("owned", { sha: "0th3r5ha" })).obs.observePr(42);
+    expect(otherSha.diff_fp).toMatch(/^[0-9a-f]{64}$/);
+    expect(otherSha.diff_fp).not.toBe(r.diff_fp);
+
+    const src = await reading(compareOf("src")).obs.observePr(42);
+    expect(src.diff_fp).toMatch(/^[0-9a-f]{64}$/);
+    expect(src.diff_fp).not.toBe(r.diff_fp);
+    expect(src.owner_lane).toBe(false);
+
+    const noSha = reading(compareOf("owned", { sha: undefined }));
+    const n = await noSha.obs.observePr(42);
+    expect(n.diff_fp).toBeNull();
+    expect(n.owner_lane).toBe(true);
+    expect(n.owner_review).toBeNull();
+    expect(noSha.reviewCalls()).toBe(0);
+  });
+
   // #201: an owner path past the cut is unseen, so a cut list holds the owner lane, flagged or at the cap.
   test.each([
     ["flagged truncated", { truncated: true, files: [{ status: "modified", filename: "src/a.ts", patch: "@@ -1 +1 @@\n-a\n+b" }] }],
