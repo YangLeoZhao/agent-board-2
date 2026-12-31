@@ -36,8 +36,15 @@ const PRIVATE_KEY = new RegExp(
 // character), any other terminal escape (`ESC`, blanks to `/`, one character from `0` to `~`: `ESC c`, `ESC (B`), a
 // written control escape (`\n`, etc.), a written `\u` with four hex digits or `\x` with two, a percent-encoded byte, a
 // written terminal colour with or without its final letter, or a colour whose escape is gone or written in another
-// way (`[`, digits and semicolons, `m`).
-export const PREFIXED_TOKEN = /(?=[gsc])(?<=^|[^A-Za-z0-9]|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[ -\/]*[0-~]|\\[bfnrt]|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|%[0-9A-Fa-f]{2}|\\(?:u001[bB]|x1[bB]|033|e)\[[0-9;]*[A-Za-z]?|\[[0-9;]*m)(?:gh[pousr]_|github_pat_|sk-ant-|cog_(?=[a-z._~+=-]{0,40}[0-9A-Z]))[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+// way (`[`, digits and semicolons, `m`). A terminal sequence may also begin with its 8-bit introducer (`\x9b`).
+export const PREFIXED_TOKEN = /(?=[gsc])(?<=^|[^A-Za-z0-9]|(?:\x1b\[|\x9b)[0-?]*[ -\/]*[@-~]?|\x1b[ -\/]*[0-~]|\\[bfnrt]|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|%[0-9A-Fa-f]{2}|\\(?:u001[bB]|x1[bB]|033|e)\[[0-9;]*[A-Za-z]?|\[[0-9;]*m)(?:gh[pousr]_|github_pat_|sk-ant-|cog_(?=[a-z._~+=-]{0,40}[0-9A-Z]))[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+
+// A terminal's string (OSC, a window's title or a link; DCS, SOS, PM, APC), with its 7- or 8-bit introducer, to BEL, ST
+// or the text's end. Its text runs straight into a token, so one may begin anywhere in it: STRING_TOKEN, which is
+// PREFIXED_TOKEN with nothing asked of what stands before, is looked for in each string. A look-back alternative
+// could not do this in time in proportion to the length.
+export const TERMINAL_STRING = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*/g;
+export const STRING_TOKEN = new RegExp(PREFIXED_TOKEN.source.slice(PREFIXED_TOKEN.source.indexOf("(?:gh[")), "g");
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY,
@@ -60,6 +67,12 @@ const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{C
 const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
 
 type Place = [start: number, end: number];
+
+// The places of the tokens in each terminal string of the text.
+function stringTokens(s: string): Place[] {
+  return Array.from(s.matchAll(TERMINAL_STRING), (str) =>
+    Array.from(str[0].matchAll(STRING_TOKEN), (m): Place => [str.index + m.index, str.index + m.index + m[0].length])).flat();
+}
 
 // The places of what looks like a credential, a pattern's prefix group no part of one: SECRET_PATTERNS in turn, the
 // places of each rising. Each match is masked by as many `]`, so that the next pattern sees places of the same text.
@@ -99,8 +112,8 @@ function cut(s: string, places: Place[]): string {
 // The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
 // each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
 // `Bearer` or a word joined by them, and with each run gone, which finds one they split. The original text is also read
-// for tokens with a known beginning after a terminal sequence. Only the credential is cut, with what is unseen
-// inside it; every other character stays. A text with nothing unseen is read once.
+// for tokens with a known beginning after a terminal sequence or in a terminal string. Only the credential is cut, with
+// what is unseen inside it; every other character stays. A text with nothing unseen is read once.
 export function scrubText(s: string): string {
   const at: number[] = []; // where in the text with no run each run was
   const shift: number[] = []; // the length of the runs up to it, that one too
@@ -123,7 +136,7 @@ export function scrubText(s: string): string {
   };
   const mapped = credentials(gone).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
   const prefixed = Array.from(s.matchAll(PREFIXED_TOKEN), (m): Place => [m.index, m.index + m[0].length]);
-  return cut(s, [...credentials(spaced), ...mapped, ...prefixed]);
+  return cut(s, [...credentials(spaced), ...mapped, ...prefixed, ...stringTokens(s)]);
 }
 
 // The same JSON value with each string in it, a key or a value at any depth, scrubbed.

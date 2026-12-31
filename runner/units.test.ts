@@ -362,6 +362,14 @@ describe("runAgent", () => {
     expect(commandWords(`echo ${gh.slice(0, 12)}\x1b[0m${gh.slice(12)} done`, [], token)).toBe("echo [REDACTED] done");
   });
 
+  test("commandWords takes out a token after a letter and an 8-bit colour, and one in a window's title", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const gh = "ghp_" + "Ab9".repeat(12);
+    expect(commandWords(`echo a\x9b31m${gh} done`, [], token)).toBe("echo a31m[REDACTED] done");
+    expect(commandWords(`echo a\x1b]0;t${gh} done`, [], token)).toBe("echo a0;t[REDACTED] done");
+    expect(commandWords(`echo a\x9d0;t${gh}\x07 done`, [], token)).toBe("echo a0;t[REDACTED] done");
+  });
+
   test("a failed session's note has no token after a letter and a colour", async () => {
     const gh = "ghp_" + "Ab9".repeat(12);
     const r = await runAgent({
@@ -371,6 +379,19 @@ describe("runAgent", () => {
     } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
     expect(r.ok).toBe(false);
     expect(r.note).toContain("saw a[REDACTED] here");
+    expect(r.note).not.toContain(gh.slice(4));
+  });
+
+  test("a failed session's note has no token after a letter and an 8-bit colour, nor in a window's title", async () => {
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const r = await runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h",
+      exec: () => Promise.resolve({ code: 1, timedOut: false, stdout: `before\nsaw a\x9b31m${gh} here\ntitle a\x1b]0;t${gh} there\n` }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain("saw a31m[REDACTED] here");
+    expect(r.note).toContain("title a0;t[REDACTED] there");
     expect(r.note).not.toContain(gh.slice(4));
   });
 
@@ -955,6 +976,15 @@ describe("CI log streaming, scrubbing, and caps", () => {
         expect(scrubSecrets(`token${sequence}${begin}${"a1".repeat(10)} ok`, []), `${begin} after ${JSON.stringify(sequence)}`).toBe(`token${sequence}[REDACTED] ok`);
       }
     }
+  });
+
+  test("scrubSecrets keeps an 8-bit sequence and a terminal string and takes the tokens after and in them", () => {
+    const token = `ghs_${"a1".repeat(10)}`;
+    for (const before of ["\x9b31m", "\x9b1", "\x1b]0;t", "\x9d0;t", "\x1bPq", "\x9fa"]) {
+      expect(scrubSecrets(`token${before}${token} ok`, []), JSON.stringify(before)).toBe(`token${before}[REDACTED] ok`);
+    }
+    const ended = `token\x1b]0;t\x07x${token} ok`;
+    expect(scrubSecrets(ended, [])).toBe(ended);
   });
 
   test("scrubSecrets keeps JSON's written newline and colour and takes the tokens that follow them", () => {

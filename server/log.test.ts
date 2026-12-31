@@ -269,6 +269,9 @@ test("cleaning takes time in proportion to the length", async () => {
     ["a million CSI parameter digits", `\x1b[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
     ["[ and a million digits", `[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
     ["[, a million digits and m", `[${"1".repeat(1_000_000)}mghs_${"a".repeat(20)}`],
+    ["a million 8-bit CSI parameter digits", `\x9b${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
+    ["a terminal string of token beginnings after a letter", `\x1b]0;${filled("aghp_", 1_000_000)}`],
+    ["a terminal string of short tokens", `\x9d${filled("cog_a1.", 1_000_000)}`],
   ] as const) {
     expect(await best(text), name).toBeLessThanOrEqual(50 * await words(text.length));
   }
@@ -432,6 +435,25 @@ test.each(BEGINNINGS)("a token beginning %s goes after any terminal escape, a wr
   for (const before of ["\x1bc", "\x1b7", "\x1bM", "\x1b*B", "\x1b(0", "\\u000a", "\\u0020", "\\u000A", "\\x0a", "\\x2F",
     "[32m", "[m", "[1;32m", "^[[32m", "%1b[32m", "\\E[32m"]) {
     expect(scrubText(`token${before}${token} ok`), JSON.stringify(before)).toBe(`token${before}[redacted] ok`);
+  }
+});
+
+test.each(BEGINNINGS)("a token beginning %s goes after an 8-bit terminal sequence, and anywhere in a terminal string, which stay", (begin) => {
+  const token = begin + PARTS.join("");
+  for (const before of ["\x9b31m", "\x9b1;32m", "\x9b1", "\x9b", "\x1b]0;t", "\x1b]0;a title", "\x9d0;t", "\x1bPq", "\x90q", "\x1bXa",
+    "\x98a", "\x1b^a", "\x9ea", "\x1b_a", "\x9fa"]) {
+    expect(scrubText(`token${before}${token} ok`), JSON.stringify(before)).toBe(`token${before}[redacted] ok`);
+  }
+  for (const end of ["\x07", "\x1b\\", "\x9c"]) {
+    expect(scrubText(`token\x1b]0;t${token}${end} ok`), JSON.stringify(end)).toBe(`token\x1b]0;t[redacted]${end} ok`);
+  }
+});
+
+test("a token beginning stays after a letter that follows a terminal string's end", () => {
+  const token = `ghp_${PARTS.join("")}`;
+  for (const end of ["\x07", "\x1b\\", "\x9c"]) {
+    const text = `token\x1b]0;title${end}x${token} ok`;
+    expect(scrubText(text), JSON.stringify(end)).toBe(text);
   }
 });
 
