@@ -1,0 +1,105 @@
+action,order,result,kinds,step,what,mark,chance,refusal,status,source
+transmute,1,,,set rarity,magic,,,,settled,item-text
+transmute,2,,,add mod,normal,,,"there is no open slot, or no mod left that fits",settled,item-text
+augment,1,,,add mod,normal,,,"there is no open slot, or no mod left that fits",settled,item-text
+regal,1,,,set rarity,rare,,,this kind of item can't be rare,settled,item-text
+regal,2,,,add mod,normal,,,"there is no open slot, or no mod left that fits",settled,item-text
+alchemy,1,,,set rarity,rare,,,this kind of item can't be rare,settled,item-text
+alchemy,2,,,remove mod,,,,,settled,item-text
+alchemy,3,,,add mod,normal,,,"there is no open slot, or no mod left that fits",settled,item-text
+exalt,1,,,add mod,normal,,,"there is no open slot, or no mod left that fits",settled,item-text
+chaos,1,,,remove mod,,,,it has no mod that can be removed,settled,item-text
+chaos,2,,,add mod,normal,,,"there is no open slot, or no mod left that fits",settled,item-text
+annul,1,,,remove mod,,,,it has no mod that can be removed,settled,item-text
+fracture,1,,,mark mod,one,fractured,,it has no mod that can be fractured,settled,item-text
+divine,1,,,reroll values,all but fractured mods,,,,settled,item-text
+sanctify,1,,,set state,sanctified,,,,settled,item-text
+sanctify,2,,,reroll values,each times 0.78 to 1.22,,,,settled,item-text
+chance,1,unique,,set rarity,unique,,0.1%,,unsure,guess
+chance,2,destroyed,,destroy item,,,the rest,,settled,item-text
+chance without loss,1,unique,,set rarity,unique,,0.1%,,unsure,guess
+chance without loss,2,kept,,no change,,,the rest,,unsure,guess
+random unique,1,,,set rarity,unique,,,,likely,omen-text
+random unique,2,,,replace item,a random unique of the same class,,,,likely,omen-text
+identify,1,,,set state,identified,,,,settled,item-text
+vaal,1,,,set state,corrupted,,,,settled,item-text
+vaal,2,nothing,,no change,,,equal,,likely,corruption-guides
+vaal,3,new mods,equipment; jewel,reroll some,"one to three mods, each on its own side",,equal,it has no mod that can be removed,likely,corruption-guides
+vaal,4,enchantment,equipment; jewel,add enchantment,corruption,,equal,no corruption enchantment fits,likely,corruption-guides
+vaal,5,socket,martial; armour,change sockets,+1,,equal,,likely,corruption-guides
+vaal,6,socket,caster,change sockets,+1,,25%,,settled,patch-0.2.0g; leo-vaal
+vaal,7,quality,wand; staff,set quality,up to 23,,equal,,likely,corruption-guides
+vaal,8,quality,sceptre,set quality,up to 23,,equal,,unsure,calculator
+vaal,9,quality,flask; charm,set quality,up to 23,,equal,,likely,corruption-guides
+vaal,10,extra mod,jewel,add mod,"normal, even past the limit",,half of equal,no mod left that fits,likely,corruption-guides
+vaal,11,one mod fewer,jewel,remove mod,,,half of equal,it has no mod that can be removed,likely,corruption-guides
+vaal,12,gem level,gem,change gem,level +1 or -1,,equal,,likely,corruption-guides
+vaal,13,gem sockets,gem,change gem,sockets +1 or -1,,equal,,likely,corruption-guides
+vaal,14,gem quality,gem,change gem,quality -7 to +3,,equal,,likely,corruption-guides
+vaal,15,tier,waystone,change waystone,tier +1 or -1,,equal,,likely,corruption-guides
+vaal,16,one side,waystone,change waystone,all mods become prefixes or suffixes,,equal,,likely,corruption-guides
+vaal,17,past the limit,waystone,change waystone,mods past the limit,,equal,,likely,corruption-guides
+artificer,1,,,change sockets,+1,,,,settled,item-text
+mirror,1,,,copy item,,mirrored,,,settled,item-text
+lock,1,,,set state,next result shown,,,,settled,item-text
+essence upgrade,1,,,set rarity,rare,,,this kind of item can't be rare,settled,item-text
+essence upgrade,2,,,add mod,own,crafted,,there is no room for the essence's mod,settled,item-text
+essence swap,1,,,remove mod,to make room,,,it has no mod that can be removed,settled,item-text
+essence swap,2,,,add mod,own,crafted,,"its mod has no room, even after a mod is removed",settled,item-text
+emotion on jewel,1,,,remove mod,to make room,,,it has no mod that can be removed,settled,item-text
+emotion on jewel,2,,,add mod,own,crafted,,"its mod has no room, even after a mod is removed",settled,item-text
+emotion on amulet,1,,,set state,notable from emotions,,,,settled,item-text
+desecrate,1,,,remove mod,only when full,,,it is full and no mod can be removed,settled,item-text
+desecrate,2,,,add mod,hidden,desecrated,,there is no open slot,settled,item-text
+putrefaction,1,,,remove mod,all that can be,,,,likely,omen-text
+putrefaction,2,,,add mod,"hidden, up to six",desecrated,,there is no open slot,likely,omen-text
+putrefaction,3,,,set state,corrupted,,,,likely,omen-text
+reveal,1,,,offer mods,"three: one to three desecrated, the rest normal",,80% / 15% / 5%,there is nothing to reveal,likely,craft-of-exile
+reveal,2,,,replace mod,the hidden one with your pick,desecrated,,,settled,item-text
+catalyst,1,,,set quality,"raise, of the catalyst type",,,,settled,item-text
+quality,1,,,set quality,raise,,+1 a use,,likely,item-text
+infuse,1,,,set quality,+1,,,,settled,item-text
+infuse,2,corrupted too,,set state,corrupted,,5% for each point above the maximum,,likely,corruption-guides
+flux,1,,,convert mod,one resistance,,,it has no resistance that this flux turns,settled,item-text
+convert all,1,,,fill socket,itself,,,there is no free socket,settled,item-text
+convert all,2,,,convert mod,every mod of the other elements,,,,settled,item-text
+forgemark,1,,,replace mod,one you pick,forgemark,,it has no mod to put the mark on,settled,forgemarks
+upgrading mark,1,,,mark mod,one you pick,upgrading,,it has no mod to put the mark on,settled,bloodvials
+bloodvial,1,,,replace mod,one you pick,bloodmark,,it has no suffix to put the mark on,settled,bloodvials
+reforge,1,,,replace mod,"each mark, with a random mod of the same side",fractured,,it has no forgemark,settled,forgemarks
+reforge,2,,,raise tier,each mod with an upgrading mark,,,,settled,forgemarks
+second corruption,1,destroyed,,destroy item,,,50%,,likely,corruption-guides
+second corruption,2,better,,add enchantment,corruption,,50%,no enchantment is left to add,likely,corruption-guides
+second corruption,3,better,,set state,corrupted twice,,50%,,likely,corruption-guides
+gem second corruption,1,destroyed,,destroy item,,,50%,,likely,corruption-guides
+gem second corruption,2,changed,,change gem,"level, sockets or quality",,50%,,likely,corruption-guides
+gem second corruption,3,changed,,set state,corrupted twice,,50%,,likely,corruption-guides
+sacrifice,1,,,remove mod,,,,it has no mod that can be removed,settled,item-text
+sacrifice,2,,,upgrade enchantment,one,,,it has no corruption enchantment to upgrade,settled,item-text
+siphon,1,,,lower tier,one mod,,,it has no mod,settled,item-text
+siphon,2,,,reroll values,"raise the others, up to 110%",,,,settled,item-text
+cultivate,1,,,set state,corrupted,,,,likely,item-text
+cultivate,2,a unique,,replace item,a random unique of the same class,,,,likely,item-text
+cultivate,3,a Vaal unique,,replace mod,up to two of a Vaal unique,,,,likely,item-text
+tablet corruption,1,,,set state,corrupted,,,,likely,item-text
+tablet corruption,2,destroyed,,destroy item,,,equal,,likely,item-text
+tablet corruption,3,extra mod,,add mod,"normal, even past the limit",,equal,no mod left that fits,likely,item-text
+tablet corruption,4,uses,,change uses,up to +10,,equal,,likely,item-text
+tablet corruption,5,other type,,replace item,another type of tablet,,equal,,likely,item-text
+core change,1,copy,,copy item,,,equal,,likely,item-text
+core change,2,other core,,replace item,another soul core,,equal,,likely,item-text
+core change,3,thesis,,replace item,a Thesis,,equal,,likely,item-text
+core change,4,destroyed,,destroy item,,,equal,,likely,item-text
+extract,1,,,return runes,those not socket-bound,,,it has no augment to get back,settled,item-text
+extract,2,,,destroy item,,,,,settled,item-text
+fill socket,1,,,fill socket,itself,,,"there is no free socket, and nothing in one that can be replaced",settled,item-text
+upgrade rune,1,,,replace rune,"one you pick, with the next grade",,,it has no rune with a better grade,settled,item-text
+jewel socket,1,,,fill socket,itself,,,there is no free socket,settled,item-text
+jewel socket,2,,,change sockets,all augment sockets become one jewel socket,,,,settled,item-text
+unique to rune,1,,,fill socket,itself,,,there is no free socket,settled,item-text
+unique to rune,2,,,replace item,a rune with the unique's power,,,,settled,item-text
+upgrade skills,1,,,change gem,the skills on the item go to level 20,,,,likely,perfect-flux
+gem quality,1,,,set quality,raise,,,,settled,item-text
+gem sockets,1,,,change gem,support sockets up to its number,,,,settled,item-text
+gem level,1,,,change gem,level up to its number,,,,settled,item-text
+make gem,1,,,make item,a gem of its level,,,,settled,item-text

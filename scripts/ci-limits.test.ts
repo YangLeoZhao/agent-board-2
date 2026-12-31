@@ -13,7 +13,7 @@ function limit(job: string): number {
 test("the conformance and model-check jobs have time for a run without their caches, and the checks for a slow machine", () => {
   expect(limit("conformance")).toBeGreaterThanOrEqual(30);
   expect(limit("model-check")).toBeGreaterThanOrEqual(55);
-  for (const job of ["checks", "test-shard", "test-lima"]) expect(limit(job), job).toBeGreaterThanOrEqual(15);
+  for (const job of ["checks", "test-shard", "test-lima", "test-crafting"]) expect(limit(job), job).toBeGreaterThanOrEqual(15);
 });
 
 // Main's red halts the factory, so what a pull request passes is what main runs. The one difference left makes a pull
@@ -59,11 +59,11 @@ describe("a pull request runs what main runs", () => {
     const miss = "steps.pass-cache.outputs.cache-hit != 'true'";
     const hit = "steps.pass-cache.outputs.cache-hit == 'true'";
     const graphMiss = "steps.graph-cache.outputs.cache-hit != 'true'";
-    const failed = "${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' }}";
+    const failed = "${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' || needs.test-crafting.result != 'success' }}";
     const step = (condition: string) => `      - if: ${condition}`;
     expect(lines.filter((l) => key("if").test(l))).toEqual([
       ...[trusted, hit, miss, miss, miss, miss, `${trusted} && ${miss}`].map(step),
-      ...["failure()", "success()", "failure()", "failure()"].map(step),
+      ...["failure()", "success()", "failure()", "failure()", "failure()"].map(step),
       "    if: ${{ always() && !cancelled() }}",
       ...[failed, failed].map(step),
       ...[trusted, hit, `${trusted} && ${miss}`, `${miss} && ${graphMiss}`, miss, `${miss} && ${graphMiss}`, miss].map(step),

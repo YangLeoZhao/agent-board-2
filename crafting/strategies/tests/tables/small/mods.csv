@@ -1,0 +1,4 @@
+name,mod,tier
+accuracy,+# to Accuracy Rating,any
+life,+# to maximum Life,T8
+flat,Adds # to # Fire damage to Attacks|Adds # to # Cold damage to Attacks,T8

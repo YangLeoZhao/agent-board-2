@@ -1,0 +1,8 @@
+name,mod,tier
+proj,+# to Level of all Projectile Skills,T1
+spirit,+# to Spirit,T1
+defences,#% increased Global Defences,any
+max ES,#% increased maximum Energy Shield,T3
+life,+# to maximum Life,T3
+item rarity,#% increased Rarity of Items found (prefix),T1
+good suffix,#% increased Critical Hit Chance|#% increased Critical Damage Bonus|+# to Dexterity|+# to all Attributes|+#% to all Elemental Resistances|+#% to Chaos Resistance|+#% to Fire Resistance|+#% to Cold Resistance|+#% to Lightning Resistance|#% increased Rarity of Items found (suffix),T3
