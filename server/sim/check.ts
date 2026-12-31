@@ -68,6 +68,8 @@ export const TICKET_ACTIONS = [
 export const DOOR_ACTIONS = ["Propose", "CheckPass", "CheckFail", "ApproveFix", "Drop", "AfterFix", "Park", "Merge"].map((a) => `Door.${a}`);
 // The reviewer outside's answers (T322), in the plain runs that have it. `gone` is rare, and sim.test.ts asks for it.
 export const OUTSIDE_ACTIONS = ["approve", "changes", "refused", "again"].map((a) => `Outside.${a}`);
+// The owner's halts a resume unless main is red handed to the red main (T425), in the plain runs that have it.
+export const HALT_ACTIONS = ["Halt.handedOver"];
 
 export type TicketAction = (typeof TICKET_ACTIONS)[number];
 

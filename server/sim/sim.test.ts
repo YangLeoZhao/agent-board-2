@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DOOR_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
+import { DOOR_ACTIONS, HALT_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
 import { checkAggregate, parseExpectedChunkSeeds } from "./check-aggregate.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
@@ -123,7 +123,7 @@ describe("checkAggregate", () => {
     dirs.push(d);
     return d;
   };
-  const COUNTED = [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS];
+  const COUNTED = [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS, ...HALT_ACTIONS];
   // The first chunk has what the stories fired beside its seeds' actions (sim-chunk.ts addStories); the others have not.
   const validChunk = (start = 1) => {
     const actions: Record<string, number> = {};

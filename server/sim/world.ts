@@ -339,6 +339,29 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     return { status: res.status, data };
   };
 
+  // T425: the owner resumes unless main is red (spec/Halt.tla ResumeUnlessRed), judged at once by the factory row before
+  // and after and by the answer. A halt not the owner's is refused and stands as it was; the owner's over a red main is
+  // handed to the red main, which the factory ends by itself once main is green (GreenEnds); the owner's otherwise ends.
+  let handedOver = 0;
+  const resumeUnlessRed = async (): Promise<void> => {
+    const before = factoryRow(rawDb);
+    const { status, data } = await ownerCmd("POST", "/factory/resume", { unless_red: true });
+    const after = factoryRow(rawDb);
+    const owners = before.halted && before.halt_reason === "owner";
+    const ok = !owners
+      ? status === 409 && after.halted === before.halted && after.halt_reason === before.halt_reason
+      : before.main_red
+        ? status === 200 && "halted" in data && after.halted && after.halt_reason === "baseline"
+        : status === 200 && !("halted" in data) && !after.halted;
+    if (!ok) {
+      fail(seed, at.step, "UnlessRed", `a resume unless main is red, halted=${before.halted} for ${before.halt_reason} with main_red=${before.main_red}, ` +
+        `answered ${status} ${JSON.stringify(data)} and left halted=${after.halted} for ${after.halt_reason}`);
+    }
+    if (owners && before.main_red) handedOver++;
+  };
+  // Its draws are its own, in one seed of four of a plain run: a seed without it runs as it did.
+  const unlessRed = story === null && !brokenBuilds && !conflictAtOpen && seed % 4 === 0 ? new Rng(seed ^ 0x425425) : null;
+
   await boot();
   initialFactory = structuredClone(factoryRow(rawDb));
   rebuildChecker = new RebuildChecker(env, SCHEMA, initialFactory);
@@ -634,6 +657,14 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         await ownerCmd("POST", "/factory/resume", {}); // one that finds the factory running already is no failure
         checks();
       },
+      halt: async () => {
+        await ownerCmd("POST", "/factory/halt", { note: "sim story halt" });
+        checks();
+      },
+      resumeUnlessRed: async () => {
+        await resumeUnlessRed();
+        checks();
+      },
       until,
     };
   }
@@ -867,6 +898,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       }
     }
 
+    // Now and then the owner resumes a halted factory unless main is red.
+    if (unlessRed !== null && factoryRow(rawDb).halted && unlessRed.bool(0.2)) await resumeUnlessRed();
     if (door !== null) {
       const open = factoryRow(rawDb).door === "open";
       if (await door.act(doorApi, open)) await switchDoor(!open);
@@ -1035,6 +1068,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const actions = emptyActionCounts();
   countTicketActions(rawDb, actions);
   if (outside !== null) for (const [k, v] of Object.entries(outside.counts)) (actions as Record<string, number>)[`Outside.${k}`] = v;
+  if (handedOver > 0) (actions as Record<string, number>)["Halt.handedOver"] = handedOver;
   const events = rawDb.exec("SELECT COUNT(*) AS n FROM events")[0]!.n as number;
   const mergedByFactory = github.mergedTrees.filter((m) => m.by === "factory").length;
 
