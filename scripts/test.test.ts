@@ -39,6 +39,13 @@ function makeScratchRepo(): string {
     { mode: 0o755 },
   );
   writeFileSync(join(repo, "scripts", "fetch-tlc.sh"), `#!/usr/bin/env bash\necho "stand-in fetch-tlc.sh"\n`, { mode: 0o755 });
+  // A stand-in for the graphs, which says what it was asked for; GRAPH_FAIL fails it. The conformance tests' config.
+  writeFileSync(
+    join(repo, "scripts", "tlc-graphs.sh"),
+    `#!/usr/bin/env bash\nprintf 'stand-in tlc-graphs.sh: [%s]\\n' "$*"\nif [[ -n \${GRAPH_FAIL-} ]]; then echo "graph of \${1-all}: TLC failed"; exit 1; fi\n`,
+    { mode: 0o755 },
+  );
+  copyFileSync(join(ROOT, "vitest.conformance.config.ts"), join(repo, "vitest.conformance.config.ts"));
 
   writeFileSync(
     join(repo, "package.json"),
@@ -836,6 +843,150 @@ describe("scripts/test.sh --changed model check", () => {
     git(repo, "commit", "-q", "-m", "a jar");
     git(repo, "stash", "pop", "-q");
     expectChecked(runSpecs(repo, [], { TLA2TOOLS: "" }), ONLY_BASE, "Base User", ".tools/tla2tools.jar");
+  });
+});
+
+describe("scripts/test.sh --changed conformance", () => {
+  const CFG = "\\* expect: pass\nSPECIFICATION Spec\n";
+  const tla = (name: string, ...lines: string[]) => [`---- MODULE ${name} ----`, ...lines, "===="].join("\n") + "\n";
+  const line = (modules: string) => `test.sh: conformance of ${modules}; CI checks every module\nstand-in tlc-graphs.sh: [${modules.replaceAll(", ", " ")}]\n`;
+
+  /**
+   * The scratch repository with spec/Base, spec/User, which extends Base, and spec/Lone, each with a config;
+   * core/base.ts and core/user.ts, each with a conformance test that leaves conform:<module>; Lone has none.
+   * With stop, a committed type error ends the tests after the conformance, and a fallback after the text budget.
+   */
+  function conformRepo(stop = true): string {
+    const repo = makeScratchRepo();
+    mkdirSync(join(repo, "spec"));
+    mkdirSync(join(repo, "core", "test"), { recursive: true });
+    for (const [file, text] of [
+      ["spec/Base.tla", tla("Base", "EXTENDS Naturals")],
+      ["spec/Base.cfg", CFG],
+      ["spec/User.tla", tla("User", "EXTENDS Base")],
+      ["spec/User.cfg", CFG],
+      ["spec/Lone.tla", tla("Lone")],
+      ["spec/Lone.cfg", CFG],
+      ["core/test/Base.conf.cfg", CFG],
+      ["core/test/conform.ts", "export const conform = 1;\n"],
+      ["core/fn.ts", "export const fn = 1;\n"],
+    ] as const) writeFileSync(join(repo, file), text);
+    for (const m of ["base", "user"]) {
+      writeFileSync(join(repo, "core", `${m}.ts`), `export const ${m} = 1;\n`);
+      writeFileSync(
+        join(repo, "core", "test", `${m}.conformance.ts`),
+        `import { appendFileSync } from "node:fs";
+import { expect, test } from "vitest";
+import { ${m} } from "../${m}.ts";
+import { conform } from "./conform.ts";
+test("conform:${m}", () => {
+  if (process.env.MARKER_FILE) appendFileSync(process.env.MARKER_FILE, "conform:${m}\\n");
+  expect(${m} + conform).toBe(2);
+});
+`,
+      );
+    }
+    if (stop) writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "conformance");
+    return repo;
+  }
+
+  function edit(repo: string, file: string, comment = "//"): void {
+    writeFileSync(join(repo, file), readFileSync(join(repo, file), "utf8") + `${comment} edited\n`);
+  }
+
+  function runConform(repo: string, env: Record<string, string> = {}) {
+    return runChanged(repo, [], { TLA2TOOLS: "/jar/tla2tools.jar", TLC_FAIL: "", GRAPH_FAIL: "", ...env });
+  }
+
+  test("a module's code makes its graphs and runs its conformance, before the tests", () => {
+    const repo = conformRepo(false);
+    edit(repo, "core/base.ts");
+    const r = runConform(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(line("Base"));
+    expect(r.stdout.indexOf(line("Base"))).toBeLessThan(r.stdout.indexOf("test.sh: reduced ("));
+    expect(r.stdout).not.toContain("model check");
+    expect(r.markers[0]).toBe("conform:base");
+    expect(r.markers).not.toContain("conform:user");
+    expect(r.markers).toContain("test:a");
+  });
+
+  test("its conformance test and its config under core/test ask for it too", () => {
+    const repo = conformRepo();
+    for (const [file, comment] of [["core/test/base.conformance.ts", "//"], ["core/test/Base.conf.cfg", "\\*"]] as const) {
+      edit(repo, file, comment);
+      const r = runConform(repo);
+      expect(r.stdout, file).toContain(line("Base"));
+      expect(r.markers[0], file).toBe("conform:base");
+      expect(r.markers, file).not.toContain("conform:user");
+      git(repo, "checkout", "-q", "--", file);
+    }
+  });
+
+  test("a changed spec asks for its module and who uses it, after the model check", () => {
+    const repo = conformRepo();
+    edit(repo, "spec/Base.tla", "\\*");
+    const r = runConform(repo);
+    const checked = "test.sh: model check of Base, User, changed or using what changed; CI checks every config\nstand-in tlc.sh: [Base User]\n";
+    expect(r.stdout).toContain(`${checked}${line("Base, User")}`);
+    expect(r.stdout.indexOf(line("Base, User"))).toBeLessThan(r.stdout.indexOf("test.sh: reduced ("));
+    expect([...r.markers.slice(0, 2)].sort()).toEqual(["conform:base", "conform:user"]);
+    expect(r.markers.slice(2)).toEqual(["full:text-budget"]);
+  });
+
+  test("neither a module's code nor its spec, nor how the graphs are made, runs no conformance", () => {
+    const repo = conformRepo(false);
+    const cases: [string, string][] = [["src/a.ts", "//"], ["core/fn.ts", "//"], ["spec/Lone.tla", "\\*"], ["scripts/tlc-graphs.sh", "#"]];
+    for (const [file, comment] of cases) {
+      edit(repo, file, comment);
+      const r = runConform(repo, { GRAPH_FAIL: "1" });
+      expect(r.stdout, file).not.toContain("conformance of");
+      expect(r.stdout, file).not.toContain("stand-in tlc-graphs.sh");
+      expect(r.markers.filter((m) => m.startsWith("conform:")), file).toEqual([]);
+      git(repo, "checkout", "-q", "--", file);
+    }
+  });
+
+  test("a shared file asks for every module", () => {
+    const repo = conformRepo();
+    for (const file of ["core/test/conform.ts", "vitest.conformance.config.ts"]) {
+      edit(repo, file);
+      const r = runConform(repo);
+      expect(r.stdout, file).toContain(line("Base, User"));
+      expect([...r.markers.slice(0, 2)].sort(), file).toEqual(["conform:base", "conform:user"]);
+      git(repo, "checkout", "-q", "--", file);
+    }
+  });
+
+  test("a renamed module's code asks for it by its old name", () => {
+    const repo = conformRepo();
+    git(repo, "mv", "core/user.ts", "core/other.ts");
+    const r = runConform(repo);
+    expect(r.stdout).toContain(line("User"));
+    expect(r.status).not.toBe(0);
+  });
+
+  test("a failing conformance test fails the command, and no other test runs", () => {
+    const repo = conformRepo(false);
+    writeFileSync(join(repo, "core", "base.ts"), "export const base = 2;\n");
+    const r = runConform(repo);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain(line("Base"));
+    expect(r.stdout).not.toContain("test.sh: reduced");
+    expect(r.stdout).not.toContain("test.sh: related");
+    expect(r.markers).toEqual(["conform:base"]);
+  });
+
+  test("a graph that cannot be made fails the command, and no test runs", () => {
+    const repo = conformRepo(false);
+    edit(repo, "core/base.ts");
+    const r = runConform(repo, { GRAPH_FAIL: "1" });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain(`${line("Base")}graph of Base: TLC failed\n`);
+    expect(r.stdout).not.toContain("test.sh: reduced");
+    expect(r.markers).toEqual([]);
   });
 });
 
