@@ -11,7 +11,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PREFIXED_TOKEN, scrubJson } from "../server/log.ts";
+import { cutStringTokens, PREFIXED_TOKEN, scrubJson } from "../server/log.ts";
 
 export const AUTHOR = { name: "agent-board factory", email: "factory@agent-board.invalid" };
 
@@ -183,7 +183,9 @@ export const CI_LOG_DEFAULT_TIMEOUT_MS = 30_000;
 // A private key, a token known by how it begins (the server's PREFIXED_TOKEN: GitHub's, the model account's, the Devin
 // service's) and a JWT. Nothing else of the server's rule (scrubText): an address or a word after `Bearer` stays, since
 // a test may have failed on it and the builder must read it in the CI log. A token split across lines (e.g. by a
-// newline or Actions timestamp prefix) cannot be detected by text search.
+// newline or Actions timestamp prefix) cannot be detected by text search. In a terminal string (a window's title) such a
+// token goes wherever it begins, and one the string splits goes too, as in the server's rule; this is read first, while
+// a beginning before a string still stands.
 const SECRET_SHAPES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   PREFIXED_TOKEN,
@@ -193,6 +195,7 @@ const SECRET_SHAPES = [
 export function scrubSecrets(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const s of secrets) if (s.length > 0) out = out.split(s).join("[REDACTED]");
+  out = cutStringTokens(out, "[REDACTED]");
   for (const shape of SECRET_SHAPES) out = out.replace(shape, "[REDACTED]");
   return out;
 }
@@ -279,13 +282,17 @@ export async function readScrubbedTail(
         } else if (pending.length > lineHoldMax) {
           // Bound memory on pathological newline-free streams; back up to a
           // non-token character (space, =, ", :, etc.) so a JWT or GitHub token
-          // crossing the boundary is never cut in half.
+          // crossing the boundary is never cut in half. Cut before an escape or
+          // sequence a token may follow (`\n`, `%20`, a colour), not inside it.
           const target = safeSlice(pending, pending.length - overlap);
           let cut = target;
           const minCut = Math.max(0, target - 4096);
           for (let i = target - 1; i >= minCut; i--) {
             if (/[^A-Za-z0-9_.-]/.test(pending[i]!)) {
               cut = i + 1;
+              const from = Math.max(0, cut - 32);
+              const escape = /[\x1b\\%][^\s]{0,31}$/.exec(pending.slice(from, cut));
+              if (escape !== null) cut = from + escape.index;
               break;
             }
           }

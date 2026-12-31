@@ -32,9 +32,26 @@ const PRIVATE_KEY = new RegExp(
 // sentence's and stays. At least 20 characters follow the beginning. After `cog_`, one of the first 41 is a digit or a
 // capital, as in a key made at random, so a long name in small letters stays; the bound of 40 before it keeps this fast
 // on a text that repeats the beginning.
-// It may start after a non-letter/digit (including `_`), a terminal sequence, a written control escape (`\n`,
-// etc.), a percent-encoded byte, or a written terminal colour with or without its final letter.
-export const PREFIXED_TOKEN = /(?=[gsc])(?<=^|[^A-Za-z0-9]|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[()][0-9A-Za-z]|\\[bfnrt]|%[0-9A-Fa-f]{2}|\\(?:u001[bB]|x1[bB]|033|e)\[[0-9;]*[A-Za-z]?)(?:gh[pousr]_|github_pat_|sk-ant-|cog_(?=[a-z._~+=-]{0,40}[0-9A-Z]))[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+// It may start after a non-letter/digit (including `_`), a terminal sequence (`ESC [`, with or without its final
+// character), any other terminal escape (`ESC`, blanks to `/`, one character from `0` to `~`: `ESC c`, `ESC (B`), a
+// written control escape (`\n`, etc.), a written `\u` with four hex digits or `\x` with two, a percent-encoded byte, a
+// written terminal colour with or without its final letter, or a colour whose escape is gone or written in another
+// way (`[`, digits and semicolons, `m`). A terminal sequence may also begin with its 8-bit introducer (`\x9b`).
+export const PREFIXED_TOKEN = /(?=[gsc])(?<=^|[^A-Za-z0-9]|(?:\x1b\[|\x9b)[0-?]*[ -\/]*[@-~]?|\x1b[ -\/]*[0-~]|\\[bfnrt]|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|%[0-9A-Fa-f]{2}|\\(?:u001[bB]|x1[bB]|033|e)\[[0-9;]*[A-Za-z]?|\[[0-9;]*m)(?:gh[pousr]_|github_pat_|sk-ant-|cog_(?=[a-z._~+=-]{0,40}[0-9A-Z]))[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+
+// A terminal's string (OSC, a window's title or a link; DCS, SOS, PM, APC), with its 7- or 8-bit introducer, to BEL, ST
+// or the text's end. Its text runs straight into a token, so one may begin anywhere in it: STRING_TOKEN, which is
+// PREFIXED_TOKEN with nothing asked of what stands before, is looked for in each string. A look-back alternative
+// could not do this in time in proportion to the length.
+// A string may also split a token whose beginning stands right before it: BEGINNING_AT, PREFIXED_TOKEN's look-back and
+// beginning, is tried at each place of the run of a token's characters before the string, and the first that is one is
+// read on with the string's first run of them, after its introducer and its numbers and semicolons (`0;` of a title).
+const TERMINAL_STRING = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*/g;
+const STRING_TOKEN = new RegExp(PREFIXED_TOKEN.source.slice(PREFIXED_TOKEN.source.indexOf("(?:gh[")), "g");
+const TOKEN_AT_START = new RegExp(`^${STRING_TOKEN.source}`);
+const BEGINNING_AT = new RegExp(`${PREFIXED_TOKEN.source.slice(0, PREFIXED_TOKEN.source.indexOf("(?:gh["))}(?:gh[pousr]_|github_pat_|sk-ant-|cog_)`, "y");
+const STRING_RUN = /^(?:\x1b.|[\x80-\x9f])(?:[0-9]*;)*([A-Za-z0-9._~+=-]*)/;
+const TOKEN_CHAR = /[A-Za-z0-9._~+=-]/;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY,
@@ -58,6 +75,35 @@ const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
 
 type Place = [start: number, end: number];
 
+// The places of the tokens in each terminal string of the text, and of a token one splits: its part before the string
+// and its part in it, so the introducer stays. The runs before two strings do not overlap, so this is linear.
+function stringTokens(s: string): Place[] {
+  const found: Place[] = [];
+  for (const str of s.matchAll(TERMINAL_STRING)) {
+    for (const m of str[0].matchAll(STRING_TOKEN)) found.push([str.index + m.index, str.index + m.index + m[0].length]);
+    let from = str.index;
+    while (from > 0 && TOKEN_CHAR.test(s[from - 1]!)) from--;
+    for (let p = from; p < str.index; p++) {
+      BEGINNING_AT.lastIndex = p;
+      if (!BEGINNING_AT.test(s)) continue;
+      const [head, run] = STRING_RUN.exec(str[0])!;
+      const before = s.slice(p, str.index);
+      const token = TOKEN_AT_START.exec(before + run!)?.[0];
+      if (token !== undefined && token.length > before.length) {
+        const start = str.index + head.length - run!.length;
+        found.push([p, str.index], [start, start + token.length - before.length]);
+      }
+      break;
+    }
+  }
+  return found;
+}
+
+// The text with each token in or split by a terminal string replaced by `mark`; the runner's rule reads them so too.
+export function cutStringTokens(s: string, mark: string): string {
+  return cut(s, stringTokens(s), mark);
+}
+
 // The places of what looks like a credential, a pattern's prefix group no part of one: SECRET_PATTERNS in turn, the
 // places of each rising. Each match is masked by as many `]`, so that the next pattern sees places of the same text.
 function credentials(s: string): Place[] {
@@ -79,7 +125,7 @@ function credentials(s: string): Place[] {
 }
 
 // The text with each place replaced by `[redacted]`; places that overlap are one.
-function cut(s: string, places: Place[]): string {
+function cut(s: string, places: Place[], mark = "[redacted]"): string {
   places.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
   let out = "";
   let done = 0;
@@ -87,7 +133,7 @@ function cut(s: string, places: Place[]): string {
     const start = places[i]![0];
     let end = places[i]![1];
     for (i++; i < places.length && places[i]![0] < end; i++) end = Math.max(end, places[i]![1]);
-    out += `${s.slice(done, start)}[redacted]`;
+    out += `${s.slice(done, start)}${mark}`;
     done = end;
   }
   return out + s.slice(done);
@@ -96,8 +142,8 @@ function cut(s: string, places: Place[]): string {
 // The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
 // each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
 // `Bearer` or a word joined by them, and with each run gone, which finds one they split. The original text is also read
-// for tokens with a known beginning after a terminal sequence. Only the credential is cut, with what is unseen
-// inside it; every other character stays. A text with nothing unseen is read once.
+// for tokens with a known beginning after a terminal sequence or in a terminal string. Only the credential is cut, with
+// what is unseen inside it; every other character stays. A text with nothing unseen is read once.
 export function scrubText(s: string): string {
   const at: number[] = []; // where in the text with no run each run was
   const shift: number[] = []; // the length of the runs up to it, that one too
@@ -120,7 +166,7 @@ export function scrubText(s: string): string {
   };
   const mapped = credentials(gone).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
   const prefixed = Array.from(s.matchAll(PREFIXED_TOKEN), (m): Place => [m.index, m.index + m[0].length]);
-  return cut(s, [...credentials(spaced), ...mapped, ...prefixed]);
+  return cut(s, [...credentials(spaced), ...mapped, ...prefixed, ...stringTokens(s)]);
 }
 
 // The same JSON value with each string in it, a key or a value at any depth, scrubbed.

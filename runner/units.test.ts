@@ -355,6 +355,65 @@ describe("runAgent", () => {
     expect(words("é".repeat(300))).toBe("é".repeat(120));
   });
 
+  test("commandWords takes out a token after a letter and a colour, and one a colour splits", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const gh = "ghp_" + "Ab9".repeat(12);
+    expect(commandWords(`echo a\x1b[31m${gh} done`, [], token)).toBe("echo a[REDACTED] done");
+    expect(commandWords(`echo ${gh.slice(0, 12)}\x1b[0m${gh.slice(12)} done`, [], token)).toBe("echo [REDACTED] done");
+  });
+
+  test("commandWords takes out a token after a letter and an 8-bit colour, and one in a window's title", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const gh = "ghp_" + "Ab9".repeat(12);
+    expect(commandWords(`echo a\x9b31m${gh} done`, [], token)).toBe("echo a31m[REDACTED] done");
+    expect(commandWords(`echo a\x1b]0;t${gh} done`, [], token)).toBe("echo a0;t[REDACTED] done");
+    expect(commandWords(`echo a\x9d0;t${gh}\x07 done`, [], token)).toBe("echo a0;t[REDACTED] done");
+  });
+
+  test("commandWords takes out a token a window's title splits", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const gh = "ghp_" + "Ab9".repeat(12);
+    expect(commandWords(`echo ${gh.slice(0, 4)}\x1b]0;t${gh.slice(4)} done`, [], token)).toBe("echo [REDACTED]0;[REDACTED] done");
+    expect(commandWords(`echo ${gh.slice(0, 10)}\x9d0;t${gh.slice(10)}\x07 done`, [], token)).toBe("echo [REDACTED]0;[REDACTED] done");
+  });
+
+  test("a failed session's note has no token after a letter and a colour", async () => {
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const r = await runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h",
+      exec: () => Promise.resolve({ code: 1, timedOut: false, stdout: `before\nsaw a\x1b[31m${gh}\x1b[0m here\n` }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain("saw a[REDACTED] here");
+    expect(r.note).not.toContain(gh.slice(4));
+  });
+
+  test("a failed session's note has no token after a letter and an 8-bit colour, nor in a window's title", async () => {
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const r = await runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h",
+      exec: () => Promise.resolve({ code: 1, timedOut: false, stdout: `before\nsaw a\x9b31m${gh} here\ntitle a\x1b]0;t${gh} there\n` }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain("saw a31m[REDACTED] here");
+    expect(r.note).toContain("title a0;t[REDACTED] there");
+    expect(r.note).not.toContain(gh.slice(4));
+  });
+
+  test("a failed session's note has no token a window's title splits", async () => {
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const r = await runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h",
+      exec: () => Promise.resolve({ code: 1, timedOut: false, stdout: `before\ntitle ${gh.slice(0, 4)}\x1b]0;t${gh.slice(4)}\x07 there\n` }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain("title [REDACTED] there");
+    expect(r.note).not.toContain(gh.slice(4));
+  });
+
   test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
     expect((await ran({ code: 0, timedOut: false, stdout: line() })).ok).toBe(true);
     expect((await ran({ code: 0, timedOut: true, stdout: line() })).ok).toBe(false);
@@ -938,6 +997,25 @@ describe("CI log streaming, scrubbing, and caps", () => {
     }
   });
 
+  test("scrubSecrets keeps an 8-bit sequence and a terminal string and takes the tokens after and in them", () => {
+    const token = `ghs_${"a1".repeat(10)}`;
+    for (const before of ["\x9b31m", "\x9b1", "\x1b]0;t", "\x9d0;t", "\x1bPq", "\x9fa"]) {
+      expect(scrubSecrets(`token${before}${token} ok`, []), JSON.stringify(before)).toBe(`token${before}[REDACTED] ok`);
+    }
+    const ended = `token\x1b]0;t\x07x${token} ok`;
+    expect(scrubSecrets(ended, [])).toBe(ended);
+  });
+
+  test("scrubSecrets takes a token a terminal string splits, and keeps the string's introducer", () => {
+    const body = "a1".repeat(18);
+    for (const [introducer, text] of [["\x1b]0;", "t"], ["\x9d0;", "t"], ["\x1bP", "q"], ["\x1b^", "a"]] as const) {
+      expect(scrubSecrets(`token ghp_${introducer}${text}${body}`, []), JSON.stringify(introducer)).toBe(`token [REDACTED]${introducer}[REDACTED]`);
+      expect(scrubSecrets(`token ghp_a1${introducer}${text}${body}\x07 ok`, []), JSON.stringify(introducer)).toBe(`token [REDACTED]${introducer}[REDACTED]\x07 ok`);
+    }
+    const letter = `token xghp_\x1b]0;t${body} ok`;
+    expect(scrubSecrets(letter, [])).toBe(letter);
+  });
+
   test("scrubSecrets keeps JSON's written newline and colour and takes the tokens that follow them", () => {
     const token = `cog_${"a1".repeat(10)}`;
     const input = JSON.stringify({ text: `line\n${token} \x1b[32m${token}` });
@@ -987,6 +1065,27 @@ describe("CI log streaming, scrubbing, and caps", () => {
       const out = await read([line], limit);
       expect(out, `cut at ${limit}`).toBe(expected);
       expect(out).not.toContain(shortest);
+    }
+  });
+
+  test("readScrubbedTail cuts a line of more than 64 KiB before an escape a token follows, wherever the cut falls", async () => {
+    const enc = new TextEncoder();
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const lead = "x ".repeat(32_700);
+    for (const before of ["\\n", "%20", "\x1b[32m", "\\u001b[32m"]) {
+      for (let after = 180; after <= 320; after++) {
+        const rest = ` ${"z".repeat(after - 1)}`;
+        const out = await readScrubbedTail(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(enc.encode(`${lead}${before}${gh}${rest}`));
+              c.close();
+            },
+          }),
+          { maxReadBytes: 256 * 1024, tailBytes: 128 * 1024, secrets: [] },
+        );
+        expect(out, `${JSON.stringify(before)}, ${after} after`).toBe(`${lead}${before}[REDACTED]${rest}`);
+      }
     }
   });
 
