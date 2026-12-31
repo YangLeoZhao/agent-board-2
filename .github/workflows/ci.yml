@@ -150,11 +150,11 @@ jobs:
   # The Python crafting tools in crafting/. They install nothing, and nothing of the factory's reads them.
   test-crafting:
     runs-on: ubuntu-latest
-    timeout-minutes: 30 # a suite took 5 to 6 minutes on 2026-12-31
+    timeout-minutes: 30 # the slow suites took 5 to 6 minutes on 2026-12-31
     strategy:
       fail-fast: false
       matrix:
-        suite: [calculator, rules, strategies]
+        suite: [calculator, rules, strategies, tests]
     steps:
       - uses: actions/checkout@v5
       - run: |

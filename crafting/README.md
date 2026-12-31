@@ -4,7 +4,7 @@ Set up by Claude on 2026-12-24 at Leo's request. The knowledge base is the "PoE2
 
 The copy that runs is `~/poe2-crafting` on Leo's Mac, imported here on 2026-12-31. A merge here does not change that copy: it has to be copied over. `monitor/data/` (the saved listings, which hold seller names) and one-off research files are not in this repository, so `research/rank.py` needs the Mac's data to rank anything.
 
-Tests, in each of `calculator/`, `rules/` and `strategies/`: `python3 -m unittest`.
+Tests, in each of `calculator/`, `rules/`, `strategies/` and `tests/` (the monitor and research scripts): `python3 -m unittest`.
 
 ## monitor/ : listing monitor
 
