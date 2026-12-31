@@ -411,12 +411,17 @@ EOF
     ') || exit 1
     IFS=$'\t' read -r halted_by_us resumed behind server_commit <<<"$preflight"
 
-    # halt and resume, bounded: a request that hangs stops the rollout instead of hanging it.
+    # halt and resume, bounded: a request that hangs stops the rollout instead of hanging it. The call, and its failure.
+    factory_send() {
+      env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" \
+        FACTORY_TIMEOUT_MS="$(awk -v s="$call_timeout_s" 'BEGIN { printf "%d", (s * 1000 < 1 ? 1 : s * 1000) }')" node scripts/factory "$@"
+    }
+    factory_failed() {
+      die "rollout stopped at step ${1}/9: scripts/factory $2 failed or did not answer within ${call_timeout_s}s; the factory's halt state is unknown: read it with \`scripts/factory get factory\` (halted, halt_seq). Running \`${rerun}\` reads it first: halted by this rollout, it continues; already resumed, it verifies and finishes"
+    }
     factory_call() {
       local step=$1; shift
-      env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" \
-        FACTORY_TIMEOUT_MS="$(awk -v s="$call_timeout_s" 'BEGIN { printf "%d", (s * 1000 < 1 ? 1 : s * 1000) }')" node scripts/factory "$@" ||
-        die "rollout stopped at step ${step}/9: scripts/factory $1 failed or did not answer within ${call_timeout_s}s; the factory's halt state is unknown: read it with \`scripts/factory get factory\` (halted, halt_seq). Running \`${rerun}\` reads it first: halted by this rollout, it continues; already resumed, it verifies and finishes"
+      factory_send "$@" || factory_failed "$step" "$1"
     }
 
     stop_halted() {
@@ -782,23 +787,34 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
           process.exit(1);
         }
         const runnerSummary = enabled.length === 0 ? "none" : enabled.map((r) => `${r.name}@${String(r.version).slice(0, 7)}`).join(", ");
-        process.stdout.write(`${dbMig}\t${runnerSummary}`);
+        process.stdout.write(`${dbMig}\t${runnerSummary}\t${resumed ? "" : f.halt_seq}`);
       })().catch((e) => {
         console.error(`deploy.sh: rollout stopped at step 8/9: ${e.message}; ${state()}`);
         process.exit(1);
       });
     ') || exit 1
-    IFS=$'\t' read -r db_migration runner_summary <<<"$verify_out"
+    IFS=$'\t' read -r db_migration runner_summary halt_seq <<<"$verify_out"
 
-    # Step 9: Resume unless main is red, in one step on the server; confirm unhalted, or halted because main is red,
-    # + fresh tick, print summary.
+    # Step 9: Resume unless main is red, only the halt step 8 found to be this rollout's, in one step on the server; confirm
+    # unhalted, or halted because main is red, or by a Halt the owner set meanwhile, + fresh tick, print summary.
     echo "deploy.sh: rollout step 9/9: resuming factory"
+    held=0
     if [[ $resumed -eq 1 ]]; then
       echo "deploy.sh: rollout step 9/9: already resumed by an earlier run, skipping"
     else
-      factory_call 9 resume unless-red
+      # The answer is held back, exactly as printed: refused because a Halt was set since, it is not printed if the
+      # check below finds the owner's halt. Any other failure stops here.
+      resume_status=0
+      answer=$(factory_send resume unless-red "$halt_seq"; s=$?; printf x; exit $s) || resume_status=$?
+      answer=${answer%x}
+      if [[ $resume_status -ne 0 && $answer == *'"why":"halted-since"'* ]]; then
+        held=1
+      else
+        printf %s "$answer"
+        [[ $resume_status -eq 0 ]] || factory_failed 9 resume
+      fi
     fi
-    main_red=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE TICK_FRESH_MS=$tick_fresh_ms node -e '
+    after_resume=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE TICK_FRESH_MS=$tick_fresh_ms HELD=$held node -e '
       const { readFileSync } = require("node:fs");
       '"$answers"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
@@ -808,21 +824,30 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
         const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`GET /factory answered HTTP ${res.status}`);
         const f = factoryOf(await res.json()).factory;
+        // Refused because a Halt was set since: halted by the owner, the halt is his, to end on his word. Any other halt,
+        // as an invariant breaking, or none, is a failure of the resume.
+        const owners = process.env.HELD === "1" && f.halted && f.halt_reason === "owner";
+        if (process.env.HELD === "1" && !owners) return process.stdout.write("refused");
         // Halted because main is red, at the resume or just after it: the factory ends that halt by itself. Any other halt fails.
         const red = f.halted && f.halt_reason === "baseline";
-        if (f.halted && !red) throw new Error("factory is still halted after resume");
+        if (f.halted && !red && !owners) throw new Error("factory is still halted after resume");
         if (typeof f?.tick_at !== "number" || Date.now() - f.tick_at > freshMs) {
           throw new Error(`factory tick_at is stale (${f?.tick_at ?? "none"})`);
         }
-        process.stdout.write(red ? "1" : "0");
+        process.stdout.write(owners ? "2" : red ? "1" : "0");
       })().catch((e) => {
         console.error(`deploy.sh: rollout step 9/9 post-resume check failed: ${e.message}`);
         process.exit(1);
       });
     ') || exit 1
+    if [[ $after_resume == refused ]]; then
+      printf %s "$answer"
+      factory_failed 9 resume
+    fi
     elapsed=$(($(date +%s) - rollout_start))
     echo "deploy.sh: rollout complete — commit ${head} (${head:0:7}), migration ${db_migration}, runners: ${runner_summary}, elapsed ${elapsed}s"
-    [[ $main_red != 1 ]] || echo "deploy.sh: rollout: main is red: the factory stays halted, and resumes by itself once main is green; there is nothing left to run"
+    [[ $after_resume != 1 ]] || echo "deploy.sh: rollout: main is red: the factory stays halted, and resumes by itself once main is green; there is nothing left to run"
+    [[ $after_resume != 2 ]] || echo "deploy.sh: rollout: a Halt was set during the rollout: the factory stays halted until you run \`scripts/factory resume unless-red\`"
     ;;
   rollback)
     shift

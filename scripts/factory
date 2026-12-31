@@ -19,9 +19,10 @@ const USAGE = `usage: scripts/factory <command>
                                       [{"path": "a.ts", "text": "one line"}, {"path": "b.ts"}]; none, no list
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
-  halt [note]                         resume [unless-red]      (a note may not start with --)
+  halt [note]                         resume [unless-red [<seq>]]   (a note may not start with --)
                                       unless-red: the owner's halt only; on a red main it stays halted, and
                                       resumes by itself once main is green
+                                      <seq>: only the halt the event <seq> made, and only if no Halt was set since
   door open | door close | door <n>   lets the doctor propose fixes for parked tickets, or not; <n>, 1 to 12, opens nothing:
                                       it is the most proposals the doctor may make in any 24 hours. Then it says what is so now
   seats <seat,...>                    the reviews every change needs: claude, claude,instinct or instinct
@@ -73,7 +74,9 @@ const COMMANDS = {
   resume: (...words) =>
     words.length === 0 ? ["POST", "factory/resume", {}]
     : words.length === 1 && words[0] === "unless-red" ? ["POST", "factory/resume", { unless_red: true }]
-    : usage(`resume, or resume unless-red, not "${words.join(" ")}"`),
+    : words.length === 2 && words[0] === "unless-red" && /^[1-9][0-9]*$/.test(words[1]) && Number.isSafeInteger(Number(words[1]))
+      ? ["POST", "factory/resume", { unless_red: true, if_halt: Number(words[1]) }]
+    : usage(`resume, resume unless-red, or resume unless-red <seq>, not "${words.join(" ")}"`),
   door: (to) =>
     to === "open" || to === "close" ? ["POST", "factory/door", { open: to === "open" }]
     : /^\d+$/.test(to) ? ["POST", "factory/door", { proposals_a_day: Number(to) }]
