@@ -279,13 +279,17 @@ export async function readScrubbedTail(
         } else if (pending.length > lineHoldMax) {
           // Bound memory on pathological newline-free streams; back up to a
           // non-token character (space, =, ", :, etc.) so a JWT or GitHub token
-          // crossing the boundary is never cut in half.
+          // crossing the boundary is never cut in half. Cut before an escape or
+          // sequence a token may follow (`\n`, `%20`, a colour), not inside it.
           const target = safeSlice(pending, pending.length - overlap);
           let cut = target;
           const minCut = Math.max(0, target - 4096);
           for (let i = target - 1; i >= minCut; i--) {
             if (/[^A-Za-z0-9_.-]/.test(pending[i]!)) {
               cut = i + 1;
+              const from = Math.max(0, cut - 32);
+              const escape = /[\x1b\\%][^\s]{0,31}$/.exec(pending.slice(from, cut));
+              if (escape !== null) cut = from + escape.index;
               break;
             }
           }

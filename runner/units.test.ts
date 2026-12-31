@@ -355,6 +355,25 @@ describe("runAgent", () => {
     expect(words("é".repeat(300))).toBe("é".repeat(120));
   });
 
+  test("commandWords takes out a token after a letter and a colour, and one a colour splits", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const gh = "ghp_" + "Ab9".repeat(12);
+    expect(commandWords(`echo a\x1b[31m${gh} done`, [], token)).toBe("echo a[REDACTED] done");
+    expect(commandWords(`echo ${gh.slice(0, 12)}\x1b[0m${gh.slice(12)} done`, [], token)).toBe("echo [REDACTED] done");
+  });
+
+  test("a failed session's note has no token after a letter and a colour", async () => {
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const r = await runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h",
+      exec: () => Promise.resolve({ code: 1, timedOut: false, stdout: `before\nsaw a\x1b[31m${gh}\x1b[0m here\n` }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain("saw a[REDACTED] here");
+    expect(r.note).not.toContain(gh.slice(4));
+  });
+
   test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
     expect((await ran({ code: 0, timedOut: false, stdout: line() })).ok).toBe(true);
     expect((await ran({ code: 0, timedOut: true, stdout: line() })).ok).toBe(false);
@@ -987,6 +1006,27 @@ describe("CI log streaming, scrubbing, and caps", () => {
       const out = await read([line], limit);
       expect(out, `cut at ${limit}`).toBe(expected);
       expect(out).not.toContain(shortest);
+    }
+  });
+
+  test("readScrubbedTail cuts a line of more than 64 KiB before an escape a token follows, wherever the cut falls", async () => {
+    const enc = new TextEncoder();
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const lead = "x ".repeat(32_700);
+    for (const before of ["\\n", "%20", "\x1b[32m", "\\u001b[32m"]) {
+      for (let after = 180; after <= 320; after++) {
+        const rest = ` ${"z".repeat(after - 1)}`;
+        const out = await readScrubbedTail(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(enc.encode(`${lead}${before}${gh}${rest}`));
+              c.close();
+            },
+          }),
+          { maxReadBytes: 256 * 1024, tailBytes: 128 * 1024, secrets: [] },
+        );
+        expect(out, `${JSON.stringify(before)}, ${after} after`).toBe(`${lead}${before}[REDACTED]${rest}`);
+      }
     }
   });
 

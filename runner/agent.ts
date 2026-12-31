@@ -262,10 +262,11 @@ export const LONG_COMMAND_MS = 120_000;
 export const COMMAND_WORDS_MAX = 120;
 
 // A command's first words, for the runner's log: scrubbed before the cut, since
-// a secret cut in half is no longer recognised.
+// a secret cut in half is no longer recognised; as it is (a token after a
+// sequence) and with the terminal's sequences out (a token one split).
 export function commandWords(command: string, secrets: readonly string[], token: string): string {
   if (holdsToken(command, token)) return "[redacted]";
-  const plain = scrubSecrets(command.replace(TERMINAL_JUNK, ""), secrets);
+  const plain = scrubSecrets(scrubSecrets(command, secrets).replace(TERMINAL_JUNK, ""), secrets);
   const words = Array.from(plain.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim()).slice(0, COMMAND_WORDS_MAX).join("");
   return holdsToken(words, token) ? "[redacted]" : words;
 }
@@ -406,7 +407,7 @@ function lastSuccessfulResult(stdout: string): Record<string, unknown> | null {
 const TERMINAL_JUNK = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 
 function scrubbedTail(stdout: string, token: string): string | null {
-  const plain = stdout.replace(TERMINAL_JUNK, "");
+  const plain = scrubSecrets(stdout, [token]).replace(TERMINAL_JUNK, "");
   const lines = plain.split("\n").filter((l) => l.length > 0);
   if (lines.length === 0) return null;
   // Check the full untruncated stdout, raw and stripped, before slicing lines or
