@@ -11,6 +11,7 @@ const FOR: Record<StoryName, readonly string[]> = {
   "ci-again": ["Baseline", "CiAgain", "CiRetry", "CiBlame"],
   outside: [...["approve", "changes", "gone", "refused", "again"].map((k) => `Outside.${k}`), "ReviewChanges"],
   "lost-update": ["UpdateError", "OtherPush"],
+  "handed-over": ["Halt.handedOver", "MergeOk"],
 };
 const SEEDS = [1, 2, 3, 7, 8, 20];
 const NAMES = Object.keys(STORIES) as StoryName[];
@@ -28,7 +29,7 @@ describe("stories", () => {
 
   it("is told by name from the command line, and any other name is refused with the stories' names", () => {
     expect(parseArgs(["--story", "ci-again"]).story).toBe("ci-again");
-    expect(() => parseArgs(["--story", "nope"])).toThrow(/--story must name one of review-leak, ci-again, outside, lost-update/);
+    expect(() => parseArgs(["--story", "nope"])).toThrow(/--story must name one of review-leak, ci-again, outside, lost-update, handed-over/);
     expect(() => parseArgs(["--story"])).toThrow(/--story/);
   });
 
@@ -59,8 +60,8 @@ describe("stories", () => {
   });
 });
 
-// Merge rules broken on purpose, in a copy of the tree, each caught by the check named: by the story that is about it, or by
-// the plain seeds 1 to 20.
+// Rules broken on purpose, in a copy of the tree, each caught by the check named: by the story that is about it, or by the
+// plain seeds 1 to 20.
 type Edits = readonly (readonly [from: string, to: string])[];
 const FOLLOWED: Edits = [["verdictFollows(c, t.id, j, verdict, result.findings);", 'verdictFollows(c, t.id, j, "approve", result.findings);']];
 const PLANTED: readonly (readonly [name: string, file: string, edits: Edits, args: readonly string[], caught: RegExp])[] = [
@@ -77,9 +78,18 @@ const PLANTED: readonly (readonly [name: string, file: string, edits: Edits, arg
     [['job.seat === "claude" && t.built_by === r.id;', 'job.seat === "claude" && t.built_by === -1;']], ["--seeds", "20"], /^OwnWork/],
   ["a review given to the runner that built the head, only after a branch update", "core/step.ts",
     [["const built_by = merged ? t.built_by : runner", "const built_by = merged ? null : runner"]], ["--seeds", "20"], /^OwnWork/],
+  // T425: the owner's resume unless main is red.
+  ["the owner's halt over a red main ended, not handed over", "core/halt.ts",
+    [['reason: s.red ? "baseline" : "none"', 'reason: "none"']], ["--story", "handed-over"], /^UnlessRed/],
+  ["the red main's halt ended by a resume unless main is red", "core/halt.ts",
+    [['if (s.reason !== "owner") return null;', 'if (s.reason === "none") return null;']], ["--story", "handed-over"], /^UnlessRed/],
+  ["a halt handed over never ended by the factory", "server/resume.ts",
+    [["if (Go(haltOf(f)) === null) return;",
+      "if (Go(haltOf(f)) === null || x.db.exec(\"SELECT 1 FROM events WHERE seq = ? AND kind = 'Resumed'\", [f.halt_seq]).length > 0) return;"]],
+    ["--story", "handed-over"], /^GreenEnds/],
 ];
 
-describe.concurrent("merge rules broken on purpose", () => {
+describe.concurrent("rules broken on purpose", () => {
   for (const [name, file, edits, args, caught] of PLANTED) {
     it(`catches ${name} (${args.join(" ")})`, async () => {
       const stderr = await withPlanted([[file, edits]], (dir) => sim(dir, ...args));
