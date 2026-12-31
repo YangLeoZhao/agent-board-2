@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseArgs } from "./cli.ts";
 import { FAILURE, sim, withPlanted } from "./plants-harness.ts";
 import { addStories, type Summary } from "./sim-chunk.ts";
-import { STORIES, type StoryName } from "./stories.ts";
+import { RARE, STORIES, type StoryName } from "./stories.ts";
 import { runSeed } from "./world.ts";
 
 // T399: each story fires what it is for, whatever the seed's draws.
@@ -32,7 +32,7 @@ describe("stories", () => {
     expect(() => parseArgs(["--story"])).toThrow(/--story/);
   });
 
-  it("adds what the stories fired to a chunk's actions, and Story.<name>: 1 for each, and changes nothing else", async () => {
+  it("puts what the stories fired beside a chunk's actions as told, and Story.<name>: 1 for each, and changes nothing else", async () => {
     const chunk: Summary = {
       seeds: 7,
       webhookReads: 3,
@@ -40,15 +40,22 @@ describe("stories", () => {
       compare: { lagged: 1, refused: 2, emptyDiffs: 3, vouched: 4, unverified: 5, truncated: 6, updateKeptUnverified: 7 },
       reviews: { moved: 1, dismissed: 2, left: 3, movedNear: 4, keptPush: 5 },
     };
-    const want: Record<string, number> = { ...chunk.actions };
+    const want: Record<string, number> = {};
     for (const name of NAMES) {
       for (const [k, v] of Object.entries((await runSeed(1, { story: name })).actions)) want[k] = (want[k] ?? 0) + v;
       want[`Story.${name}`] = 1;
     }
-    const told = await addStories(chunk);
-    expect(told.actions).toEqual(want);
-    expect({ ...told, actions: chunk.actions }).toEqual(chunk);
+    const { told, ...rest } = await addStories(chunk);
+    expect(told).toEqual(want);
+    expect(rest).toEqual(chunk);
     expect(chunk.actions).toEqual({ Approve: 5, ReviewLeak: 0, Other: 2 });
+    expect(chunk).not.toHaveProperty("told");
+  });
+
+  // T424: the floors of the rare actions rest on the stories alone, so each must be one a story is for.
+  it("has a story for every rare action", () => {
+    const told = new Set(Object.values(FOR).flat());
+    expect(RARE.filter((a) => !told.has(a))).toEqual([]);
   });
 });
 

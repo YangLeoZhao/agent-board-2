@@ -15,6 +15,8 @@ export interface Summary {
   readonly actions: Record<string, number>;
   readonly compare: Awaited<ReturnType<typeof runSeeds>>["compare"];
   readonly reviews: Awaited<ReturnType<typeof runSeeds>>["reviews"];
+  // What the stories fired, in the first chunk only (addStories): `actions` is what the seeds fired, and nothing else.
+  readonly told?: Record<string, number>;
 }
 
 const WORKER = new URL("./chunk-worker.ts", import.meta.url);
@@ -83,16 +85,16 @@ function mergeTwo(a: Summary, b: Summary): Summary {
   };
 }
 
-// The stories (stories.ts), each told once on seed 1: what they fired is added to the chunk's actions, with
+// The stories (stories.ts), each told once on seed 1: what they fired stands beside the chunk's actions as `told`, with
 // `Story.<name>: 1` for each, which check-aggregate.ts asks of the first chunk. Nothing else of the chunk changes.
 export async function addStories(summary: Summary): Promise<Summary> {
-  const actions: Record<string, number> = { ...summary.actions };
+  const told: Record<string, number> = {};
   for (const name of Object.keys(STORIES) as StoryName[]) {
     const r = await runSeed(1, { story: name });
-    for (const [k, v] of Object.entries(r.actions)) actions[k] = (actions[k] ?? 0) + v;
-    actions[`Story.${name}`] = (actions[`Story.${name}`] ?? 0) + 1;
+    for (const [k, v] of Object.entries(r.actions)) told[k] = (told[k] ?? 0) + v;
+    told[`Story.${name}`] = (told[`Story.${name}`] ?? 0) + 1;
   }
-  return { ...summary, actions };
+  return { ...summary, told };
 }
 
 export function registerSimChunk(start: number): void {
