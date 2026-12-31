@@ -9,7 +9,8 @@
 (* Ticket.tla up to the merge. The owner files, approves, edits, stops    *)
 (* and archives; the factory starts, merges and parks, and raises the     *)
 (* alarm that a waiting ticket is blocked: it waits, directly or further  *)
-(* back, for a ticket only the owner moves.                               *)
+(* back, for a ticket only the owner moves. The door closes a parked      *)
+(* ticket once a later one, its fix, has merged: for the order it merged. *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -37,8 +38,11 @@ Filed(t) == {d \in Tickets: st[d] # "none"}
 
 \* All t names have merged.
 Ready(t) == \A d \in after[t]: st[d] = "merged"
-\* The negative control's: a start that does not look.
+\* The negative controls': a start, or a close, that does not look.
 AnyTime(t) == TRUE
+
+\* A later ticket has merged: for the door's close, it stands for the fix.
+Fixed(t) == \E c \in Tickets: c > t /\ st[c] = "merged"
 
 \* All t waits for, and what those wait for in turn: the smallest closed set.
 Closed(t, S) == after[t] \subseteq S /\ \A d \in S: after[d] \subseteq S
@@ -108,6 +112,16 @@ Park(t) ==
     /\ st' = [st EXCEPT ![t] = "parked"]
     /\ UNCHANGED <<after, told>>
 
+(* ------------------------------- the door ------------------------------- *)
+
+\* The door closes a parked ticket once its fix, a later ticket, has merged:
+\* for the order the closed ticket has merged. It closes only a ticket all of
+\* whose names have merged, as it closes only one built and not edited since.
+Supersede(t) ==
+    /\ st[t] = "parked" /\ Ready(t) /\ Fixed(t)
+    /\ st' = [st EXCEPT ![t] = "merged"]
+    /\ UNCHANGED <<after, told>>
+
 \* The alarm follows Blocked: raised while t is blocked, lowered once it is not.
 Tell(t) ==
     /\ told[t] # Blocked(t)
@@ -120,15 +134,16 @@ Done == (\A t \in Tickets: st[t] \in {"merged", "archived"}) /\ UNCHANGED vars
 Owner   == \E t \in Tickets: File(t) \/ Approve(t) \/ Edit(t) \/ Stop(t) \/ Archive(t)
 Factory == \E t \in Tickets: Start(t) \/ Merge(t) \/ Park(t)
 Alarm   == \E t \in Tickets: Tell(t)
+Door    == \E t \in Tickets: Supersede(t)
 
-Next == Owner \/ Factory \/ Alarm \/ Done
+Next == Owner \/ Factory \/ Alarm \/ Door \/ Done
 
-\* The factory's four are fair, for each ticket. The owner need not act.
+\* The factory's four are fair, for each ticket. The owner and the door need not act.
 FactoryFair == \A t \in Tickets: WF_vars(Start(t)) /\ WF_vars(Merge(t)) /\ WF_vars(Park(t))
 Spec == Init /\ [][Next]_vars /\ FactoryFair /\ \A t \in Tickets: WF_vars(Tell(t))
 
 \* Negative control, and the four-ticket check: no alarm.
-SpecSilent == Init /\ [][Owner \/ Factory \/ Done]_vars /\ FactoryFair
+SpecSilent == Init /\ [][Owner \/ Factory \/ Door \/ Done]_vars /\ FactoryFair
 
 \* A chain, each ticket naming the one before, all approved at once; nothing
 \* parks and the owner does nothing more.
@@ -163,6 +178,11 @@ NeverForgotten ==
 
 \* Work begins from an approval alone.
 OnlyApproved == [][\A t \in Tickets: st[t] # "work" /\ st'[t] = "work" => st[t] = "wait"]_vars
+
+\* A parked ticket merges only once a later ticket, its fix, has merged.
+\* Spelled out, not Fixed, which the negative control replaces.
+FixFirst == [][\A t \in Tickets: st[t] = "parked" /\ st'[t] = "merged" =>
+                   \E c \in Tickets: c > t /\ st[c] = "merged"]_vars
 
 \* A waiting ticket whose names have all merged starts, unless the owner moves it first.
 Starts == \A t \in Tickets: (st[t] = "wait" /\ Ready(t)) ~> (st[t] # "wait")

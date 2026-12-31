@@ -15,8 +15,8 @@ const NAME = "Order.conf";
 const VARS = ["after", "st", "told"];
 
 type Impl = Omit<typeof O, "Init" | "nameable" | "unmerged" | "ready" | "blockers">;
-type ByTicket = "Approve" | "Stop" | "Archive" | "Start" | "Merge" | "Park" | "Tell";
-const BY_TICKET: readonly ByTicket[] = ["Approve", "Stop", "Archive", "Start", "Merge", "Park", "Tell"];
+type ByTicket = "Approve" | "Stop" | "Archive" | "Start" | "Merge" | "Park" | "Supersede" | "Tell";
+const BY_TICKET: readonly ByTicket[] = ["Approve", "Stop", "Archive", "Start", "Merge", "Park", "Supersede", "Tell"];
 
 const graph = new URL(`.tlc/graph/${NAME}.dot`, root).pathname;
 // N, read from the cfg so the two cannot drift.
@@ -69,6 +69,29 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
       Tell: (k, s, t) => {
         const direct = Object.fromEntries(TICKETS.map((d) => [d, d === t ? s.after[d]! : []]));
         const next = O.Tell(k, { ...s, after: direct }, t);
+        return next && { ...next, after: s.after };
+      },
+    },
+  },
+  {
+    name: "Supersede closes without a later merged ticket",
+    action: "Supersede",
+    impl: {
+      ...O,
+      Supersede: (k, s, t) => {
+        // A ticket past the last has merged: every ticket has a later merged one.
+        const next = O.Supersede({ n: k.n + 1 }, { ...s, st: { ...s.st, [k.n + 1]: "merged" } }, t);
+        return next && { ...next, st: { ...s.st, [t]: next.st[t]! } };
+      },
+    },
+  },
+  {
+    name: "Supersede does not look at what the ticket names",
+    action: "Supersede",
+    impl: {
+      ...O,
+      Supersede: (k, s, t) => {
+        const next = O.Supersede(k, { ...s, after: { ...s.after, [t]: [] } }, t);
         return next && { ...next, after: s.after };
       },
     },

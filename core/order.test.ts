@@ -215,3 +215,40 @@ describe("Tell(t)", () => {
     expect(O.Tell(K, freed, 3)).toEqual({ ...freed, told: { ...told, 4: true } });
   });
 });
+
+describe("Supersede(t)", () => {
+  // 2 is parked and names 1, which has merged; 3 has merged; 4 waits and names 2, and its alarm is raised.
+  const s: OrderState = {
+    st: { 1: "merged", 2: "parked", 3: "merged", 4: "wait" },
+    after: { 1: [], 2: [1], 3: [], 4: [2] },
+    told: { ...told, 4: true },
+  };
+  const moved = (base: OrderState, t: Ticket, to: St): OrderState => ({ ...base, st: { ...base.st, [t]: to } });
+
+  test("closes the parked ticket: for the order it has merged, and what waits for it may start", () => {
+    expect(O.ready(s, 4)).toBe(false);
+    expect(O.blockers(s, 4)).toEqual([2]);
+    const closed = O.Supersede(K, s, 2);
+    expect(closed).toEqual(moved(s, 2, "merged"));
+    expect(O.ready(closed!, 4)).toBe(true);
+    expect(O.blockers(closed!, 4)).toEqual([]);
+    expect(O.Start(K, closed!, 4)).toEqual(moved(closed!, 4, "work"));
+    expect(O.Tell(K, closed!, 4)).toEqual({ ...closed!, told });
+  });
+  test("only once a later ticket has merged, though an earlier one has", () => {
+    for (const x of ["none", "idle", "wait", "work", "hold", "parked", "archived"] as const)
+      expect(O.Supersede(K, moved(s, 3, x), 2)).toBeNull();
+    const later: OrderState = { ...s, st: { ...s.st, 3: "work", 4: "merged" } };
+    expect(O.Supersede(K, later, 2)).toEqual(moved(later, 2, "merged"));
+  });
+  test("only once all it names have merged", () => {
+    for (const x of ["idle", "wait", "work", "hold", "parked", "archived"] as const)
+      expect(O.Supersede(K, moved(s, 1, x), 2)).toBeNull();
+  });
+  test("only a parked ticket: not an archived one, nor any other", () => {
+    for (const x of ["none", "idle", "wait", "work", "hold", "archived", "merged"] as const)
+      expect(O.Supersede(K, moved(s, 2, x), 2)).toBeNull();
+    expect(O.Supersede(K, s, 3)).toBeNull();
+    expect(O.Supersede(K, s, 4)).toBeNull();
+  });
+});
