@@ -33,12 +33,18 @@ const hasProperties = (p: Pinned) => p.body.includes("PROPERTY") || p.body.inclu
 // checked), silent (no output, exit 1), killed (no output, exit 137), codeonly (the right exit
 // code, no verdict), wrongcode (the right verdict, exit 1 for pass and 0 for a violation), temporal
 // (a temporal violation for all, exit 13), otheraction (a violation of action property Other).
+// For a config named in $SLOW it makes the -metadir directory, answers, then sleeps two minutes.
 const JAVA = `#!/usr/bin/env bash
 cfg=
+metadir=
 while [[ $# -gt 1 ]]; do
   [[ $1 == -config ]] && cfg=$2
+  [[ $1 == -metadir ]] && metadir=$2
   shift
 done
+slow=0
+[[ " \${SLOW-} " == *" $(basename "$cfg" .cfg) "* ]] && slow=1
+[[ $slow -eq 0 ]] || mkdir -p "$metadir"
 echo "$cfg $1" >> "$CALLS"
 expect=$(sed -n '1s/^\\\\\\* expect: //p' "$cfg")
 [[ -n $expect ]] || expect=pass
@@ -62,6 +68,7 @@ case $MODE in
   otheraction) text='Error: Action property Other is violated.'; code=13 ;;
 esac
 [[ -n $text ]] && echo "$text"
+[[ $slow -eq 0 ]] || sleep 120
 exit $code
 `;
 
@@ -77,13 +84,15 @@ type Mode =
   | "temporal"
   | "otheraction";
 
-// A scratch copy of the repository's scripts/tlc.sh with every spec/*.cfg, none, or the given ones.
-function scratch(configs: boolean | Record<string, string> = true): string {
+// A scratch copy of the repository's scripts/tlc.sh with every spec/*.cfg, none, or the given ones;
+// with limits, scripts/limit.ts too, which a run without them must not need.
+function scratch(configs: boolean | Record<string, string> = true, limits = false): string {
   const dir = tempDir("tlc-sh-");
   mkdirSync(join(dir, "scripts"));
   mkdirSync(join(dir, "spec"));
   mkdirSync(join(dir, "bin"));
   copyFileSync(join(ROOT, "scripts", "tlc.sh"), join(dir, "scripts", "tlc.sh"));
+  if (limits) copyFileSync(join(ROOT, "scripts", "limit.ts"), join(dir, "scripts", "limit.ts"));
   if (typeof configs === "object") {
     for (const [name, text] of Object.entries(configs)) writeFileSync(join(dir, "spec", name), text);
   } else {
@@ -96,9 +105,11 @@ function scratch(configs: boolean | Record<string, string> = true): string {
   return dir;
 }
 
-function run(dir: string, mode: Mode, keyed?: string, names: string[] = []) {
+function run(dir: string, mode: Mode, keyed?: string, names: string[] = [], extra: Record<string, string> = {}) {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.KEYED_FILES;
+  delete env.TLC_LIMITS;
+  delete env.SLOW;
   delete env.TLA2TOOLS;
   delete env.GITHUB_ACTIONS;
   delete env.GITHUB_STEP_SUMMARY;
@@ -108,6 +119,7 @@ function run(dir: string, mode: Mode, keyed?: string, names: string[] = []) {
   env.CALLS = calls;
   env.MODE = mode;
   if (keyed !== undefined) env.KEYED_FILES = keyed;
+  Object.assign(env, extra);
   const r = spawnSync("bash", [join(dir, "scripts", "tlc.sh"), ...names], { cwd: dir, env, encoding: "utf8" });
   const out = r.stdout + r.stderr;
   const lines = r.stdout.split("\n");
@@ -352,5 +364,86 @@ describe("scripts/tlc.sh with names", () => {
     expect(r.status, r.out).toBe(2);
     expect(r.calls).toEqual([]);
     expect(r.ok).toEqual([]);
+  });
+});
+
+// T434: under TLC_LIMITS='<each> <all>' a config not ended in time is left to CI, unjudged, and the
+// negative controls run first. No case depends on the machine's speed: what must end in time gets 100000
+// seconds, and a slow config would go on for two minutes.
+describe("scripts/tlc.sh with TLC_LIMITS", () => {
+  const PASS = "\\* expect: pass\nSPECIFICATION Spec\n";
+  const VIOLATES = "\\* expect: violates Inv\nSPECIFICATION Spec\nINVARIANT Inv\n";
+  const QUEUE = { "Queue.a.cfg": PASS, "Queue.b.cfg": VIOLATES, "Queue.c.cfg": PASS };
+  const call = (name: string) => `spec/${name}.cfg spec/Queue.tla`;
+  const LEFT = "tlc.sh: left to CI";
+  const states = (dir: string) => readdirSync(join(dir, ".tlc")).filter((f) => f.endsWith(".states"));
+
+  test.each<Mode>(["expected", "pass", "other"])("limits no check reaches judge as without (%s), the control first", (mode) => {
+    const without = run(scratch(QUEUE), mode);
+    const r = run(scratch(QUEUE, true), mode, undefined, [], { TLC_LIMITS: "100000 100000" });
+    expect(r.calls).toEqual(["Queue.b", "Queue.a", "Queue.c"].map(call));
+    expect(r.status, r.out).toBe(without.status);
+    expect(r.ok).toEqual(without.ok);
+    expect(r.fail).toEqual(without.fail);
+    expect(r.out).not.toContain(LEFT);
+  });
+
+  test("two configs not ended within each's limit: neither judged, though both logs hold the right answer", () => {
+    const dir = scratch(QUEUE, true);
+    const r = run(dir, "expected", undefined, [], { TLC_LIMITS: "1 100000", SLOW: "Queue.a Queue.b" });
+    expect(r.calls).toEqual(["Queue.b", "Queue.a", "Queue.c"].map(call));
+    expect(r.ok).toEqual(["Queue.c"]);
+    expect(r.fail).toEqual([]);
+    expect(readFileSync(join(dir, ".tlc", "Queue.a.log"), "utf8")).toContain("No error has been found");
+    expect(readFileSync(join(dir, ".tlc", "Queue.b.log"), "utf8")).toContain("Invariant Inv is violated");
+    expect(r.out).toContain(`${LEFT}, not ended within 1 s each and 100000 s in all: Queue.b, Queue.a\n`);
+    expect(states(dir)).toEqual([]);
+    expect(r.status, r.out).toBe(0);
+  });
+
+  test("a config not ended in time leaves the others judged: a control that finds nothing fails", () => {
+    const r = run(scratch(QUEUE, true), "pass", undefined, [], { TLC_LIMITS: "1 100000", SLOW: "Queue.a" });
+    expect(r.fail).toEqual(["Queue.b"]);
+    expect(r.ok).toEqual(["Queue.c"]);
+    expect(r.out).toContain(`${LEFT}, not ended within 1 s each and 100000 s in all: Queue.a\n`);
+    expect(r.status, r.out).toBe(1);
+  });
+
+  test("past the limit in all no config starts, and each is named", () => {
+    const dir = scratch(QUEUE, true);
+    const r = run(dir, "expected", undefined, [], { TLC_LIMITS: "100000 2", SLOW: "Queue.b" });
+    expect(r.calls).toEqual([call("Queue.b")]);
+    expect(r.ok).toEqual([]);
+    expect(r.fail).toEqual([]);
+    expect(r.out).toContain(`${LEFT}, not ended within 100000 s each and 2 s in all: Queue.b, Queue.a, Queue.c\n`);
+    expect(r.out).not.toContain("no spec/*.cfg ran");
+    expect(states(dir)).toEqual([]);
+    expect(r.status, r.out).toBe(0);
+  });
+
+  test("without limits: the configs in their order, no line, and no scripts/limit.ts needed", () => {
+    const r = run(scratch(QUEUE), "expected");
+    expect(r.calls).toEqual(["Queue.a", "Queue.b", "Queue.c"].map(call));
+    expect(r.ok).toEqual(["Queue.a", "Queue.b", "Queue.c"]);
+    expect(r.out).not.toContain(LEFT);
+    expect(r.status, r.out).toBe(0);
+  });
+
+  test("limits in a keyed run: refused with exit 2, nothing run", () => {
+    const dir = scratch(QUEUE, true);
+    const keyed = join(dir, "keyed");
+    writeFileSync(keyed, Object.keys(QUEUE).map((f) => `spec/${f}`).join("\n") + "\n");
+    const r = run(dir, "expected", keyed, [], { TLC_LIMITS: "100000 100000" });
+    expect(r.status, r.out).toBe(2);
+    expect(r.calls).toEqual([]);
+    expect(r.ok).toEqual([]);
+  });
+
+  test.each(["1", "1 ", " 1 2", "1  2", "1 2 3", "0 2", "2 0", "01 2", "1.5 2", "a b", "1\t2"])("TLC_LIMITS '%s': refused with exit 2, nothing run", (limits) => {
+    const r = run(scratch(QUEUE, true), "expected", undefined, [], { TLC_LIMITS: limits });
+    expect(r.status, r.out).toBe(2);
+    expect(r.calls).toEqual([]);
+    expect(r.ok).toEqual([]);
+    expect(r.fail).toEqual([]);
   });
 });
