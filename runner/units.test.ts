@@ -370,6 +370,13 @@ describe("runAgent", () => {
     expect(commandWords(`echo a\x9d0;t${gh}\x07 done`, [], token)).toBe("echo a0;t[REDACTED] done");
   });
 
+  test("commandWords takes out a token a window's title splits", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const gh = "ghp_" + "Ab9".repeat(12);
+    expect(commandWords(`echo ${gh.slice(0, 4)}\x1b]0;t${gh.slice(4)} done`, [], token)).toBe("echo [REDACTED]0;[REDACTED] done");
+    expect(commandWords(`echo ${gh.slice(0, 10)}\x9d0;t${gh.slice(10)}\x07 done`, [], token)).toBe("echo [REDACTED]0;[REDACTED] done");
+  });
+
   test("a failed session's note has no token after a letter and a colour", async () => {
     const gh = "ghp_" + "Ab9".repeat(12);
     const r = await runAgent({
@@ -392,6 +399,18 @@ describe("runAgent", () => {
     expect(r.ok).toBe(false);
     expect(r.note).toContain("saw a31m[REDACTED] here");
     expect(r.note).toContain("title a0;t[REDACTED] there");
+    expect(r.note).not.toContain(gh.slice(4));
+  });
+
+  test("a failed session's note has no token a window's title splits", async () => {
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const r = await runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h",
+      exec: () => Promise.resolve({ code: 1, timedOut: false, stdout: `before\ntitle ${gh.slice(0, 4)}\x1b]0;t${gh.slice(4)}\x07 there\n` }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain("title [REDACTED] there");
     expect(r.note).not.toContain(gh.slice(4));
   });
 
@@ -985,6 +1004,16 @@ describe("CI log streaming, scrubbing, and caps", () => {
     }
     const ended = `token\x1b]0;t\x07x${token} ok`;
     expect(scrubSecrets(ended, [])).toBe(ended);
+  });
+
+  test("scrubSecrets takes a token a terminal string splits, and keeps the string's introducer", () => {
+    const body = "a1".repeat(18);
+    for (const [introducer, text] of [["\x1b]0;", "t"], ["\x9d0;", "t"], ["\x1bP", "q"], ["\x1b^", "a"]] as const) {
+      expect(scrubSecrets(`token ghp_${introducer}${text}${body}`, []), JSON.stringify(introducer)).toBe(`token [REDACTED]${introducer}[REDACTED]`);
+      expect(scrubSecrets(`token ghp_a1${introducer}${text}${body}\x07 ok`, []), JSON.stringify(introducer)).toBe(`token [REDACTED]${introducer}[REDACTED]\x07 ok`);
+    }
+    const letter = `token xghp_\x1b]0;t${body} ok`;
+    expect(scrubSecrets(letter, [])).toBe(letter);
   });
 
   test("scrubSecrets keeps JSON's written newline and colour and takes the tokens that follow them", () => {

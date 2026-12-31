@@ -11,7 +11,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PREFIXED_TOKEN, scrubJson, STRING_TOKEN, TERMINAL_STRING } from "../server/log.ts";
+import { cutStringTokens, PREFIXED_TOKEN, scrubJson } from "../server/log.ts";
 
 export const AUTHOR = { name: "agent-board factory", email: "factory@agent-board.invalid" };
 
@@ -184,7 +184,8 @@ export const CI_LOG_DEFAULT_TIMEOUT_MS = 30_000;
 // service's) and a JWT. Nothing else of the server's rule (scrubText): an address or a word after `Bearer` stays, since
 // a test may have failed on it and the builder must read it in the CI log. A token split across lines (e.g. by a
 // newline or Actions timestamp prefix) cannot be detected by text search. In a terminal string (a window's title) such a
-// token goes wherever it begins, as in the server's rule.
+// token goes wherever it begins, and one the string splits goes too, as in the server's rule; this is read first, while
+// a beginning before a string still stands.
 const SECRET_SHAPES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   PREFIXED_TOKEN,
@@ -194,8 +195,9 @@ const SECRET_SHAPES = [
 export function scrubSecrets(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const s of secrets) if (s.length > 0) out = out.split(s).join("[REDACTED]");
+  out = cutStringTokens(out, "[REDACTED]");
   for (const shape of SECRET_SHAPES) out = out.replace(shape, "[REDACTED]");
-  return out.replace(TERMINAL_STRING, (str) => str.replace(STRING_TOKEN, "[REDACTED]"));
+  return out;
 }
 
 export function tailUtf8(text: string, maxBytes: number): string {

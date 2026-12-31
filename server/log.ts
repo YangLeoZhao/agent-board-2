@@ -43,8 +43,15 @@ export const PREFIXED_TOKEN = /(?=[gsc])(?<=^|[^A-Za-z0-9]|(?:\x1b\[|\x9b)[0-?]*
 // or the text's end. Its text runs straight into a token, so one may begin anywhere in it: STRING_TOKEN, which is
 // PREFIXED_TOKEN with nothing asked of what stands before, is looked for in each string. A look-back alternative
 // could not do this in time in proportion to the length.
-export const TERMINAL_STRING = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*/g;
-export const STRING_TOKEN = new RegExp(PREFIXED_TOKEN.source.slice(PREFIXED_TOKEN.source.indexOf("(?:gh[")), "g");
+// A string may also split a token whose beginning stands right before it: BEGINNING_AT, PREFIXED_TOKEN's look-back and
+// beginning, is tried at each place of the run of a token's characters before the string, and the first that is one is
+// read on with the string's first run of them, after its introducer and its numbers and semicolons (`0;` of a title).
+const TERMINAL_STRING = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*/g;
+const STRING_TOKEN = new RegExp(PREFIXED_TOKEN.source.slice(PREFIXED_TOKEN.source.indexOf("(?:gh[")), "g");
+const TOKEN_AT_START = new RegExp(`^${STRING_TOKEN.source}`);
+const BEGINNING_AT = new RegExp(`${PREFIXED_TOKEN.source.slice(0, PREFIXED_TOKEN.source.indexOf("(?:gh["))}(?:gh[pousr]_|github_pat_|sk-ant-|cog_)`, "y");
+const STRING_RUN = /^(?:\x1b.|[\x80-\x9f])(?:[0-9]*;)*([A-Za-z0-9._~+=-]*)/;
+const TOKEN_CHAR = /[A-Za-z0-9._~+=-]/;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY,
@@ -68,10 +75,33 @@ const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
 
 type Place = [start: number, end: number];
 
-// The places of the tokens in each terminal string of the text.
+// The places of the tokens in each terminal string of the text, and of a token one splits: its part before the string
+// and its part in it, so the introducer stays. The runs before two strings do not overlap, so this is linear.
 function stringTokens(s: string): Place[] {
-  return Array.from(s.matchAll(TERMINAL_STRING), (str) =>
-    Array.from(str[0].matchAll(STRING_TOKEN), (m): Place => [str.index + m.index, str.index + m.index + m[0].length])).flat();
+  const found: Place[] = [];
+  for (const str of s.matchAll(TERMINAL_STRING)) {
+    for (const m of str[0].matchAll(STRING_TOKEN)) found.push([str.index + m.index, str.index + m.index + m[0].length]);
+    let from = str.index;
+    while (from > 0 && TOKEN_CHAR.test(s[from - 1]!)) from--;
+    for (let p = from; p < str.index; p++) {
+      BEGINNING_AT.lastIndex = p;
+      if (!BEGINNING_AT.test(s)) continue;
+      const [head, run] = STRING_RUN.exec(str[0])!;
+      const before = s.slice(p, str.index);
+      const token = TOKEN_AT_START.exec(before + run!)?.[0];
+      if (token !== undefined && token.length > before.length) {
+        const start = str.index + head.length - run!.length;
+        found.push([p, str.index], [start, start + token.length - before.length]);
+      }
+      break;
+    }
+  }
+  return found;
+}
+
+// The text with each token in or split by a terminal string replaced by `mark`; the runner's rule reads them so too.
+export function cutStringTokens(s: string, mark: string): string {
+  return cut(s, stringTokens(s), mark);
 }
 
 // The places of what looks like a credential, a pattern's prefix group no part of one: SECRET_PATTERNS in turn, the
@@ -95,7 +125,7 @@ function credentials(s: string): Place[] {
 }
 
 // The text with each place replaced by `[redacted]`; places that overlap are one.
-function cut(s: string, places: Place[]): string {
+function cut(s: string, places: Place[], mark = "[redacted]"): string {
   places.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
   let out = "";
   let done = 0;
@@ -103,7 +133,7 @@ function cut(s: string, places: Place[]): string {
     const start = places[i]![0];
     let end = places[i]![1];
     for (i++; i < places.length && places[i]![0] < end; i++) end = Math.max(end, places[i]![1]);
-    out += `${s.slice(done, start)}[redacted]`;
+    out += `${s.slice(done, start)}${mark}`;
     done = end;
   }
   return out + s.slice(done);

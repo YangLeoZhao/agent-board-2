@@ -272,6 +272,8 @@ test("cleaning takes time in proportion to the length", async () => {
     ["a million 8-bit CSI parameter digits", `\x9b${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
     ["a terminal string of token beginnings after a letter", `\x1b]0;${filled("aghp_", 1_000_000)}`],
     ["a terminal string of short tokens", `\x9d${filled("cog_a1.", 1_000_000)}`],
+    ["token beginnings before a terminal string", `${filled("-cog_", 1_000_000)}\x1b]0;${"a".repeat(1_000_000)}`],
+    ["terminal strings each after a token beginning", filled("_ghp_a\x1b]0;b", 1_000_000)],
   ] as const) {
     expect(await best(text), name).toBeLessThanOrEqual(50 * await words(text.length));
   }
@@ -446,6 +448,28 @@ test.each(BEGINNINGS)("a token beginning %s goes after an 8-bit terminal sequenc
   }
   for (const end of ["\x07", "\x1b\\", "\x9c"]) {
     expect(scrubText(`token\x1b]0;t${token}${end} ok`), JSON.stringify(end)).toBe(`token\x1b]0;t[redacted]${end} ok`);
+  }
+});
+
+test.each(BEGINNINGS)("a token beginning %s goes when a terminal string splits it", (begin) => {
+  const body = PARTS.join("");
+  for (const [introducer, text] of [["\x1b]0;", "t"], ["\x1b]8;;", ""], ["\x9d0;", "t"], ["\x1bP", "q"], ["\x90", "q"], ["\x1bX", "a"],
+    ["\x98", "a"], ["\x1b^", "a"], ["\x9e", "a"], ["\x1b_", "a"], ["\x9f", "a"]] as const) {
+    // Where the introducer's last character is one a token has, the text with what is unseen gone joins the two parts.
+    const kept = /[\]^;]$/.test(introducer) ? introducer : "";
+    for (const end of ["", "\x07", "\x1b\\", "\x9c"]) {
+      expect(scrubText(`token ${begin}${introducer}${text}${body}${end} ok`), JSON.stringify(introducer + end))
+        .toBe(`token [redacted]${kept === "" ? "" : `${kept}[redacted]`}${end} ok`);
+    }
+    expect(scrubText(`token ${begin}Ab${introducer}${text}${body} ok`), JSON.stringify(introducer))
+      .toBe(`token [redacted]${kept === "" ? "" : `${kept}[redacted]`} ok`);
+  }
+});
+
+test("a token beginning a terminal string splits stays after a letter, or with too short a rest", () => {
+  for (const text of [`token xghp_\x1b]0;t${PARTS.join("")} ok`, "token ghp_\x1b]0;tshort ok", "token ghp_\x1b]0;t\x07Ab3dE4fG5hIjk6LmNo7Pq ok",
+    `token cog_\x1b]0;t${"a".repeat(30)} ok`]) {
+    expect(scrubText(text), JSON.stringify(text)).toBe(text);
   }
 });
 
