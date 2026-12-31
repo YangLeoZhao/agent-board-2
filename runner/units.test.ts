@@ -362,6 +362,34 @@ describe("runAgent", () => {
     expect(words("é".repeat(300))).toBe("é".repeat(120));
   });
 
+  test("commandWords cleans with the server's rule too, and gives a job's secret in a known form as [redacted] whole", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const word = "Zq7Lm2Xw9Rt4Vb6Np3Kd";
+    const held = "jb7-Qx2m-Lp9w-Rt4v-Nk8s-Hd3c-Wy5";
+    const words = (command: string) => commandWords(command, [held, token], token);
+    const basic = Buffer.from(`u:${word}`).toString("base64");
+    const gh = `ghp_${"Xy7".repeat(6)}\u200b${"Xy7".repeat(6)}`;
+    const cases: [string, string][] = [
+      [`curl -H "Authorization: Bearer ${word}" https://example.test`, `curl -H "Authorization: Bearer [redacted]" https://example.test`],
+      [`curl -H "Authorization: Basic ${basic}" https://example.test`, `curl -H "Authorization: Basic [redacted]" https://example.test`],
+      [`git clone https://u:${word}@example.test/r.git`, "git clone https://u:[redacted]/r.git"],
+      [`echo abc\x1b[31mBearer ${word} end`, "echo abcBearer [redacted] end"],
+      [`echo Bearer ${word.slice(0, 10)}\x1b]0;t\x07${word.slice(10)} end`, "echo Bearer [redacted] end"],
+      [`echo Bearer\u200b${word.slice(0, 10)}\x1b]0;t\x07${word.slice(10)} end`, "echo Bearer [redacted] end"],
+      [`echo ${gh} end`, "echo [REDACTED] end"],
+      [`echo ${Buffer.from(held).toString("base64")} end`, "[redacted]"],
+      [`echo ${Buffer.from(held).toString("hex")} end`, "[redacted]"],
+      [`echo ${held.replaceAll("-", "%2D")} end`, "[redacted]"],
+      [`echo ${held} end`, "echo [REDACTED] end"],
+      ["npm test -- --changed", "npm test -- --changed"],
+    ];
+    for (const [command, expected] of cases) {
+      const out = words(command);
+      expect(out, JSON.stringify(command)).toBe(expected);
+      for (const part of [word, basic, held, "Xy7Xy7"]) expect(out, JSON.stringify(command)).not.toContain(part);
+    }
+  });
+
   test("commandWords takes out a token with a rest made at random whatever stands before it once the sequences are out", () => {
     const token = "sk-ant-oat01-unit-test-model-token-0123456789";
     const words = (command: string) => commandWords(command, ["host-secret", token], token);

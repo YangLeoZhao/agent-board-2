@@ -9,7 +9,7 @@
 
 import { sessionLine, type SessionFailure } from "../core/reasons.ts";
 import type { Usage } from "../core/types.ts";
-import { TERMINAL_SEQUENCE } from "../server/log.ts";
+import { scrubText, TERMINAL_SEQUENCE } from "../server/log.ts";
 import { holdsToken } from "./account.ts";
 import { scrubSecrets } from "./git.ts";
 import type { ExecResult, Sandbox } from "./sandbox.ts";
@@ -263,12 +263,18 @@ export const LONG_COMMAND_MS = 120_000;
 export const COMMAND_WORDS_MAX = 120;
 
 // A command's first words, for the runner's log: scrubbed before the cut, since
-// a secret cut in half is no longer recognised. Scrubbed as it is, which finds a
-// token whose first letter would end a terminal sequence, or that one splits;
-// then again with the sequences out, which finds a secret one split.
+// a secret cut in half is no longer recognised. Each cleaning is the runner's rule,
+// then the server's (scrubText), so the log is cleaned as the doctor's text is.
+// Cleaned twice: as it is, which finds what stands right after a terminal sequence,
+// or a token that one splits; then again with the sequences out, which finds a
+// secret one split. What is left holding a job's secret in a form holdsToken knows
+// is redacted whole; the check is on what is left, so a secret written plainly
+// loses only its place.
 export function commandWords(command: string, secrets: readonly string[], token: string): string {
   if (holdsToken(command, token)) return "[redacted]";
-  const plain = scrubSecrets(scrubSecrets(command, secrets).replace(TERMINAL_JUNK, ""), secrets);
+  const clean = (text: string) => scrubText(scrubSecrets(text, secrets));
+  const plain = clean(clean(command).replace(TERMINAL_JUNK, ""));
+  if (secrets.some((s) => holdsToken(plain, s))) return "[redacted]";
   const words = Array.from(plain.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim()).slice(0, COMMAND_WORDS_MAX).join("");
   return holdsToken(words, token) ? "[redacted]" : words;
 }
