@@ -1616,7 +1616,8 @@ process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "a test that cannot be read");
     writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
-    const r = runChanged(repo);
+    // FORCE_COLOR as CI's CI variable: vitest colours its output then, unless scripts/test.sh says not to.
+    const r = runChanged(repo, [], { FORCE_COLOR: "1" });
     expect(r.status, r.stdout + r.stderr).not.toBe(0);
     expect(r.stdout).toContain("test.sh: reduced (1 files)");
     const files = [...r.stdout.matchAll(failedFile())].map((m) => m[0].split(" ")[2]).sort();
@@ -1629,7 +1630,7 @@ process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
     addSlow(repo);
     const ids = idsDir();
     writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
-    const r = runChanged(repo, [], { TEST_IDS: ids, LIMIT_TESTS: "15" });
+    const r = runChanged(repo, [], { TEST_IDS: ids, LIMIT_TESTS: "15", FORCE_COLOR: "1" });
     if ([...r.stdout.matchAll(failedFile())].some((m) => m[0].includes(" src/b.test.ts "))) {
       expect(r.status, r.stdout + r.stderr).toBe(1);
       expect(r.stdout).toContain(`${STOPPED} 15 s, and a test file had failed by then\n`);

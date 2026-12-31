@@ -55,11 +55,12 @@ limited() {
 }
 
 # Runs scripts/vitest-tmp.sh with the arguments after the file it writes its output to, within tests_room,
-# and takes from tests_room the seconds it took.
+# and takes from tests_room the seconds it took. NO_COLOR, as vitest colours its output when CI is set, and
+# tests_stopped reads it plain.
 limited_tests() {
   local out=$1 start=$SECONDS status=0
   shift
-  limited "$tests_room" scripts/vitest-tmp.sh "$@" >"$out" 2>&1 || status=$?
+  NO_COLOR=1 limited "$tests_room" scripts/vitest-tmp.sh "$@" >"$out" 2>&1 || status=$?
   tests_room=$((tests_room - (SECONDS - start)))
   return "$status"
 }
