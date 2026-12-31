@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
@@ -32,6 +32,7 @@ function makeScratchRepo(): string {
   chmodSync(join(repo, "scripts", "vitest-tmp.sh"), 0o755);
   copyFileSync(join(ROOT, "scripts", "configs.ts"), join(repo, "scripts", "configs.ts"));
   copyFileSync(join(ROOT, "scripts", "spec-modules.ts"), join(repo, "scripts", "spec-modules.ts"));
+  copyFileSync(join(ROOT, "scripts", "limit.ts"), join(repo, "scripts", "limit.ts"));
   // Stand-ins for the model checker and its download: each says what it was asked for, the model checker its
   // TLC_LIMITS on stderr. TLC_FAIL fails the check.
   writeFileSync(
@@ -40,10 +41,28 @@ function makeScratchRepo(): string {
     { mode: 0o755 },
   );
   writeFileSync(join(repo, "scripts", "fetch-tlc.sh"), `#!/usr/bin/env bash\necho "stand-in fetch-tlc.sh"\n`, { mode: 0o755 });
-  // A stand-in for the graphs, which says what it was asked for; GRAPH_FAIL fails it. The conformance tests' config.
+  // A stand-in for the graphs, which says what it was asked for; GRAPH_FAIL fails it. It writes .tlc/graph/<Module>.conf.dot,
+  // first `part`, in the end `whole`; for the module GRAPH_SLOW names also <Module>_liveness.dot, and it writes its id and
+  // a child's to GRAPH_IDS and waits two minutes for the child. The conformance tests' config.
   writeFileSync(
     join(repo, "scripts", "tlc-graphs.sh"),
-    `#!/usr/bin/env bash\nprintf 'stand-in tlc-graphs.sh: [%s]\\n' "$*"\nif [[ -n \${GRAPH_FAIL-} ]]; then echo "graph of \${1-all}: TLC failed"; exit 1; fi\n`,
+    [
+      "#!/usr/bin/env bash",
+      `printf 'stand-in tlc-graphs.sh: [%s]\\n' "$*"`,
+      'if [[ -n ${GRAPH_FAIL-} ]]; then echo "graph of ${1-all}: TLC failed"; exit 1; fi',
+      "mkdir -p .tlc/graph",
+      'echo part > ".tlc/graph/$1.conf.dot"',
+      'if [[ -n ${GRAPH_SLOW-} && $1 == "$GRAPH_SLOW" ]]; then',
+      '  echo part > ".tlc/graph/$1_liveness.dot"',
+      "  sleep 120 >/dev/null 2>&1 &",
+      "  c=$!",
+      '  echo $c > "$GRAPH_IDS/child.tmp" && mv "$GRAPH_IDS/child.tmp" "$GRAPH_IDS/child"',
+      '  echo $$ > "$GRAPH_IDS/pid.tmp" && mv "$GRAPH_IDS/pid.tmp" "$GRAPH_IDS/pid"',
+      "  wait $c",
+      "fi",
+      'echo whole > ".tlc/graph/$1.conf.dot"',
+      "",
+    ].join("\n"),
     { mode: 0o755 },
   );
   copyFileSync(join(ROOT, "vitest.conformance.config.ts"), join(repo, "vitest.conformance.config.ts"));
@@ -169,7 +188,7 @@ ${name === "runner.test.ts" ? 'import { h } from "./helper.ts";\n' : ""}test("gu
     );
   }
 
-  writeFileSync(join(repo, ".gitignore"), "markers.log\n");
+  writeFileSync(join(repo, ".gitignore"), "markers.log\n.tlc/\n");
   git(repo, "init", "-q");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "base");
@@ -221,12 +240,12 @@ function notRunHere(...own: string[]): string {
   return `test.sh: slow tests not run here, CI runs them: ${SLOW_PATTERNS.filter((p) => !own.includes(p)).join(", ")}`;
 }
 
-/** scripts/test.sh in the scratch repository, with model-check limits no check reaches unless `extraEnv`
- * says otherwise; a variable given as undefined is unset. */
+/** scripts/test.sh in the scratch repository, with model-check and conformance limits no check reaches unless
+ * `extraEnv` says otherwise; a variable given as undefined is unset. */
 function runTestSh(repo: string, args: string[], extraEnv: Record<string, string | undefined> = {}) {
   const marker = join(repo, "markers.log");
   if (existsSync(marker)) rmSync(marker);
-  const env: NodeJS.ProcessEnv = { ...GIT_ENV, MARKER_FILE: marker, LIMIT_CONFIG: "100000", LIMIT_MODEL_CHECK: "100000", ...extraEnv };
+  const env: NodeJS.ProcessEnv = { ...GIT_ENV, MARKER_FILE: marker, LIMIT_CONFIG: "100000", LIMIT_MODEL_CHECK: "100000", LIMIT_GRAPHS: "100000", LIMIT_CONFORMANCE: "100000", ...extraEnv };
   for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
   const res = spawnSync("bash", ["scripts/test.sh", ...args], {
     cwd: repo,
@@ -1092,7 +1111,7 @@ describe("scripts/test.sh --changed model check", () => {
 describe("scripts/test.sh --changed conformance", () => {
   const CFG = "\\* expect: pass\nSPECIFICATION Spec\n";
   const tla = (name: string, ...lines: string[]) => [`---- MODULE ${name} ----`, ...lines, "===="].join("\n") + "\n";
-  const line = (modules: string) => `test.sh: conformance of ${modules}; CI checks every module\nstand-in tlc-graphs.sh: [${modules.replaceAll(", ", " ")}]\n`;
+  const line = (modules: string) => `test.sh: conformance of ${modules}; CI checks every module\nstand-in tlc-graphs.sh: [${modules.split(", ")[0]}]\n`;
 
   /**
    * The scratch repository with spec/Base, spec/User, which extends Base, and spec/Lone, each with a config;
@@ -1139,7 +1158,7 @@ test("conform:${m}", () => {
     writeFileSync(join(repo, file), readFileSync(join(repo, file), "utf8") + `${comment} edited\n`);
   }
 
-  function runConform(repo: string, env: Record<string, string> = {}) {
+  function runConform(repo: string, env: Record<string, string | undefined> = {}) {
     return runChanged(repo, [], { TLA2TOOLS: "/jar/tla2tools.jar", TLC_FAIL: "", GRAPH_FAIL: "", ...env });
   }
 
@@ -1230,6 +1249,181 @@ test("conform:${m}", () => {
     expect(r.stdout).toContain(`${line("Base")}graph of Base: TLC failed\n`);
     expect(r.stdout).not.toContain("test.sh: reduced");
     expect(r.markers).toEqual([]);
+  });
+
+  test("a conformance test with no spec of its module fails the command, before any graph or test", () => {
+    const repo = conformRepo(false);
+    addTest(repo, "core/test/gone.conformance.ts", "conform:gone", "");
+    edit(repo, "core/base.ts");
+    const r = runConform(repo);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("core/test/gone.conformance.ts: no spec/*.tla of its module");
+    expect(r.stdout).not.toContain("conformance of");
+    expect(r.stdout).not.toContain("stand-in tlc-graphs.sh");
+    expect(r.markers).toEqual([]);
+  });
+
+  test("with no model checker it fetches one after the conformance line and before the graphs", () => {
+    const repo = conformRepo(false);
+    edit(repo, "core/base.ts");
+    const fetched = runConform(repo, { TLA2TOOLS: "" });
+    expect(fetched.stdout).toContain("test.sh: conformance of Base; CI checks every module\nstand-in fetch-tlc.sh\nstand-in tlc-graphs.sh: [Base]\n");
+    const given = runConform(repo);
+    expect(given.stdout).toContain(line("Base"));
+    expect(given.stdout).not.toContain("stand-in fetch-tlc.sh");
+  });
+
+  // T435: a build's conformance goes module by module, within LIMIT_GRAPHS each and LIMIT_CONFORMANCE in all.
+  const LEFT = "test.sh: left to CI, not ended within";
+
+  /** A directory for the ids a slow stand-in writes, whose processes are killed when the test ends. */
+  function idsDir(): string {
+    const dir = tempDir("test-sh-ids-");
+    onTestFinished(() => {
+      for (const pid of readIds(dir)) if (pid > 0) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    });
+    return dir;
+  }
+
+  /** The ids a slow stand-in wrote, its own and its child's; 0 for one it did not write. */
+  function readIds(dir: string): number[] {
+    return ["pid", "child"].map((f) => (existsSync(join(dir, f)) ? Number(readFileSync(join(dir, f), "utf8")) : 0));
+  }
+
+  /** Waits up to 30 seconds for each process to be gone: no state, or a zombie's. */
+  async function expectGone(pids: number[]): Promise<void> {
+    for (const pid of pids) {
+      expect(pid).toBeGreaterThan(0);
+      await vi.waitFor(() => {
+        const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+        if (stat !== "" && !stat.startsWith("Z")) throw new Error(`${pid} is still running: ${stat}`);
+      }, { timeout: 30_000, interval: 100 });
+    }
+  }
+
+  test("each module's graphs are made, then its test runs, before the next module's graphs", () => {
+    const repo = conformRepo();
+    edit(repo, "core/test/conform.ts");
+    const r = runConform(repo);
+    const base = r.stdout.indexOf("stand-in tlc-graphs.sh: [Base]\n");
+    const baseRun = r.stdout.indexOf(" RUN ", base);
+    const user = r.stdout.indexOf("stand-in tlc-graphs.sh: [User]\n");
+    const userRun = r.stdout.indexOf(" RUN ", user);
+    expect(base, r.stdout).toBeGreaterThanOrEqual(0);
+    expect(baseRun).toBeGreaterThan(base);
+    expect(user).toBeGreaterThan(baseRun);
+    expect(userRun).toBeGreaterThan(user);
+    expect(r.markers.slice(0, 2)).toEqual(["conform:base", "conform:user"]);
+    expect(r.stdout).not.toContain("left to CI");
+  });
+
+  test("a module's graphs not made within LIMIT_GRAPHS are stopped, deleted and left to CI, and the next module runs", async () => {
+    const repo = conformRepo(false);
+    const ids = idsDir();
+    edit(repo, "core/test/conform.ts");
+    // 1 second, or twice as many while Base's stand-in was stopped before its ids, or User's before its end.
+    let seconds = 1;
+    let r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_GRAPHS: "1" });
+    while (seconds < 32 && (readIds(ids).includes(0) || r.stdout.includes("conformance of Base, User\n"))) {
+      seconds *= 2;
+      r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_GRAPHS: String(seconds) });
+    }
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const left = `${LEFT} ${seconds} s of graphs each and 100000 s in all: conformance of Base\n`;
+    expect(r.stdout).toContain(left);
+    expect(r.stdout.indexOf(left)).toBeLessThan(r.stdout.indexOf("test.sh: reduced ("));
+    expect(r.markers).toContain("conform:user");
+    expect(r.markers).toContain("test:a");
+    expect(r.markers).not.toContain("conform:base");
+    expect(readdirSync(join(repo, ".tlc", "graph"))).toEqual(["User.conf.dot"]);
+    expect(readFileSync(join(repo, ".tlc", "graph", "User.conf.dot"), "utf8")).toBe("whole\n");
+    await expectGone(readIds(ids));
+  });
+
+  test("a module with no time left of LIMIT_CONFORMANCE is left to CI, with no graphs made", async () => {
+    const repo = conformRepo(false);
+    const ids = idsDir();
+    edit(repo, "core/test/conform.ts");
+    // 2 seconds, or twice as many while Base's stand-in was stopped before its ids.
+    let seconds = 2;
+    let r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_CONFORMANCE: "2" });
+    while (seconds < 32 && readIds(ids).includes(0)) {
+      seconds *= 2;
+      r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_CONFORMANCE: String(seconds) });
+    }
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain(`${LEFT} 100000 s of graphs each and ${seconds} s in all: conformance of Base, User\n`);
+    expect(r.stdout).not.toContain("stand-in tlc-graphs.sh: [User]");
+    expect(r.markers.filter((m) => m.startsWith("conform:"))).toEqual([]);
+    expect(r.markers).toContain("test:a");
+    await expectGone(readIds(ids));
+  });
+
+  test("a conformance test not ended within LIMIT_CONFORMANCE is stopped and left to CI", async () => {
+    const repo = conformRepo(false);
+    const ids = idsDir();
+    writeFileSync(
+      join(repo, "core", "test", "base.conformance.ts"),
+      `import { spawn } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
+import { test } from "vitest";
+test("conform:base", async () => {
+  const ids = process.env.GRAPH_IDS ?? "";
+  const child = spawn("sleep", ["120"], { stdio: "ignore" });
+  writeFileSync(ids + "/child.tmp", String(child.pid));
+  renameSync(ids + "/child.tmp", ids + "/child");
+  writeFileSync(ids + "/pid.tmp", String(process.pid));
+  renameSync(ids + "/pid.tmp", ids + "/pid");
+  await new Promise((resolve) => setTimeout(resolve, 120_000));
+}, 300_000);
+`,
+    );
+    git(repo, "commit", "-q", "-am", "a slow conformance test");
+    edit(repo, "core/base.ts");
+    // 2 seconds, or twice as many while vitest was stopped before the test began: so a slow machine starts it too.
+    for (let seconds = 2; seconds <= 32 && readIds(ids).includes(0); seconds *= 2) {
+      const r = runConform(repo, { GRAPH_IDS: ids, LIMIT_CONFORMANCE: String(seconds) });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toContain(`${LEFT} 100000 s of graphs each and ${seconds} s in all: conformance of Base\n`);
+      expect(r.markers).toContain("test:a");
+    }
+    await expectGone(readIds(ids));
+  });
+
+  test("the graphs get the lesser of LIMIT_GRAPHS and what is left of LIMIT_CONFORMANCE, the test what is left", () => {
+    const repo = conformRepo(false);
+    const log = join(tempDir("test-sh-limit-"), "limit.log");
+    // A stand-in for scripts/limit.ts: it notes its seconds and the command, then runs the command with no limit.
+    // After the graphs' call it waits over a second, so what is left for the test is less than the whole.
+    writeFileSync(
+      join(repo, "scripts", "limit.ts"),
+      `import { spawnSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+const [seconds, command, ...args] = process.argv.slice(2);
+appendFileSync(process.env.LIMIT_LOG ?? "", seconds + " " + command + "\\n");
+if (command === "scripts/tlc-graphs.sh") spawnSync("sleep", ["1.1"]);
+process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
+`,
+    );
+    git(repo, "commit", "-q", "-am", "a stand-in for the limit");
+    edit(repo, "core/base.ts");
+    const own = readFileSync(join(ROOT, "scripts", "test.sh"), "utf8");
+    const ownLimit = (name: string) => Number(new RegExp(`^limit_\\w+=\\$\\{${name}:-(\\d+)\\}$`, "m").exec(own)?.[1]);
+    const limits = (env: Record<string, string | undefined>) => {
+      rmSync(log, { force: true });
+      const r = runConform(repo, { LIMIT_LOG: log, ...env });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" "));
+      expect(calls.map((c) => c[1])).toEqual(["scripts/tlc-graphs.sh", "node_modules/.bin/vitest"]);
+      return calls.map((c) => Number(c[0]));
+    };
+    const [graphs, test] = limits({ LIMIT_GRAPHS: undefined, LIMIT_CONFORMANCE: undefined });
+    expect(ownLimit("LIMIT_GRAPHS")).toBe(45);
+    expect(graphs).toBe(ownLimit("LIMIT_GRAPHS"));
+    expect(test).toBeGreaterThan(0);
+    expect(test).toBeLessThan(ownLimit("LIMIT_CONFORMANCE"));
+    expect(limits({ LIMIT_GRAPHS: "500", LIMIT_CONFORMANCE: "200" })[0]).toBeLessThanOrEqual(200);
+    expect(limits({ LIMIT_GRAPHS: "7" })[0]).toBe(7);
   });
 });
 
