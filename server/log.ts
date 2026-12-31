@@ -34,7 +34,7 @@ const PRIVATE_KEY = new RegExp(
 // colour of any kind or length, keeps it. With no digit and no capital there, it goes only where no letter or digit
 // stands right before the beginning, and after `cog_` not at all, so the words `recog_`, `task-ant-` and `highs_`, and
 // a long name in small letters, stay. The bound of 40 keeps this fast on a text that repeats a beginning.
-export const PREFIXED_TOKEN = /(?=[gsc])(?:(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-ant-)|(?:gh[pousr]_|github_pat_|sk-ant-|cog_)(?=[a-z._~+=-]{0,40}[0-9A-Z]))[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+const PREFIXED_TOKEN = /(?=[gsc])(?:(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-ant-)|(?:gh[pousr]_|github_pat_|sk-ant-|cog_)(?=[a-z._~+=-]{0,40}[0-9A-Z]))[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY,
@@ -55,6 +55,14 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 // run of them is one match.
 const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\p{DI}\u{2028}\u{2029}])+/gu;
 const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
+
+// A terminal's sequence, whole. A control sequence: `ESC [` or `\x9b`, its parameters, its final character. A string (a
+// title, a link, a device's, an application's): `ESC ]`, `ESC P`, `ESC X`, `ESC ^`, `ESC _` or `\x9d`, `\x90`, `\x98`,
+// `\x9e`, `\x9f`, to its end, which is BEL, `ESC \` or `\x9c`; with no end, to the end of its line or to the next escape
+// character. Any other escape: `ESC`, any of blank to `/`, one character from `0` to `~`. The three stand in this order
+// because the last would take the introducers of the first two. UNSEEN_WHOLE is UNSEEN with every such sequence whole.
+export const TERMINAL_SEQUENCE = String.raw`(?:\x1b\[|\x9b)[0-?]*[ -\/]*[@-~]|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -\/]*[0-~]`;
+const UNSEEN_WHOLE = new RegExp(String.raw`(?:${TERMINAL_SEQUENCE}|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\p{DI}\u{2028}\u{2029}])+`, "gu");
 
 type Place = [start: number, end: number];
 
@@ -78,49 +86,90 @@ function credentials(s: string): Place[] {
   return found;
 }
 
-// The text with each place replaced by `[redacted]`; places that overlap are one.
-function cut(s: string, places: Place[]): string {
+// The places, sorted, with places that overlap joined into one.
+function merged(places: Place[]): Place[] {
   places.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
-  let out = "";
-  let done = 0;
+  const out: Place[] = [];
   for (let i = 0; i < places.length; ) {
     const start = places[i]![0];
     let end = places[i]![1];
     for (i++; i < places.length && places[i]![0] < end; i++) end = Math.max(end, places[i]![1]);
-    out += `${s.slice(done, start)}[redacted]`;
+    out.push([start, end]);
+  }
+  return out;
+}
+
+// The text with each place replaced by `mark`; places that overlap are one.
+function cut(s: string, places: Place[], mark = "[redacted]"): string {
+  let out = "";
+  let done = 0;
+  for (const [start, end] of merged(places)) {
+    out += `${s.slice(done, start)}${mark}`;
     done = end;
   }
   return out + s.slice(done);
 }
 
-// The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
-// each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
-// `Bearer` or a word joined by them, and with each run gone, which finds one they split. The original text is also read
-// for tokens with a known beginning after a terminal sequence. Only the credential is cut, with what is unseen
-// inside it; every other character stays. A text with nothing unseen is read once.
-export function scrubText(s: string): string {
+// The places of the tokens known by how they begin (PREFIXED_TOKEN), rising.
+const tokens = (s: string): Place[] => Array.from(s.matchAll(PREFIXED_TOKEN), (m): Place => [m.index, m.index + m[0].length]);
+
+// One reading of a text with the runs `unseen` takes: `spaced`, each run as spaces of the same length (a newline first,
+// if a line break is in it); `gone`, each run gone; `back`, the places in the text of places found in `gone`. Null when
+// `unseen` takes nothing.
+type Reading = { readonly spaced: string; readonly gone: string; readonly back: (places: Place[]) => Place[] };
+function reading(s: string, unseen: RegExp): Reading | null {
   const at: number[] = []; // where in the text with no run each run was
   const shift: number[] = []; // the length of the runs up to it, that one too
   let removed = 0;
-  const spaced = s.replace(UNSEEN, (run: string, index: number) => {
+  const spaced = s.replace(unseen, (run: string, index: number) => {
     at.push(index - removed);
     removed += run.length;
     shift.push(removed);
     return LINE_BREAK.test(run) ? `\n${" ".repeat(run.length - 1)}` : " ".repeat(run.length);
   });
-  if (at.length === 0) return cut(s, credentials(s));
-  const gone = s.replace(UNSEEN, "");
+  if (at.length === 0) return null;
   // The place in `s` of the character at `p` in `gone`. A pattern's places rise, so the map walks along with them,
   // and goes back to the start only for the next pattern's.
   let k = 0;
-  const back = (p: number): number => {
+  const place = (p: number): number => {
     if (k > 0 && at[k - 1]! > p) k = 0;
     while (k < at.length && at[k]! <= p) k++;
     return p + (k === 0 ? 0 : shift[k - 1]!);
   };
-  const mapped = credentials(gone).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
-  const prefixed = Array.from(s.matchAll(PREFIXED_TOKEN), (m): Place => [m.index, m.index + m[0].length]);
-  return cut(s, [...credentials(spaced), ...mapped, ...prefixed]);
+  return { spaced, gone: s.replace(unseen, ""), back: (places) => places.map(([start, end]): Place => [place(start), place(end - 1) + 1]) };
+}
+
+// The places in the text of what `find` finds in its readings with something unseen in it: as today, a string's text is
+// text and only a sequence that begins `ESC [` is whole (UNSEEN); and with every sequence whole (UNSEEN_WHOLE). Each
+// reading is with the unseen as spaces and with it gone. Every run UNSEEN takes, UNSEEN_WHOLE takes too, so a `gone` of
+// the same length is the same text, and is read once. Null when nothing is unseen.
+function hidden(s: string, find: (text: string) => Place[]): Place[] | null {
+  const kept = reading(s, UNSEEN);
+  if (kept === null) return null;
+  const found = [...find(kept.spaced), ...kept.back(find(kept.gone))];
+  const whole = reading(s, UNSEEN_WHOLE);
+  if (whole === null || whole.gone.length === kept.gone.length) return found;
+  return [...found, ...find(whole.spaced), ...whole.back(find(whole.gone))];
+}
+
+// The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
+// each run of them as spaces, which finds one after `Bearer` or a word joined by them, and with each run gone, which
+// finds one they split (hidden). The original text is also read for tokens with a known beginning after a terminal
+// sequence. Only the credential is cut, with what is unseen inside it; every other character stays. A text with
+// nothing unseen is read once.
+export function scrubText(s: string): string {
+  const found = hidden(s, credentials);
+  return found === null ? cut(s, credentials(s)) : cut(s, [...found, ...tokens(s)]);
+}
+
+// The places of the tokens known by how they begin, in the text and in the readings scrubText makes, merged.
+export function tokenPlaces(s: string): Place[] {
+  return merged([...tokens(s), ...(hidden(s, tokens) ?? [])]);
+}
+
+// The text with each token known by how it begins, as scrubText finds it, and what split it, replaced by `mark`.
+export function scrubTokens(s: string, mark: string): string {
+  return cut(s, tokenPlaces(s), mark);
 }
 
 // The same JSON value with each string in it, a key or a value at any depth, scrubbed.
