@@ -1,0 +1,8 @@
+step,when,use,omens,choose,end
+Desecrate the last prefix,prefixes = 2,Ancient Collarbone,Omen of Sinistral Necromancy,,
+Reveal,unrevealed = 1,reveal,Omen of Abyssal Echoes,max ES > item rarity > life,
+Clear a missed reveal,desecrated = 1; max ES = 0; item rarity = 0; life = 0,Orb of Annulment,Omen of Light,,
+Finished,good suffix = 2,,,,done
+Double slam the suffixes,suffixes = 1,Perfect Exalted Orb,Omen of Greater Exaltation,,
+Single slam,good suffix = 1; suffixes = 2,Perfect Exalted Orb,,,
+Clear a bad suffix,suffixes > 1,Orb of Annulment,Omen of Dextral Annulment,,

@@ -1,0 +1,18 @@
+step,when,use,omens,choose,end
+Augment,rarity = magic; mods = 1,Perfect Orb of Augmentation,,,
+Regal,rarity = magic; mods = 2,Perfect Regal Orb,,,
+Exalt to four,fractured = 0; mods = 3,Greater Exalted Orb,,,
+Fracture,fractured = 0; mods = 4,Fracturing Orb,,,
+Dress up a miss and sell it,fractured crit = 0,Greater Exalted Orb,Omen of Greater Exaltation,,scrap
+Annul down to two,crit damage = 0; melee = 0; mods > 2,Orb of Annulment,,,
+Chaos for +2 Melee,crit damage = 0; melee = 0,Chaos Orb,,,
+Annul a third suffix,crit damage = 0; suffixes = 3,Orb of Annulment,,,
+Throwaway prefix,crit damage = 0; prefixes = 0,Exalted Orb,Omen of Sinistral Exaltation,,
+Hysteria,crit damage = 0,Essence of Hysteria,Omen of Sinistral Crystallisation,,
+Double slam,prefixes = 0,Perfect Exalted Orb,Omen of Greater Exaltation,,
+Desecrate,good flat = 2; prefixes = 2,Ancient Rib,,,
+Reveal,unrevealed = 1,reveal,Omen of Abyssal Echoes,top flat > good flat,
+Finished,good flat = 3,,,,done
+Missed reveal beside two top flats,top flat = 2; desecrated = 1,Orb of Annulment,Omen of Light,,
+Single slam,good flat = 1; prefixes = 1,Perfect Exalted Orb,,,
+Clear bad prefixes,prefixes > 0,Orb of Annulment,Omen of Sinistral Annulment,,

@@ -1,0 +1,159 @@
+"""Load a strategy: steps.csv, mods.csv and strategy.json in one folder, after the steps of the pattern it follows, if any.
+It holds no prices and no odds."""
+import csv
+import json
+import operator
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import HOME
+
+FOLDER = HOME / "data"
+OPS = {"=": operator.eq, "<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge}
+MARKS = ("fractured", "desecrated", "crafted", "unrevealed")
+SIDES = {"prefixes": "prefix", "suffixes": "suffix"}
+ENDS = ("done", "scrap")
+STEP_COLUMNS = ["step", "when", "use", "omens", "choose", "end"]
+MOD_COLUMNS = ["name", "mod", "tier"]
+
+
+class StrategyError(Exception):
+    """The strategy cannot be read, does not fit an item, or asks for something this version cannot play."""
+
+
+@dataclass(frozen=True)
+class Condition:
+    """'fractured crit = 0': how many mods with this mark, on this side or with this name."""
+    mark: str
+    what: str  # rarity, mods, prefixes, suffixes, or a name from mods.csv
+    op: str
+    value: object
+
+    def holds(self, found):
+        return OPS[self.op](found, self.value)
+
+
+@dataclass(frozen=True)
+class Row:
+    step: str
+    when: tuple    # every condition must hold
+    use: str
+    omens: tuple
+    choose: tuple  # names from mods.csv, the best first
+    end: str       # empty, done or scrap: what the item is after this row
+
+
+@dataclass(frozen=True)
+class NamedMod:
+    name: str
+    texts: tuple  # the mods it covers, as the calculator writes them
+    tier: int     # this tier or better; 0 is any tier
+
+
+@dataclass(frozen=True)
+class Strategy:
+    name: str
+    title: str
+    kind: str
+    level: int
+    rarity: str
+    start_mods: tuple
+    start_note: str
+    sold_by: tuple  # the named mods whose tiers set the price
+    rows: tuple
+    mods: dict
+
+
+def _table(path, columns):
+    with open(path, newline="", encoding="utf-8") as file:
+        reader = csv.DictReader(file)
+        if reader.fieldnames != columns:
+            raise StrategyError(f"{path.name}: columns must be {', '.join(columns)}")
+        rows = [{k: (v or "").strip() if not isinstance(v, list) else v for k, v in row.items()} for row in reader]
+    for n, row in enumerate(rows, 2):
+        if None in row:
+            raise StrategyError(f"{path.name} line {n}: too many columns")
+    return rows
+
+
+def _condition(text, mods):
+    match = re.fullmatch(r"(.+?) (>=|<=|=|>|<) (\w+)", text)
+    if not match:
+        raise StrategyError(f"cannot read the condition {text!r}")
+    what, op, value = match.groups()
+    if what == "rarity":
+        if op != "=" or value not in ("normal", "magic", "rare"):
+            raise StrategyError(f"cannot read the condition {text!r}")
+        return Condition("", what, op, value)
+    first, _, rest = what.partition(" ")
+    mark, what = (first, rest or "mods") if first in MARKS else ("", what)
+    if what not in ("mods", *SIDES, *mods):
+        raise StrategyError(f"{what!r} in {text!r} is not a name in mods.csv")
+    if not value.isdigit():
+        raise StrategyError(f"{text!r} must compare with a whole number")
+    return Condition(mark, what, op, int(value))
+
+
+def _split(text, by):
+    return tuple(filter(None, (part.strip() for part in text.split(by))))
+
+
+def _pattern(settings, folder):
+    """The rows of a shared pattern, with this strategy's words in the {places}."""
+    path = folder / f"{settings.get('name')}.csv"
+    if not path.is_file():
+        raise StrategyError(f"no pattern {settings.get('name')!r} in {folder.name}/")
+    rows, used = _table(path, STEP_COLUMNS), {"name"}
+
+    def fill(match):
+        used.add(match[1])
+        if match[1] not in settings:
+            raise StrategyError(f"strategy.json: the pattern needs {match[1]!r}")
+        return settings[match[1]]
+    rows = [{k: re.sub(r"{(.+?)}", fill, v) for k, v in row.items()} for row in rows]
+    if set(settings) - used:
+        raise StrategyError(f"strategy.json: the pattern has no place for {', '.join(sorted(set(settings) - used))}")
+    return rows
+
+
+def load(name, patterns=FOLDER / "patterns"):
+    """`name` is a folder in data/, or a path to one."""
+    folder = Path(name) if Path(name).is_dir() else FOLDER / name
+    if not (folder / "strategy.json").is_file():
+        raise StrategyError(f"no strategy {name!r}; known: {', '.join(known())}")
+    head = json.loads((folder / "strategy.json").read_text(encoding="utf-8"))
+    mods = {}
+    for row in _table(folder / "mods.csv", MOD_COLUMNS):
+        match = re.fullmatch(r"any|T([1-9]\d?)", row["tier"])
+        if not match:
+            raise StrategyError(f"mods.csv: tier of {row['name']!r} must be 'any' or like T2, not {row['tier']!r}")
+        if row["name"] in mods or row["name"].split(" ")[0] in MARKS or row["name"] in ("rarity", "mods", *SIDES):
+            raise StrategyError(f"mods.csv: {row['name']!r} is taken")
+        mods[row["name"]] = NamedMod(row["name"], _split(row["mod"], "|"), int(match[1] or 0))
+    rows = []
+    shared = _pattern(head["pattern"], patterns) if "pattern" in head else []
+    for row in shared + _table(folder / "steps.csv", STEP_COLUMNS):
+        if not row["step"] or row["step"] in [r.step for r in rows]:
+            raise StrategyError(f"steps.csv: every step needs its own name, got {row['step']!r}")
+        if row["end"] and row["end"] not in ENDS:
+            raise StrategyError(f"{row['step']}: end must be empty, done or scrap")
+        if not row["use"] and (row["omens"] or row["choose"] or not row["end"]):
+            raise StrategyError(f"{row['step']}: nothing to use, so it must be an ending without omens or a choice")
+        choose = _split(row["choose"], ">")
+        if bool(choose) != (row["use"] == "reveal"):
+            raise StrategyError(f"{row['step']}: a reveal needs a choice, and nothing else takes one")
+        for unknown in set(choose) - set(mods):
+            raise StrategyError(f"{row['step']}: {unknown!r} is not a name in mods.csv")
+        rows.append(Row(row["step"], tuple(_condition(c, mods) for c in _split(row["when"], ";")), row["use"], _split(row["omens"], "+"), choose, row["end"]))
+    if not any(r.end == "done" for r in rows):
+        raise StrategyError("no row ends in done")
+    start, sold_by = head["start"], tuple(head["sold_by"])
+    for unknown in {*start["mods"], *sold_by} - set(mods):
+        raise StrategyError(f"strategy.json: {unknown!r} is not a name in mods.csv")
+    return Strategy(folder.name, head["title"], head["kind"], head["item_level"], start["rarity"], tuple(start["mods"]), start["note"],
+                    sold_by, tuple(rows), mods)
+
+
+def known():
+    return sorted(f.parent.name for f in FOLDER.glob("*/strategy.json"))

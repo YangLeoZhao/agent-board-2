@@ -147,6 +147,27 @@ jobs:
           path: /tmp/ci-job.log
           retention-days: 1
           if-no-files-found: ignore
+  # The Python crafting tools in crafting/. They install nothing, and nothing of the factory's reads them.
+  test-crafting:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # a suite took 5 to 6 minutes on 2026-12-31
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [calculator, rules, strategies]
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          set -o pipefail
+          cd crafting/${{ matrix.suite }}
+          python3 -m unittest 2>&1 | tee /tmp/ci-job.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-fail-crafting-${{ matrix.suite }}
+          path: /tmp/ci-job.log
+          retention-days: 1
+          if-no-files-found: ignore
   # Aggregate required check: preserves the exact `test` check name for branch protection (#248).
   # - On dependency failure: prints failed shard logs into `test` stdout so rework's ciLogsText
   #   fetches the real failure output, then exits 1 (conclusion: failure -> CiState "fail").
@@ -160,26 +181,27 @@ jobs:
     permissions:
       actions: read
       contents: read
-    needs: [checks, test-shard, test-lima]
+    needs: [checks, test-shard, test-lima, test-crafting]
     if: ${{ always() && !cancelled() }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - if: ${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' }}
+      - if: ${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' || needs.test-crafting.result != 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           pattern: ci-fail-*
           path: /tmp/ci-fail
-      - if: ${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' }}
+      - if: ${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' || needs.test-crafting.result != 'success' }}
         name: Report dependency failure or interruption
         env:
           GH_TOKEN: ${{ github.token }}
           CHECKS: ${{ needs.checks.result }}
           SHARDS: ${{ needs.test-shard.result }}
           LIMA: ${{ needs.test-lima.result }}
+          CRAFTING: ${{ needs.test-crafting.result }}
         run: node scripts/ci-aggregate.ts
       - uses: actions/download-artifact@v4
         with:

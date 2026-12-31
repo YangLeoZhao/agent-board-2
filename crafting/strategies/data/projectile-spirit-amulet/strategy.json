@@ -1,0 +1,29 @@
+{
+ "title": "Projectile spirit amulet: +3 Projectile, T1 spirit, global defences, a good last prefix and two good suffixes",
+ "kind": "Amulet",
+ "item_level": 82,
+ "start": {
+  "rarity": "magic",
+  "mods": [
+   "proj"
+  ],
+  "note": "a magic Solar Amulet with +3 Projectile"
+ },
+ "pattern": {
+  "name": "fracture-and-swap",
+  "key": "proj",
+  "second": "spirit",
+  "swapped in": "defences",
+  "essence": "Perfect Essence of Enhancement",
+  "side": "suffix",
+  "omen": "Dextral",
+  "nothing to swap": "suffixes = 1",
+  "spare": "prefixes > 1"
+ },
+ "sold_by": [
+  "max ES",
+  "life",
+  "item rarity"
+ ],
+ "source": "Leo's own craft (2026-12-30). The last prefix from a bone, and which prefixes and suffixes count as good, are filled in from a published guide and that day's listings"
+}

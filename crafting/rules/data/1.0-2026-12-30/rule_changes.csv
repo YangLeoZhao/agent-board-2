@@ -1,0 +1,67 @@
+carried_by,carrier,belongs_to,rule,change,value,lasts,status,source
+Omen of Sinistral Exaltation,currency,exalt,add which,narrow,prefix,next click,settled,omen-text
+Omen of Sinistral Coronation,currency,regal,add which,narrow,prefix,next click,settled,omen-text
+Omen of Sinistral Necromancy,currency,desecrate,add which,narrow,prefix,next click,settled,omen-text
+Omen of Sinistral Erasure,currency,chaos,remove which,narrow,prefix,next click,settled,omen-text
+Omen of Sinistral Annulment,currency,annul,remove which,narrow,prefix,next click,settled,omen-text
+Omen of Sinistral Crystallisation,currency,essence swap,remove which,narrow,prefix,next click,settled,omen-text
+Omen of Sinistral Alchemy,currency,alchemy,add which,narrow,most prefix,next click,settled,omen-text
+Omen of Dextral Exaltation,currency,exalt,add which,narrow,suffix,next click,settled,omen-text
+Omen of Dextral Coronation,currency,regal,add which,narrow,suffix,next click,settled,omen-text
+Omen of Dextral Necromancy,currency,desecrate,add which,narrow,suffix,next click,settled,omen-text
+Omen of Dextral Erasure,currency,chaos,remove which,narrow,suffix,next click,settled,omen-text
+Omen of Dextral Annulment,currency,annul,remove which,narrow,suffix,next click,settled,omen-text
+Omen of Dextral Crystallisation,currency,essence swap,remove which,narrow,suffix,next click,settled,omen-text
+Omen of Dextral Alchemy,currency,alchemy,add which,narrow,most suffix,next click,settled,omen-text
+Omen of Greater Exaltation,currency,exalt,add how many,set,2,next click,settled,omen-text
+Omen of Greater Annulment,currency,annul,remove how many,set,2,next click,settled,omen-text
+Omen of Homogenising Exaltation,currency,exalt,add which,narrow,shares tag,next click,settled,omen-text
+Omen of Homogenising Coronation,currency,regal,add which,narrow,shares tag,next click,settled,omen-text
+Omen of Catalysing Exaltation,currency,exalt,weights,boost,catalyst type x1.2,next click,unsure,catalyst-boost
+Omen of Catalysing Exaltation,currency,exalt,has catalyst quality,add need,typed quality >= 1: it has no catalyst quality to spend,next click,settled,omen-text
+Omen of Catalysing Exaltation,currency,exalt,quality spent,set,yes,next click,settled,omen-text
+Omen of Light,currency,annul,remove which,narrow,desecrated,next click,settled,omen-text
+Omen of Whittling,currency,chaos,remove which,narrow,lowest level,next click,settled,omen-text
+Omen of Whittling,currency,chaos,every level is known,add need,mods: not named = 0: no source says how it treats a mod that is not revealed yet,next click,unsure,no-source
+Omen of the Liege,currency,desecrate,reveal which,narrow,lord: amanamu,next click,settled,omen-text
+Omen of the Sovereign,currency,desecrate,reveal which,narrow,lord: ulaman,next click,settled,omen-text
+Omen of the Blackblooded,currency,desecrate,reveal which,narrow,lord: kurgal,next click,settled,omen-text
+Omen of Abyssal Echoes,currency,desecrate; reveal,rerolls allowed,set,1,next click,settled,omen-text
+Omen of Putrefaction,currency,desecrate,results,replace,putrefaction,next click,settled,omen-text
+Omen of Putrefaction,currency,desecrate,one desecrated mod,set,0,next click,unsure,no-source
+Omen of Corruption,currency,vaal,results,remove,nothing,next click,settled,omen-text
+Omen of the Blessed,currency,divine,reroll which,narrow,implicit,next click,settled,omen-text
+Omen of Sanctification,currency,divine,results,replace,sanctify,next click,settled,omen-text
+Omen of Sanctification,currency,divine,rare for sanctifying,add need,rarity in rare: only a rare item can be sanctified,next click,settled,omen-text
+Omen of Chance,currency,chance,results,replace,chance without loss,next click,settled,omen-text
+Omen of the Ancients,currency,chance,results,replace,random unique,next click,settled,omen-text
+Omen of Chaotic Rarity,currency,chaos,remove how many,set,all,next click,settled,omen-text
+Omen of Chaotic Rarity,currency,chaos,add which,narrow,without more Rarity of Items found,next click,settled,omen-text
+Omen of Chaotic Rarity,currency,chaos,waystone only,add need,kind in waystone: chaotic omens only work on waystones,next click,settled,omen-text
+Omen of Chaotic Quantity,currency,chaos,remove how many,set,all,next click,settled,omen-text
+Omen of Chaotic Quantity,currency,chaos,add which,narrow,without more Pack size,next click,settled,omen-text
+Omen of Chaotic Quantity,currency,chaos,waystone only,add need,kind in waystone: chaotic omens only work on waystones,next click,settled,omen-text
+Omen of Chaotic Monsters,currency,chaos,remove how many,set,all,next click,settled,omen-text
+Omen of Chaotic Monsters,currency,chaos,add which,narrow,without more Magic and Rare Monsters,next click,settled,omen-text
+Omen of Chaotic Monsters,currency,chaos,waystone only,add need,kind in waystone: chaotic omens only work on waystones,next click,settled,omen-text
+Omen of Chaotic Effectiveness,currency,chaos,remove how many,set,all,next click,settled,omen-text
+Omen of Chaotic Effectiveness,currency,chaos,add which,narrow,without Effectiveness,next click,settled,omen-text
+Omen of Chaotic Effectiveness,currency,chaos,waystone only,add need,kind in waystone: chaotic omens only work on waystones,next click,settled,omen-text
+Astrid's Creativity,currency,shared,crafted mods allowed,add,1,while on the item,settled,item-text
+Serle's Triumph,currency,shared,suffixes allowed,add,1,while on the item,settled,item-text
+Legacy of Serle's Grit,currency,shared,maximum quality,set,40,while on the item,settled,item-text
+Kolr's Hunt,currency,shared,mods that can appear,open,Marksman,while on the item,settled,item-text
+Katla's Gloom,currency,shared,mods that can appear,open,Decay,while on the item,settled,item-text
+Uhtred's Sidereus,currency,shared,mods that can appear,open,Chronomancy,while on the item,settled,item-text
+Vorana's Carnage,currency,shared,mods that can appear,open,Berserking,while on the item,settled,item-text
+Medved's Tending,currency,shared,mods that can appear,open,Soul,while on the item,settled,item-text
+Thrud's Might,currency,shared,mods that can appear,open,Destruction,while on the item,settled,item-text
+Atziri's Soul Core of Devotion,currency,vaal,results,remove,nothing,while on the item,settled,item-text
+Atziri's Soul Core of Vitality,currency,vaal,results,remove,nothing,while on the item,settled,item-text
+Atziri's Soul Core of Alacrity,currency,vaal,results,remove,nothing,while on the item,settled,item-text
+Atziri's Soul Core of Inoculation,currency,vaal,results,remove,nothing,while on the item,settled,item-text
++#% to Maximum Quality,mod,shared,maximum quality,add,20,while on the item,settled,item-text
+"On Corruption, Item gains two Enchantments",mod,vaal,enchantments,set,2,while on the item,unsure,insanity
++1 Prefix Modifier allowed,mod,shared,prefixes allowed,add,1,while on the item,settled,item-text
++1 Suffix Modifier allowed,mod,shared,suffixes allowed,add,1,while on the item,settled,item-text
+Bears the Mark of the Abyssal Lord,mod,desecrate,remove which,narrow,itself,while on the item,settled,abyssal-mark

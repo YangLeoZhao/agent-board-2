@@ -1,0 +1,27 @@
+{
+ "title": "Melee crit gloves: +2 Melee, 30% crit chance, crit damage, three flat damage mods",
+ "kind": "Gloves (STR/DEX)",
+ "item_level": 82,
+ "start": {
+  "rarity": "magic",
+  "mods": [
+   "crit"
+  ],
+  "note": "magic gloves with two sockets, T1 crit chance and an open prefix"
+ },
+ "pattern": {
+  "name": "fracture-and-swap",
+  "key": "crit",
+  "second": "melee",
+  "swapped in": "crit damage",
+  "essence": "Essence of Hysteria",
+  "side": "prefix",
+  "omen": "Sinistral",
+  "nothing to swap": "prefixes = 0",
+  "spare": "suffixes = 3"
+ },
+ "sold_by": [
+  "flat"
+ ],
+ "source": "Leo's own craft (2026-12-30), with three changes from the design: which pairs of flats to desecrate, take only T2 or better from the reveal, Omen of Light after a miss"
+}

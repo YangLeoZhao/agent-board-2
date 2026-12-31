@@ -241,7 +241,7 @@ describe("scripts/ci-aggregate upstream classification", () => {
     ];
     const out = classifyUpstream({
       jobs,
-      needs: { checks: "success", shards: "failure", lima: "success" },
+      needs: { checks: "success", shards: "failure", lima: "success", crafting: "success" },
       failLogCount: 1,
     });
     expect(out.kind).toBe("fail");
@@ -259,7 +259,7 @@ describe("scripts/ci-aggregate upstream classification", () => {
     ];
     const out = classifyUpstream({
       jobs,
-      needs: { checks: "success", shards: "failure", lima: "success" },
+      needs: { checks: "success", shards: "failure", lima: "success", crafting: "success" },
       failLogCount: 0,
     });
     expect(out.kind).toBe("error");
@@ -271,7 +271,7 @@ describe("scripts/ci-aggregate upstream classification", () => {
     const withArtifact = classifyUpstream({
       jobs: null,
       lookupError: "HTTP 500 on page 1",
-      needs: { checks: "success", shards: "failure", lima: "success" },
+      needs: { checks: "success", shards: "failure", lima: "success", crafting: "success" },
       failLogCount: 1,
     });
     expect(withArtifact.kind).toBe("fail");
@@ -281,7 +281,7 @@ describe("scripts/ci-aggregate upstream classification", () => {
     const withoutArtifact = classifyUpstream({
       jobs: null,
       lookupError: "HTTP 500 on page 1",
-      needs: { checks: "success", shards: "failure", lima: "success" },
+      needs: { checks: "success", shards: "failure", lima: "success", crafting: "success" },
       failLogCount: 0,
     });
     expect(withoutArtifact.kind).toBe("error");
@@ -292,7 +292,7 @@ describe("scripts/ci-aggregate upstream classification", () => {
   test("rejects an empty upstream job list as lookup-error instead of passing", () => {
     const out = classifyUpstream({
       jobs: [{ name: "test", status: "in_progress", conclusion: null }],
-      needs: { checks: "success", shards: "cancelled", lima: "success" },
+      needs: { checks: "success", shards: "cancelled", lima: "success", crafting: "success" },
       failLogCount: 0,
     });
     expect(out.kind).toBe("error");
@@ -307,7 +307,7 @@ describe("scripts/ci-aggregate upstream classification", () => {
     ];
     const out = classifyUpstream({
       jobs,
-      needs: { checks: "success", shards: "success", lima: "success" },
+      needs: { checks: "success", shards: "success", lima: "success", crafting: "success" },
       failLogCount: 0,
     });
     expect(out.kind).toBe("pass");

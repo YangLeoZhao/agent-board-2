@@ -1,0 +1,15 @@
+{
+ "title": "A short one with loops, on low gloves so that every item can be kept apart",
+ "kind": "Gloves (STR/DEX)",
+ "item_level": 22,
+ "start": {
+  "rarity": "magic",
+  "mods": [
+   "accuracy"
+  ],
+  "note": "a test"
+ },
+ "sold_by": [
+  "flat"
+ ]
+}

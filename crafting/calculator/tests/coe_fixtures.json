@@ -1,0 +1,692 @@
+{
+ "captured": "2026-12-26",
+ "source": "Craft of Exile's PoE2 emulator, data version 2026-12-14",
+ "mods": "2026-12-14",
+ "alchemy": [
+  [
+   "Amulet",
+   1,
+   1150,
+   "394d0261e3915f03"
+  ],
+  [
+   "Belt",
+   1,
+   465,
+   "60482d3262c214b6"
+  ],
+  [
+   "Body Armour (DEX)",
+   1,
+   175,
+   "b81c0adeb43a4d78"
+  ],
+  [
+   "Body Armour (DEX/INT)",
+   1,
+   260,
+   "66e5e9ed227cc575"
+  ],
+  [
+   "Body Armour (INT)",
+   1,
+   111,
+   "a2796f3dfd70b30f"
+  ],
+  [
+   "Body Armour (STR)",
+   1,
+   175,
+   "ce7911e5a341ed1b"
+  ],
+  [
+   "Body Armour (STR/DEX)",
+   1,
+   369,
+   "a26fab044e8fb441"
+  ],
+  [
+   "Body Armour (STR/INT)",
+   1,
+   260,
+   "99c0befbb49a6638"
+  ],
+  [
+   "Boots (DEX)",
+   1,
+   294,
+   "0890ad2e6324c43d"
+  ],
+  [
+   "Boots (DEX/INT)",
+   1,
+   424,
+   "9bbf5c83d90408dd"
+  ],
+  [
+   "Boots (INT)",
+   1,
+   194,
+   "cdfc064613d1f764"
+  ],
+  [
+   "Boots (STR)",
+   1,
+   294,
+   "cdbce30f8f1ceb80"
+  ],
+  [
+   "Boots (STR/DEX)",
+   1,
+   588,
+   "1261c5dee306553d"
+  ],
+  [
+   "Boots (STR/INT)",
+   1,
+   424,
+   "32f2fa84fb4b450d"
+  ],
+  [
+   "Bow",
+   1,
+   200,
+   "a2899341b3bb2b34"
+  ],
+  [
+   "Chaos Staff",
+   8,
+   1197,
+   "45b4b8cf00f1a603"
+  ],
+  [
+   "Chaos Wand",
+   8,
+   1197,
+   "45b4b8cf00f1a603"
+  ],
+  [
+   "Claw",
+   1,
+   200,
+   "e94f9523ebe51741"
+  ],
+  [
+   "Crossbow",
+   1,
+   310,
+   "18ea91b0da6a93e9"
+  ],
+  [
+   "Dagger",
+   1,
+   310,
+   "c01a499b30559eca"
+  ],
+  [
+   "Fire Staff",
+   8,
+   1197,
+   "733c54222963ffc9"
+  ],
+  [
+   "Fire Wand",
+   8,
+   1197,
+   "733c54222963ffc9"
+  ],
+  [
+   "Flail",
+   1,
+   310,
+   "394a3dd815d45f20"
+  ],
+  [
+   "Focus",
+   1,
+   111,
+   "affb15dfcb2c89f4"
+  ],
+  [
+   "Helmet (DEX)",
+   1,
+   294,
+   "89e0fca641d4a067"
+  ],
+  [
+   "Helmet (DEX/INT)",
+   1,
+   294,
+   "6d49e15598422763"
+  ],
+  [
+   "Helmet (INT)",
+   1,
+   120,
+   "d0148f20c3f247b8"
+  ],
+  [
+   "Helmet (STR)",
+   1,
+   294,
+   "2f97316668cd27e6"
+  ],
+  [
+   "Helmet (STR/DEX)",
+   1,
+   588,
+   "58a8857fc7d5f5d1"
+  ],
+  [
+   "Helmet (STR/INT)",
+   1,
+   294,
+   "f04545c2001e5661"
+  ],
+  [
+   "Ice Staff",
+   8,
+   1197,
+   "a80af6def9467014"
+  ],
+  [
+   "Ice Wand",
+   8,
+   1197,
+   "a80af6def9467014"
+  ],
+  [
+   "Lightning Staff",
+   8,
+   1197,
+   "dbf0d7fd4cf03b88"
+  ],
+  [
+   "Lightning Wand",
+   8,
+   1197,
+   "dbf0d7fd4cf03b88"
+  ],
+  [
+   "One Hand Axe",
+   1,
+   200,
+   "3ce422ad364ac0a8"
+  ],
+  [
+   "One Hand Mace",
+   1,
+   200,
+   "0b998a83c6fbfdde"
+  ],
+  [
+   "One Hand Sword",
+   1,
+   310,
+   "081d035cf16b91d9"
+  ],
+  [
+   "Physical Staff",
+   8,
+   1197,
+   "5fa28e33fe07458e"
+  ],
+  [
+   "Physical Wand",
+   8,
+   1197,
+   "5fa28e33fe07458e"
+  ],
+  [
+   "Quiver",
+   1,
+   194,
+   "7530f5262e75abe7"
+  ],
+  [
+   "Sceptre",
+   1,
+   294,
+   "bc176d689675a002"
+  ],
+  [
+   "Shield (DEX)",
+   1,
+   194,
+   "0c82a5a9cc544369"
+  ],
+  [
+   "Shield (STR)",
+   1,
+   194,
+   "bc68fcc2f2d4ac2c"
+  ],
+  [
+   "Shield (STR/DEX)",
+   1,
+   424,
+   "6439a3f35f0357d7"
+  ],
+  [
+   "Shield (STR/INT)",
+   1,
+   294,
+   "193e80df83d54a3e"
+  ],
+  [
+   "Spear",
+   1,
+   310,
+   "d9886af9b0e03745"
+  ],
+  [
+   "Staff",
+   8,
+   2261,
+   "8d9768e4d5e472f8"
+  ],
+  [
+   "Talisman",
+   1,
+   310,
+   "2cf6599ae3db4bb9"
+  ],
+  [
+   "Two Hand Axe",
+   1,
+   200,
+   "3ce422ad364ac0a8"
+  ],
+  [
+   "Two Hand Mace",
+   1,
+   200,
+   "0b998a83c6fbfdde"
+  ],
+  [
+   "Two Hand Sword",
+   1,
+   310,
+   "081d035cf16b91d9"
+  ],
+  [
+   "Wand",
+   8,
+   2261,
+   "8d9768e4d5e472f8"
+  ],
+  [
+   "Warstaff",
+   1,
+   310,
+   "912b5bdbe4f36296"
+  ],
+  [
+   "Portent Amulet",
+   1,
+   550,
+   "1d88d300e30e3133"
+  ],
+  [
+   "Lament Amulet",
+   1,
+   1050,
+   "6d8e15225133810b"
+  ],
+  [
+   "Absent Amulet",
+   1,
+   450,
+   "c1867aa8cd327b62"
+  ],
+  [
+   "Penumbra Amulet",
+   1,
+   105,
+   "1d60f1c332eea0ba"
+  ],
+  [
+   "Tenebrous Amulet",
+   1,
+   810,
+   "a637f8278d3f874c"
+  ],
+  [
+   "Gloam Amulet",
+   1,
+   1260,
+   "3ebff091134b5525"
+  ],
+  [
+   "Dusk Amulet",
+   1,
+   555,
+   "6c9d2501670f8361"
+  ],
+  [
+   "Gloves (DEX)",
+   1,
+   1680,
+   "60698480f8edac30"
+  ],
+  [
+   "Gloves (DEX/INT)",
+   1,
+   2184,
+   "f49cd300824ae672"
+  ],
+  [
+   "Gloves (INT)",
+   1,
+   1680,
+   "932ac55e02ccc43c"
+  ],
+  [
+   "Gloves (STR)",
+   1,
+   2184,
+   "b613155e7763489a"
+  ],
+  [
+   "Gloves (STR/DEX)",
+   1,
+   2780,
+   "3e404824e2fadc57"
+  ],
+  [
+   "Gloves (STR/INT)",
+   1,
+   2780,
+   "0a5d5305df24da22"
+  ],
+  [
+   "Grasping Mail",
+   1,
+   1605,
+   "f348436d5c32fa07"
+  ],
+  [
+   "Ring",
+   1,
+   4280,
+   "fd293c7792846765"
+  ],
+  [
+   "Penumbra Ring",
+   1,
+   742,
+   "49643e6cf98024a6"
+  ],
+  [
+   "Tenebrous Ring",
+   1,
+   2255,
+   "0b108a1c9b4340f8"
+  ],
+  [
+   "Gloam Ring",
+   1,
+   4103,
+   "bca3f15c82986af6"
+  ],
+  [
+   "Dusk Ring",
+   1,
+   2590,
+   "99ac1379266278f1"
+  ],
+  [
+   "Breach Precursor Tablet",
+   1,
+   22639,
+   "7a0be1f6ddc0c2c9"
+  ],
+  [
+   "Delirium Precursor Tablet",
+   1,
+   29475,
+   "6d225dfc25875982"
+  ],
+  [
+   "Expedition Precursor Tablet",
+   1,
+   29475,
+   "eb726c4883edf4b4"
+  ],
+  [
+   "Irradiated Precursor Tablet",
+   1,
+   8507,
+   "51192e2828ba2b99"
+  ],
+  [
+   "Low Tier (1-5)",
+   1,
+   26858,
+   "c58dfa5159a47040"
+  ],
+  [
+   "Mid Tier (6-10)",
+   1,
+   26858,
+   "c58dfa5159a47040"
+  ],
+  [
+   "Overseer Precursor Tablet",
+   1,
+   29475,
+   "4e3987f6ae98c44f"
+  ],
+  [
+   "Precursor Tablet",
+   1,
+   7061,
+   "40632b546b19ebfd"
+  ],
+  [
+   "Ritual Precursor Tablet",
+   1,
+   33350,
+   "1f8c505804606d81"
+  ],
+  [
+   "Temple Precursor Tablet",
+   1,
+   10274,
+   "a57dfa2da4c44d42"
+  ],
+  [
+   "Abyss Precursor Tablet",
+   8,
+   33350,
+   "91ea6525cd937b24"
+  ],
+  [
+   "Gloves (STR/DEX)",
+   82,
+   17205,
+   "54871404a33d1545"
+  ],
+  [
+   "Amulet",
+   8,
+   9376,
+   "dc092e81f93abb3e"
+  ],
+  [
+   "Top Tier (11-15)",
+   1,
+   30982,
+   "d59e8bbd52d3ac63"
+  ],
+  [
+   "Uber Tier",
+   1,
+   30982,
+   "d59e8bbd52d3ac63"
+  ],
+  [
+   "Fire Wand",
+   82,
+   6069,
+   "677c9d6b8c6b6b41"
+  ]
+ ],
+ "whole_crafts": {
+  "what": "Average clicks and odds of each result, worked out from Craft of Exile's odds alone by tools/coe_crafts.js. The amulet uses its 1.2 catalyst boost.",
+  "gloves": {
+   "clicks": {
+    "Chaos for crit chance 30+": 140.44999999995613,
+    "Double Perfect Exalt": 0.9999999999999726,
+    "Desecrate": 2.1942128827780634,
+    "Clear a miss": 1.1942128827743803
+   },
+   "grades": {
+    "1 top flat, nothing useful": 0.2278920350888088,
+    "1 top flat, life 100+": 0.12518506207401495,
+    "1 top flat, one lower flat": 0.3412036204164289,
+    "2 top flats": 0.2428971301480423,
+    "1 top flat, two lower flats": 0.04800560692503766,
+    "3 top flats": 0.014816545347231196
+   }
+  },
+  "amulet": {
+   "clicks": {
+    "Exalt a throwaway suffix": 1,
+    "Essence of the Breach": 1,
+    "Chaos for spirit 40+": 813.4624999986031,
+    "Slam life": 10.799999999997702,
+    "Annul a missed slam": 9.799999999993725,
+    "Greater Exalt a suffix": 0.9999999999998038,
+    "Desecrate, then 34 Reaver Catalysts": 0.9999999999991982
+   },
+   "grades": {
+    "weak suffixes": 0.3892006368527491,
+    "both suffixes add value": 0.0833296975773901,
+    "one good suffix": 0.5274696655557769
+   }
+  }
+ },
+ "alchemy_omens": [
+  [
+   "Focus",
+   "prefix",
+   6,
+   "11c1bad689c559fd"
+  ],
+  [
+   "Focus",
+   "suffix",
+   60,
+   "d8999e94917b9087"
+  ],
+  [
+   "Sceptre",
+   "prefix",
+   140,
+   "d3c2742d44bd69fd"
+  ],
+  [
+   "Sceptre",
+   "suffix",
+   28,
+   "78cee598f7e3009b"
+  ],
+  [
+   "Talisman",
+   "prefix",
+   60,
+   "d70a63febe6ab880"
+  ],
+  [
+   "Talisman",
+   "suffix",
+   100,
+   "92e09f05abd9b43d"
+  ],
+  [
+   "Ring",
+   "prefix",
+   672,
+   "49f2b22bd5d5406f"
+  ],
+  [
+   "Ring",
+   "suffix",
+   1760,
+   "5c8aba04ee968234"
+  ],
+  [
+   "Belt",
+   "prefix",
+   120,
+   "32f43bee651ac501"
+  ],
+  [
+   "Belt",
+   "suffix",
+   120,
+   "1d383bd9c3ecc214"
+  ],
+  [
+   "Bow",
+   "prefix",
+   50,
+   "7946e72737be6ab9"
+  ],
+  [
+   "Bow",
+   "suffix",
+   50,
+   "f0f546c6af68ab45"
+  ],
+  [
+   "Spear",
+   "prefix",
+   60,
+   "3f46176e7f58f1f4"
+  ],
+  [
+   "Spear",
+   "suffix",
+   100,
+   "ea5305481415ea90"
+  ],
+  [
+   "Boots (STR)",
+   "prefix",
+   28,
+   "e513fac538701ad4"
+  ],
+  [
+   "Boots (STR)",
+   "suffix",
+   140,
+   "d42837d79135404c"
+  ],
+  [
+   "Helmet (INT)",
+   "prefix",
+   20,
+   "989acf3411a8b44c"
+  ],
+  [
+   "Helmet (INT)",
+   "suffix",
+   40,
+   "e01bdd1defaeccaa"
+  ],
+  [
+   "Amulet",
+   "prefix",
+   100,
+   "511bd2cd4f6f4a6c"
+  ],
+  [
+   "Amulet",
+   "suffix",
+   600,
+   "41a71bc293d22ca2"
+  ]
+ ]
+}
