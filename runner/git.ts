@@ -234,6 +234,7 @@ export async function readScrubbedTail(
     }
   };
   let pending = "";
+  let swallow = false;
   let totalRead = 0;
   let truncated = false;
   const lineHoldMax = 64 * 1024;
@@ -255,6 +256,10 @@ export async function readScrubbedTail(
       if (hitCap) chunk = chunk.subarray(0, remaining);
       totalRead += chunk.byteLength;
       pending += decoder.decode(chunk, { stream: !hitCap });
+      if (swallow) {
+        pending = pending.replace(/^[A-Za-z0-9._~+=-]+/, "");
+        swallow = pending.length === 0;
+      }
       if (hitCap) {
         truncated = true;
         await reader.cancel().catch(() => {});
@@ -277,20 +282,31 @@ export async function readScrubbedTail(
           pushTail(scrubSecrets(pending.slice(0, lastNl + 1), opts.secrets));
           pending = pending.slice(lastNl + 1);
         } else if (pending.length > lineHoldMax) {
-          // Bound memory on pathological newline-free streams; back up to a
-          // non-token character (space, =, ", :, etc.) so a JWT or GitHub token
-          // crossing the boundary is never cut in half.
+          // Bound memory on pathological newline-free streams: back up to a
+          // non-token character (space, =, ", :, etc.), however far back, so a
+          // JWT or GitHub token crossing the boundary is never cut in half. If
+          // that place falls inside a token the rule finds in the text read so
+          // far, cut after that token. A token that has not ended where that
+          // text ends goes out whole as [REDACTED] here, and what comes of it
+          // later is dropped up to the first character no token has.
           const target = safeSlice(pending, pending.length - overlap);
           let cut = target;
-          const minCut = Math.max(0, target - 4096);
-          for (let i = target - 1; i >= minCut; i--) {
+          for (let i = target - 1; i >= 0; i--) {
             if (/[^A-Za-z0-9_.-]/.test(pending[i]!)) {
               cut = i + 1;
               break;
             }
           }
-          pushTail(scrubSecrets(pending.slice(0, cut), opts.secrets));
-          pending = pending.slice(cut);
+          for (const m of pending.matchAll(PREFIXED_TOKEN)) {
+            const end = m.index + m[0].length;
+            if (m.index >= cut) break;
+            if (end === pending.length) {
+              cut = m.index;
+              swallow = true;
+            } else if (end > cut) cut = end;
+          }
+          pushTail(scrubSecrets(pending.slice(0, cut), opts.secrets) + (swallow ? "[REDACTED]" : ""));
+          pending = swallow ? "" : pending.slice(cut);
         }
       }
     }

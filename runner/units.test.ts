@@ -355,6 +355,47 @@ describe("runAgent", () => {
     expect(words("é".repeat(300))).toBe("é".repeat(120));
   });
 
+  test("commandWords takes out a token with a rest made at random whatever stands before it once the sequences are out", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const words = (command: string) => commandWords(command, ["host-secret", token], token);
+    const gh = "ghp_" + "Ab9".repeat(12);
+    expect(words(`echo a\x1b[31m${gh} done`)).toBe("echo a[REDACTED] done");
+    expect(words(`echo x${gh} done`)).toBe("echo x[REDACTED] done");
+    expect(words(`echo [3${gh} done`)).toBe("echo [3[REDACTED] done");
+    for (let i = 1; i < gh.length; i++) {
+      expect(words(`echo ${gh.slice(0, i)}\x1b[0m${gh.slice(i)} done`), `split at ${i}`).toBe("echo [REDACTED] done");
+    }
+    for (const before of ["a\x9b31m", "a\x9b1;32m", "a\x1b]0;t", "a\x9d0;t", "a\x1bPq"]) {
+      for (const after of ["", "\x07", "\x1b\\"]) {
+        const name = `${JSON.stringify(before)} ${JSON.stringify(after)}`;
+        const out = words(`echo ${before}${gh}${after} done`);
+        expect(out.startsWith("echo a"), name).toBe(true);
+        for (let i = 0; i + 12 <= gh.length; i++) expect(out, name).not.toContain(gh.slice(i, i + 12));
+      }
+    }
+  });
+
+  test("a failed session's note takes out a token after a letter and a sequence, or split by one", async () => {
+    const secret = "sk-ant-oat01-unit-test-secret-token-9876543210";
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const stdout = [
+      `saw a\x1b[31m${gh} here`,
+      `saw a\x9b31m${gh} there`,
+      `title \x1b]0;a${gh} end`,
+      `split ${gh.slice(0, 12)}\x1b[0m${gh.slice(12)} early`,
+      `split ${gh.slice(0, 30)}\x1b[0m${gh.slice(30)} late`,
+    ].join("\n") + "\n";
+    const r = await runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve({ code: 1, timedOut: false, stdout }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, secret, 5_000);
+    expect(r.ok).toBe(false);
+    for (const line of ["saw a[REDACTED] here", "[REDACTED] there", "split [REDACTED] early", "split [REDACTED] late"]) {
+      expect(r.note).toContain(line);
+    }
+    for (let i = 0; i + 8 <= gh.length; i++) expect(r.note).not.toContain(gh.slice(i, i + 8));
+  });
+
   test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
     expect((await ran({ code: 0, timedOut: false, stdout: line() })).ok).toBe(true);
     expect((await ran({ code: 0, timedOut: true, stdout: line() })).ok).toBe(false);
@@ -988,6 +1029,90 @@ describe("CI log streaming, scrubbing, and caps", () => {
       expect(out, `cut at ${limit}`).toBe(expected);
       expect(out).not.toContain(shortest);
     }
+  });
+
+  const BEGINNINGS = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "cog_"];
+  const GH = "ghp_" + "Ab9".repeat(12);
+
+  test("scrubSecrets takes out a token with a rest made at random whatever stands before it, which stays", () => {
+    const befores = ["x", "7", "\x1bc", "\x9b31m", "\x9b1;32m", "\x1b]0;t", "\x9d0;t", "\x1bPq", "\x1b_a", "2m", "[3", "\\u000a", "[32m",
+      `\x1b[${"1;".repeat(2500)}32m`];
+    for (const begin of BEGINNINGS) for (const before of befores) {
+      expect(scrubSecrets(`token${before}${begin}${"Ab9".repeat(12)} ok`, []), `${begin} after ${JSON.stringify(before.slice(0, 20))}`)
+        .toBe(`token${before}[REDACTED] ok`);
+    }
+    const names = `highs_and_lows_per_day_count recog_model_weights_version_two xghp_${"a".repeat(24)} task-ant-colony-simulation-results`;
+    expect(scrubSecrets(names, [])).toBe(names);
+  });
+
+  describe("readScrubbedTail on a line longer than 64 KiB", () => {
+    const enc = new TextEncoder();
+    const read = (chunks: readonly string[]) =>
+      readScrubbedTail(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            for (const chunk of chunks) c.enqueue(enc.encode(chunk));
+            c.close();
+          },
+        }),
+        { maxReadBytes: 1024 * 1024, tailBytes: 512 * 1024, secrets: [] },
+      );
+    // Where the two differ first, with the lengths, so that a long line does not fill the report.
+    const same = (out: string, expected: string, name: string) => {
+      let i = 0;
+      while (i < out.length && out[i] === expected[i]) i++;
+      const near = (t: string) => `${t.length} ${JSON.stringify(t.slice(Math.max(0, i - 20), i + 60))}`;
+      expect(near(out), name).toBe(near(expected));
+    };
+    const lead = "x ".repeat(32_700);
+    const LONG = `${"1;".repeat(20)}32m`;
+    const z = (n: number) => " " + "z".repeat(n);
+
+    test("a token goes wherever the cut falls, and what stands before it stays", async () => {
+      const somethings = ["\\n", "%20", "\x1b[32m", "\\u001b[32m", "[32m", "^[[1;32m", "\x9b32m", "x9", `\x1b[${LONG}`, `\\u001b[${LONG}`,
+        "y".repeat(100)];
+      for (const something of somethings) for (let n = 179; n <= 319; n++) {
+        same(await read([lead + something + GH + z(n)]), `${lead}${something}[REDACTED]${z(n)}`, `${JSON.stringify(something.slice(0, 20))} ${n}`);
+      }
+    });
+
+    test("a token goes however far back the last character no token has stands", async () => {
+      const somethings = [`\x1b[${"1;".repeat(2500)}32m`, `\\u001b[${"1;".repeat(2000)}32m`, "y".repeat(5_000),
+        `\x1b[${"1;".repeat(33_000)}32m`, "y".repeat(70_000)];
+      for (const something of somethings) for (const before of [lead, ""]) for (let n = 179; n <= 319; n += 7) {
+        let after = z(n);
+        if ((before + something + GH + after).length <= 64 * 1024) after += "z".repeat(66_000);
+        same(await read([before + something + GH + after]), `${before}${something}[REDACTED]${after}`,
+          `${JSON.stringify(something.slice(0, 20))} ${something.length} ${before.length} ${n}`);
+      }
+    });
+
+    test("a token holding a character the cut stops at goes whole", async () => {
+      for (const c of ["+", "=", "~"]) for (let n = 179; n <= 319; n++) {
+        const token = GH.slice(0, 13) + c + GH.slice(13);
+        same(await read([lead + token + z(n)]), `${lead}[REDACTED]${z(n)}`, `${c} ${n}`);
+      }
+    });
+
+    test("a token that has not ended at the cut goes as one, and what follows it stays", async () => {
+      const token = ("ghp_" + "Ab9".repeat(66_666)).slice(0, 200_000);
+      for (const before of [lead, "y"]) for (const after of [" end", "/path", ""]) {
+        const line = before + token + after;
+        const chunks: string[] = [];
+        for (let i = 0; i < line.length; i += 50_000) chunks.push(line.slice(i, i + 50_000));
+        for (const [how, read_] of [["one chunk", [line]], ["chunks of 50,000", chunks]] as const) {
+          same(await read(read_), `${before}[REDACTED]${after}`, `${before.length} ${JSON.stringify(after)} ${how}`);
+        }
+      }
+    });
+
+    test("a JWT after a long run of token characters goes, and a long name in small letters stays", async () => {
+      const jwt = `eyJhbGciOiJIUzI1NiJ9.eyJ${"Q".repeat(300)}.${"R".repeat(40)}`;
+      const lead5k = `${lead}${"y".repeat(5_000)}-`;
+      same(await read([lead5k + jwt + z(100)]), `${lead5k}[REDACTED]${z(100)}`, "jwt");
+      const names = `${"y".repeat(70_000)} highs_and_lows_per_day_count ${"y".repeat(70_000)}`;
+      same(await read([names]), names, "names");
+    });
   });
 
   test("tailUtf8 never splits a multi-byte UTF-8 character", () => {
