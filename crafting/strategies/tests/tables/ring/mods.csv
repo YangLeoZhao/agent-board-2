@@ -1,0 +1,6 @@
+name,mod,tier
+prefix rarity,#% increased Rarity of Items found (prefix),T1
+suffix rarity,#% increased Rarity of Items found (suffix),T1
+attack speed,#% increased Attack Speed,any
+resistance,+#% to Chaos Resistance|+#% to Fire Resistance|+#% to Cold Resistance|+#% to Lightning Resistance|+#% to all Elemental Resistances,T3
+good flat,Adds # to # Physical Damage to Attacks|Adds # to # Fire damage to Attacks|Adds # to # Cold damage to Attacks|Adds # to # Lightning damage to Attacks|+# to maximum Life,T3

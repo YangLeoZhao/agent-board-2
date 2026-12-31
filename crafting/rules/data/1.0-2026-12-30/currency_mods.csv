@@ -1,0 +1,2145 @@
+currency,kind,group,tier
+Adaptive Alloy,Sceptre,1,7033@25
+Adaptive Alloy,Wand,1,7032@25
+Adaptive Alloy,Staff,1,7032@25a
+Adaptive Alloy,Gloves (STR),1,7034@25
+Adaptive Alloy,Gloves (DEX),1,7034@25
+Adaptive Alloy,Gloves (INT),1,7034@25
+Adaptive Alloy,Gloves (STR/DEX),1,7034@25
+Adaptive Alloy,Gloves (STR/INT),1,7034@25
+Adaptive Alloy,Gloves (DEX/INT),1,7034@25
+Adaptive Alloy,Chaos Wand,1,7032@25
+Adaptive Alloy,Physical Wand,1,7032@25
+Adaptive Alloy,Fire Wand,1,7032@25
+Adaptive Alloy,Lightning Wand,1,7032@25
+Adaptive Alloy,Ice Wand,1,7032@25
+Adaptive Alloy,Fire Staff,1,7032@25a
+Adaptive Alloy,Ice Staff,1,7032@25a
+Adaptive Alloy,Lightning Staff,1,7032@25a
+Adaptive Alloy,Chaos Staff,1,7032@25a
+Adaptive Alloy,Physical Staff,1,7032@25a
+Celestial Alloy,Dagger,1,7062@65
+Celestial Alloy,One Hand Sword,1,7062@65
+Celestial Alloy,One Hand Axe,1,7062@65
+Celestial Alloy,One Hand Mace,1,7062@65
+Celestial Alloy,Wand,1,7061@65
+Celestial Alloy,Bow,1,7062@65
+Celestial Alloy,Staff,1,7061@65
+Celestial Alloy,Two Hand Sword,1,7062@65
+Celestial Alloy,Two Hand Mace,1,7062@65
+Celestial Alloy,Two Hand Axe,1,7062@65
+Celestial Alloy,Warstaff,1,7062@65
+Celestial Alloy,Spear,1,7062@65
+Celestial Alloy,Flail,1,7062@65
+Celestial Alloy,Chaos Wand,1,7061@65
+Celestial Alloy,Physical Wand,1,7061@65
+Celestial Alloy,Fire Wand,1,7061@65
+Celestial Alloy,Lightning Wand,1,7061@65
+Celestial Alloy,Ice Wand,1,7061@65
+Celestial Alloy,Fire Staff,1,7061@65
+Celestial Alloy,Ice Staff,1,7061@65
+Celestial Alloy,Lightning Staff,1,7061@65
+Celestial Alloy,Chaos Staff,1,7061@65
+Celestial Alloy,Physical Staff,1,7061@65
+Celestial Alloy,Crossbow,1,7062@65
+Celestial Alloy,Talisman,1,7062@65
+Celestial Alloy,Traps,1,"x:prefix:+(327—427) to Accuracy Rating, (5—8)% increased Critical Hit Chance@65"
+Cyclonic Alloy,Gloves (STR),1,7047@45
+Cyclonic Alloy,Gloves (DEX),1,7047@45
+Cyclonic Alloy,Gloves (INT),1,7047@45
+Cyclonic Alloy,Gloves (STR/DEX),1,7047@45
+Cyclonic Alloy,Gloves (STR/INT),1,7047@45
+Cyclonic Alloy,Gloves (DEX/INT),1,7047@45
+Cyclonic Alloy,Boots (STR),1,7046@45
+Cyclonic Alloy,Boots (DEX),1,7046@45
+Cyclonic Alloy,Boots (INT),1,7046@45
+Cyclonic Alloy,Boots (STR/DEX),1,7046@45
+Cyclonic Alloy,Boots (STR/INT),1,7046@45
+Cyclonic Alloy,Boots (DEX/INT),1,7046@45
+Cyclonic Alloy,Body Armour (STR),1,7045@45
+Cyclonic Alloy,Body Armour (DEX),1,7045@45
+Cyclonic Alloy,Body Armour (INT),1,7045@45
+Cyclonic Alloy,Body Armour (STR/DEX),1,7045@45
+Cyclonic Alloy,Body Armour (STR/INT),1,7045@45
+Cyclonic Alloy,Body Armour (DEX/INT),1,7045@45
+Cyclonic Alloy,Helmet (STR),1,7048@45
+Cyclonic Alloy,Helmet (DEX),1,7048@45
+Cyclonic Alloy,Helmet (INT),1,7048@45
+Cyclonic Alloy,Helmet (STR/DEX),1,7048@45
+Cyclonic Alloy,Helmet (STR/INT),1,7048@45
+Cyclonic Alloy,Helmet (DEX/INT),1,7048@45
+Essence of Abrasion,Dagger,1,5118@46
+Essence of Abrasion,One Hand Sword,1,5118@46
+Essence of Abrasion,One Hand Axe,1,5118@46
+Essence of Abrasion,One Hand Mace,1,5118@46
+Essence of Abrasion,Bow,1,5118@46
+Essence of Abrasion,Two Hand Sword,1,5118@46a
+Essence of Abrasion,Two Hand Mace,1,5118@46a
+Essence of Abrasion,Two Hand Axe,1,5118@46a
+Essence of Abrasion,Warstaff,1,5118@46a
+Essence of Abrasion,Spear,1,5118@46
+Essence of Abrasion,Flail,1,5118@46
+Essence of Abrasion,Crossbow,1,5118@46a
+Essence of Abrasion,Talisman,1,5118@46a
+Essence of Abrasion,Traps,1,x:base:prefix:Adds # to # Physical Damage@46
+Essence of Alacrity,Wand,1,5055@30
+Essence of Alacrity,Staff,1,5055@30a
+Essence of Alacrity,Chaos Wand,1,5055@30
+Essence of Alacrity,Physical Wand,1,5055@30
+Essence of Alacrity,Fire Wand,1,5055@30
+Essence of Alacrity,Lightning Wand,1,5055@30
+Essence of Alacrity,Ice Wand,1,5055@30
+Essence of Alacrity,Fire Staff,1,5055@30a
+Essence of Alacrity,Ice Staff,1,5055@30a
+Essence of Alacrity,Lightning Staff,1,5055@30a
+Essence of Alacrity,Chaos Staff,1,5055@30a
+Essence of Alacrity,Physical Staff,1,5055@30a
+Essence of Alacrity,Focus,1,5055@30
+Essence of Battle,Dagger,1,5056@36
+Essence of Battle,One Hand Sword,1,5056@36
+Essence of Battle,One Hand Axe,1,5056@36
+Essence of Battle,One Hand Mace,1,5056@36
+Essence of Battle,Bow,1,5056@36
+Essence of Battle,Two Hand Sword,1,5056@36
+Essence of Battle,Two Hand Mace,1,5056@36
+Essence of Battle,Two Hand Axe,1,5056@36
+Essence of Battle,Warstaff,1,5056@36
+Essence of Battle,Spear,1,5056@36
+Essence of Battle,Flail,1,5056@36
+Essence of Battle,Crossbow,1,5056@36
+Essence of Battle,Talisman,1,5056@36
+Essence of Battle,Traps,1,x:base:prefix:+# to Accuracy Rating@36
+Essence of Command,Sceptre,1,5135@33
+Essence of Delirium,Body Armour (STR),1,5712@1
+Essence of Delirium,Body Armour (DEX),1,5712@1
+Essence of Delirium,Body Armour (INT),1,5712@1
+Essence of Delirium,Body Armour (STR/DEX),1,5712@1
+Essence of Delirium,Body Armour (STR/INT),1,5712@1
+Essence of Delirium,Body Armour (DEX/INT),1,5712@1
+Essence of Electricity,Dagger,1,5117@46
+Essence of Electricity,One Hand Sword,1,5117@46
+Essence of Electricity,One Hand Axe,1,5117@46
+Essence of Electricity,One Hand Mace,1,5117@46
+Essence of Electricity,Bow,1,5117@46
+Essence of Electricity,Two Hand Sword,1,5117@46a
+Essence of Electricity,Two Hand Mace,1,5117@46a
+Essence of Electricity,Two Hand Axe,1,5117@46a
+Essence of Electricity,Warstaff,1,5117@46a
+Essence of Electricity,Spear,1,5117@46
+Essence of Electricity,Flail,1,5117@46
+Essence of Electricity,Crossbow,1,5117@46a
+Essence of Electricity,Talisman,1,5117@46a
+Essence of Electricity,Traps,1,x:base:prefix:Adds # to # Lightning Damage@46
+Essence of Enhancement,Shield (STR),1,5695@46
+Essence of Enhancement,Shield (DEX),1,5693@46
+Essence of Enhancement,Shield (STR/DEX),1,5109@46
+Essence of Enhancement,Shield (STR/INT),1,5113@46
+Essence of Enhancement,Gloves (STR),1,5067@46
+Essence of Enhancement,Gloves (DEX),1,5068@46
+Essence of Enhancement,Gloves (INT),1,5311@46
+Essence of Enhancement,Gloves (STR/DEX),1,5109@46
+Essence of Enhancement,Gloves (STR/INT),1,5113@46
+Essence of Enhancement,Gloves (DEX/INT),1,5316@46
+Essence of Enhancement,Boots (STR),1,5067@46
+Essence of Enhancement,Boots (DEX),1,5068@46
+Essence of Enhancement,Boots (INT),1,5311@46
+Essence of Enhancement,Boots (STR/DEX),1,5109@46
+Essence of Enhancement,Boots (STR/INT),1,5113@46
+Essence of Enhancement,Boots (DEX/INT),1,5316@46
+Essence of Enhancement,Body Armour (STR),1,5067@46
+Essence of Enhancement,Body Armour (DEX),1,5068@46
+Essence of Enhancement,Body Armour (INT),1,5311@46
+Essence of Enhancement,Body Armour (STR/DEX),1,5109@46
+Essence of Enhancement,Body Armour (STR/INT),1,5113@46
+Essence of Enhancement,Body Armour (DEX/INT),1,5316@46
+Essence of Enhancement,Helmet (STR),1,5067@46
+Essence of Enhancement,Helmet (DEX),1,5068@46
+Essence of Enhancement,Helmet (INT),1,5311@46
+Essence of Enhancement,Helmet (STR/DEX),1,5109@46
+Essence of Enhancement,Helmet (STR/INT),1,5113@46
+Essence of Enhancement,Helmet (DEX/INT),1,5316@46
+Essence of Enhancement,Focus,1,5311@46
+Essence of Flames,Dagger,1,5115@46
+Essence of Flames,One Hand Sword,1,5115@46
+Essence of Flames,One Hand Axe,1,5115@46
+Essence of Flames,One Hand Mace,1,5115@46
+Essence of Flames,Bow,1,5115@46
+Essence of Flames,Two Hand Sword,1,5115@46a
+Essence of Flames,Two Hand Mace,1,5115@46a
+Essence of Flames,Two Hand Axe,1,5115@46a
+Essence of Flames,Warstaff,1,5115@46a
+Essence of Flames,Spear,1,5115@46
+Essence of Flames,Flail,1,5115@46
+Essence of Flames,Crossbow,1,5115@46a
+Essence of Flames,Talisman,1,5115@46a
+Essence of Flames,Traps,1,x:base:prefix:Adds # to # Fire Damage@46
+Essence of Grounding,Ring,1,5039@37
+Essence of Grounding,Amulet,1,5039@37
+Essence of Grounding,Belt,1,5039@37
+Essence of Grounding,Shield (STR),1,5039@37
+Essence of Grounding,Shield (DEX),1,5039@37
+Essence of Grounding,Shield (STR/DEX),1,5039@37
+Essence of Grounding,Shield (STR/INT),1,5039@37
+Essence of Grounding,Gloves (STR),1,5039@37
+Essence of Grounding,Gloves (DEX),1,5039@37
+Essence of Grounding,Gloves (INT),1,5039@37
+Essence of Grounding,Gloves (STR/DEX),1,5039@37
+Essence of Grounding,Gloves (STR/INT),1,5039@37
+Essence of Grounding,Gloves (DEX/INT),1,5039@37
+Essence of Grounding,Boots (STR),1,5039@37
+Essence of Grounding,Boots (DEX),1,5039@37
+Essence of Grounding,Boots (INT),1,5039@37
+Essence of Grounding,Boots (STR/DEX),1,5039@37
+Essence of Grounding,Boots (STR/INT),1,5039@37
+Essence of Grounding,Boots (DEX/INT),1,5039@37
+Essence of Grounding,Body Armour (STR),1,5039@37
+Essence of Grounding,Body Armour (DEX),1,5039@37
+Essence of Grounding,Body Armour (INT),1,5039@37
+Essence of Grounding,Body Armour (STR/DEX),1,5039@37
+Essence of Grounding,Body Armour (STR/INT),1,5039@37
+Essence of Grounding,Body Armour (DEX/INT),1,5039@37
+Essence of Grounding,Helmet (STR),1,5039@37
+Essence of Grounding,Helmet (DEX),1,5039@37
+Essence of Grounding,Helmet (INT),1,5039@37
+Essence of Grounding,Helmet (STR/DEX),1,5039@37
+Essence of Grounding,Helmet (STR/INT),1,5039@37
+Essence of Grounding,Helmet (DEX/INT),1,5039@37
+Essence of Grounding,Focus,1,5039@37
+Essence of Haste,Dagger,1,5092@37a
+Essence of Haste,One Hand Sword,1,5092@37a
+Essence of Haste,One Hand Axe,1,5092@37a
+Essence of Haste,One Hand Mace,1,5092@37a
+Essence of Haste,Bow,1,5092@22a
+Essence of Haste,Two Hand Sword,1,5092@37a
+Essence of Haste,Two Hand Mace,1,5092@37a
+Essence of Haste,Two Hand Axe,1,5092@37a
+Essence of Haste,Warstaff,1,5092@37a
+Essence of Haste,Spear,1,5092@37a
+Essence of Haste,Flail,1,5092@37a
+Essence of Haste,Crossbow,1,5092@22a
+Essence of Haste,Talisman,1,5236@37
+Essence of Haste,Traps,1,x:base:suffix:#% increased Attack Speed@22
+Essence of Horror,Gloves (STR),1,5713@1
+Essence of Horror,Gloves (DEX),1,5713@1
+Essence of Horror,Gloves (INT),1,5713@1
+Essence of Horror,Gloves (STR/DEX),1,5713@1
+Essence of Horror,Gloves (STR/INT),1,5713@1
+Essence of Horror,Gloves (DEX/INT),1,5713@1
+Essence of Horror,Boots (STR),1,5713@1
+Essence of Horror,Boots (DEX),1,5713@1
+Essence of Horror,Boots (INT),1,5713@1
+Essence of Horror,Boots (STR/DEX),1,5713@1
+Essence of Horror,Boots (STR/INT),1,5713@1
+Essence of Horror,Boots (DEX/INT),1,5713@1
+Essence of Hysteria,Ring,1,5050@55
+Essence of Hysteria,Amulet,1,5077@68
+Essence of Hysteria,Belt,1,5081@72
+Essence of Hysteria,Quiver,1,5097@60
+Essence of Hysteria,Shield (STR),1,5101@33
+Essence of Hysteria,Shield (DEX),1,5101@33
+Essence of Hysteria,Shield (STR/DEX),1,5101@33
+Essence of Hysteria,Shield (STR/INT),1,5101@33
+Essence of Hysteria,Gloves (STR),1,5075@45
+Essence of Hysteria,Gloves (DEX),1,5075@45
+Essence of Hysteria,Gloves (INT),1,5075@45
+Essence of Hysteria,Gloves (STR/DEX),1,5075@45
+Essence of Hysteria,Gloves (STR/INT),1,5075@45
+Essence of Hysteria,Gloves (DEX/INT),1,5075@45
+Essence of Hysteria,Boots (STR),1,5318@65
+Essence of Hysteria,Boots (DEX),1,5318@65
+Essence of Hysteria,Boots (INT),1,5318@65
+Essence of Hysteria,Boots (STR/DEX),1,5318@65
+Essence of Hysteria,Boots (STR/INT),1,5318@65
+Essence of Hysteria,Boots (DEX/INT),1,5318@65
+Essence of Hysteria,Body Armour (STR),1,5082@63
+Essence of Hysteria,Body Armour (DEX),1,5082@63
+Essence of Hysteria,Body Armour (INT),1,5082@63
+Essence of Hysteria,Body Armour (STR/DEX),1,5082@63
+Essence of Hysteria,Body Armour (STR/INT),1,5082@63
+Essence of Hysteria,Body Armour (DEX/INT),1,5082@63
+Essence of Hysteria,Helmet (STR),1,5071@5
+Essence of Hysteria,Helmet (DEX),1,5071@5
+Essence of Hysteria,Helmet (INT),1,5071@5
+Essence of Hysteria,Helmet (STR/DEX),1,5071@5
+Essence of Hysteria,Helmet (STR/INT),1,5071@5
+Essence of Hysteria,Helmet (DEX/INT),1,5071@5
+Essence of Hysteria,Focus,1,5689@66
+Essence of Ice,Dagger,1,5116@46
+Essence of Ice,One Hand Sword,1,5116@46
+Essence of Ice,One Hand Axe,1,5116@46
+Essence of Ice,One Hand Mace,1,5116@46
+Essence of Ice,Bow,1,5116@46
+Essence of Ice,Two Hand Sword,1,5116@46a
+Essence of Ice,Two Hand Mace,1,5116@46a
+Essence of Ice,Two Hand Axe,1,5116@46a
+Essence of Ice,Warstaff,1,5116@46a
+Essence of Ice,Spear,1,5116@46
+Essence of Ice,Flail,1,5116@46
+Essence of Ice,Crossbow,1,5116@46a
+Essence of Ice,Talisman,1,5116@46a
+Essence of Ice,Traps,1,x:base:prefix:Adds # to # Cold Damage@46
+Essence of Insanity,Belt,1,5714@1
+Essence of Insulation,Ring,1,5037@36
+Essence of Insulation,Amulet,1,5037@36
+Essence of Insulation,Belt,1,5037@36
+Essence of Insulation,Shield (STR),1,5037@36
+Essence of Insulation,Shield (DEX),1,5037@36
+Essence of Insulation,Shield (STR/DEX),1,5037@36
+Essence of Insulation,Shield (STR/INT),1,5037@36
+Essence of Insulation,Gloves (STR),1,5037@36
+Essence of Insulation,Gloves (DEX),1,5037@36
+Essence of Insulation,Gloves (INT),1,5037@36
+Essence of Insulation,Gloves (STR/DEX),1,5037@36
+Essence of Insulation,Gloves (STR/INT),1,5037@36
+Essence of Insulation,Gloves (DEX/INT),1,5037@36
+Essence of Insulation,Boots (STR),1,5037@36
+Essence of Insulation,Boots (DEX),1,5037@36
+Essence of Insulation,Boots (INT),1,5037@36
+Essence of Insulation,Boots (STR/DEX),1,5037@36
+Essence of Insulation,Boots (STR/INT),1,5037@36
+Essence of Insulation,Boots (DEX/INT),1,5037@36
+Essence of Insulation,Body Armour (STR),1,5037@36
+Essence of Insulation,Body Armour (DEX),1,5037@36
+Essence of Insulation,Body Armour (INT),1,5037@36
+Essence of Insulation,Body Armour (STR/DEX),1,5037@36
+Essence of Insulation,Body Armour (STR/INT),1,5037@36
+Essence of Insulation,Body Armour (DEX/INT),1,5037@36
+Essence of Insulation,Helmet (STR),1,5037@36
+Essence of Insulation,Helmet (DEX),1,5037@36
+Essence of Insulation,Helmet (INT),1,5037@36
+Essence of Insulation,Helmet (STR/DEX),1,5037@36
+Essence of Insulation,Helmet (STR/INT),1,5037@36
+Essence of Insulation,Helmet (DEX/INT),1,5037@36
+Essence of Insulation,Focus,1,5037@36
+Essence of Opulence,Ring,1,5057@24
+Essence of Opulence,Amulet,1,5057@24
+Essence of Opulence,Gloves (STR),1,5057@24
+Essence of Opulence,Gloves (DEX),1,5057@24
+Essence of Opulence,Gloves (INT),1,5057@24
+Essence of Opulence,Gloves (STR/DEX),1,5057@24
+Essence of Opulence,Gloves (STR/INT),1,5057@24
+Essence of Opulence,Gloves (DEX/INT),1,5057@24
+Essence of Opulence,Boots (STR),1,5057@24
+Essence of Opulence,Boots (DEX),1,5057@24
+Essence of Opulence,Boots (INT),1,5057@24
+Essence of Opulence,Boots (STR/DEX),1,5057@24
+Essence of Opulence,Boots (STR/INT),1,5057@24
+Essence of Opulence,Boots (DEX/INT),1,5057@24
+Essence of Opulence,Helmet (STR),1,5057@24
+Essence of Opulence,Helmet (DEX),1,5057@24
+Essence of Opulence,Helmet (INT),1,5057@24
+Essence of Opulence,Helmet (STR/DEX),1,5057@24
+Essence of Opulence,Helmet (STR/INT),1,5057@24
+Essence of Opulence,Helmet (DEX/INT),1,5057@24
+Essence of Ruin,Ring,1,5041@30
+Essence of Ruin,Amulet,1,5041@30
+Essence of Ruin,Belt,1,5041@30
+Essence of Ruin,Shield (STR),1,5041@30
+Essence of Ruin,Shield (DEX),1,5041@30
+Essence of Ruin,Shield (STR/DEX),1,5041@30
+Essence of Ruin,Shield (STR/INT),1,5041@30
+Essence of Ruin,Gloves (STR),1,5041@30
+Essence of Ruin,Gloves (DEX),1,5041@30
+Essence of Ruin,Gloves (INT),1,5041@30
+Essence of Ruin,Gloves (STR/DEX),1,5041@30
+Essence of Ruin,Gloves (STR/INT),1,5041@30
+Essence of Ruin,Gloves (DEX/INT),1,5041@30
+Essence of Ruin,Boots (STR),1,5041@30
+Essence of Ruin,Boots (DEX),1,5041@30
+Essence of Ruin,Boots (INT),1,5041@30
+Essence of Ruin,Boots (STR/DEX),1,5041@30
+Essence of Ruin,Boots (STR/INT),1,5041@30
+Essence of Ruin,Boots (DEX/INT),1,5041@30
+Essence of Ruin,Body Armour (STR),1,5041@30
+Essence of Ruin,Body Armour (DEX),1,5041@30
+Essence of Ruin,Body Armour (INT),1,5041@30
+Essence of Ruin,Body Armour (STR/DEX),1,5041@30
+Essence of Ruin,Body Armour (STR/INT),1,5041@30
+Essence of Ruin,Body Armour (DEX/INT),1,5041@30
+Essence of Ruin,Helmet (STR),1,5041@30
+Essence of Ruin,Helmet (DEX),1,5041@30
+Essence of Ruin,Helmet (INT),1,5041@30
+Essence of Ruin,Helmet (STR/DEX),1,5041@30
+Essence of Ruin,Helmet (STR/INT),1,5041@30
+Essence of Ruin,Helmet (DEX/INT),1,5041@30
+Essence of Ruin,Focus,1,5041@30
+Essence of Seeking,Dagger,1,5125@30
+Essence of Seeking,One Hand Sword,1,5125@30
+Essence of Seeking,One Hand Axe,1,5125@30
+Essence of Seeking,One Hand Mace,1,5125@30
+Essence of Seeking,Wand,1,5153@28
+Essence of Seeking,Bow,1,5125@30
+Essence of Seeking,Staff,1,5715@28
+Essence of Seeking,Two Hand Sword,1,5125@30
+Essence of Seeking,Two Hand Mace,1,5125@30
+Essence of Seeking,Two Hand Axe,1,5125@30
+Essence of Seeking,Warstaff,1,5125@30
+Essence of Seeking,Spear,1,5125@30
+Essence of Seeking,Flail,1,5125@30
+Essence of Seeking,Chaos Wand,1,5153@28
+Essence of Seeking,Physical Wand,1,5153@28
+Essence of Seeking,Fire Wand,1,5153@28
+Essence of Seeking,Lightning Wand,1,5153@28
+Essence of Seeking,Ice Wand,1,5153@28
+Essence of Seeking,Fire Staff,1,5715@28
+Essence of Seeking,Ice Staff,1,5715@28
+Essence of Seeking,Lightning Staff,1,5715@28
+Essence of Seeking,Chaos Staff,1,5715@28
+Essence of Seeking,Physical Staff,1,5715@28
+Essence of Seeking,Crossbow,1,5125@30
+Essence of Seeking,Focus,1,5153@28
+Essence of Seeking,Talisman,1,5125@30
+Essence of Seeking,Traps,1,x:base:suffix:#% increased Critical Hit Chance@30
+Essence of Sorcery,Wand,1,7095@33
+Essence of Sorcery,Staff,1,7095@33a
+Essence of Sorcery,Chaos Wand,1,7095@33
+Essence of Sorcery,Physical Wand,1,7095@33
+Essence of Sorcery,Fire Wand,1,7095@33
+Essence of Sorcery,Lightning Wand,1,7095@33
+Essence of Sorcery,Ice Wand,1,7095@33
+Essence of Sorcery,Fire Staff,1,7095@33a
+Essence of Sorcery,Ice Staff,1,7095@33a
+Essence of Sorcery,Lightning Staff,1,7095@33a
+Essence of Sorcery,Chaos Staff,1,7095@33a
+Essence of Sorcery,Physical Staff,1,7095@33a
+Essence of Sorcery,Focus,1,7095@25
+Essence of Thawing,Ring,1,5038@38
+Essence of Thawing,Amulet,1,5038@38
+Essence of Thawing,Belt,1,5038@38
+Essence of Thawing,Shield (STR),1,5038@38
+Essence of Thawing,Shield (DEX),1,5038@38
+Essence of Thawing,Shield (STR/DEX),1,5038@38
+Essence of Thawing,Shield (STR/INT),1,5038@38
+Essence of Thawing,Gloves (STR),1,5038@38
+Essence of Thawing,Gloves (DEX),1,5038@38
+Essence of Thawing,Gloves (INT),1,5038@38
+Essence of Thawing,Gloves (STR/DEX),1,5038@38
+Essence of Thawing,Gloves (STR/INT),1,5038@38
+Essence of Thawing,Gloves (DEX/INT),1,5038@38
+Essence of Thawing,Boots (STR),1,5038@38
+Essence of Thawing,Boots (DEX),1,5038@38
+Essence of Thawing,Boots (INT),1,5038@38
+Essence of Thawing,Boots (STR/DEX),1,5038@38
+Essence of Thawing,Boots (STR/INT),1,5038@38
+Essence of Thawing,Boots (DEX/INT),1,5038@38
+Essence of Thawing,Body Armour (STR),1,5038@38
+Essence of Thawing,Body Armour (DEX),1,5038@38
+Essence of Thawing,Body Armour (INT),1,5038@38
+Essence of Thawing,Body Armour (STR/DEX),1,5038@38
+Essence of Thawing,Body Armour (STR/INT),1,5038@38
+Essence of Thawing,Body Armour (DEX/INT),1,5038@38
+Essence of Thawing,Helmet (STR),1,5038@38
+Essence of Thawing,Helmet (DEX),1,5038@38
+Essence of Thawing,Helmet (INT),1,5038@38
+Essence of Thawing,Helmet (STR/DEX),1,5038@38
+Essence of Thawing,Helmet (STR/INT),1,5038@38
+Essence of Thawing,Helmet (DEX/INT),1,5038@38
+Essence of Thawing,Focus,1,5038@38
+Essence of the Abyss,Ring,1,6159@1
+Essence of the Abyss,Ring,1,6160@1
+Essence of the Abyss,Amulet,1,6159@1
+Essence of the Abyss,Amulet,1,6160@1
+Essence of the Abyss,Belt,1,6159@1
+Essence of the Abyss,Belt,1,6160@1
+Essence of the Abyss,Quiver,1,6159@1
+Essence of the Abyss,Quiver,1,6160@1
+Essence of the Abyss,Shield (STR),1,6159@1
+Essence of the Abyss,Shield (STR),1,6160@1
+Essence of the Abyss,Shield (DEX),1,6159@1
+Essence of the Abyss,Shield (DEX),1,6160@1
+Essence of the Abyss,Shield (STR/DEX),1,6159@1
+Essence of the Abyss,Shield (STR/DEX),1,6160@1
+Essence of the Abyss,Shield (STR/INT),1,6159@1
+Essence of the Abyss,Shield (STR/INT),1,6160@1
+Essence of the Abyss,Dagger,1,6159@1
+Essence of the Abyss,Dagger,1,6160@1
+Essence of the Abyss,One Hand Sword,1,6159@1
+Essence of the Abyss,One Hand Sword,1,6160@1
+Essence of the Abyss,One Hand Axe,1,6159@1
+Essence of the Abyss,One Hand Axe,1,6160@1
+Essence of the Abyss,One Hand Mace,1,6159@1
+Essence of the Abyss,One Hand Mace,1,6160@1
+Essence of the Abyss,Sceptre,1,6159@1
+Essence of the Abyss,Sceptre,1,6160@1
+Essence of the Abyss,Wand,1,6159@1
+Essence of the Abyss,Wand,1,6160@1
+Essence of the Abyss,Bow,1,6159@1
+Essence of the Abyss,Bow,1,6160@1
+Essence of the Abyss,Staff,1,6159@1
+Essence of the Abyss,Staff,1,6160@1
+Essence of the Abyss,Two Hand Sword,1,6159@1
+Essence of the Abyss,Two Hand Sword,1,6160@1
+Essence of the Abyss,Two Hand Mace,1,6159@1
+Essence of the Abyss,Two Hand Mace,1,6160@1
+Essence of the Abyss,Two Hand Axe,1,6159@1
+Essence of the Abyss,Two Hand Axe,1,6160@1
+Essence of the Abyss,Warstaff,1,6159@1
+Essence of the Abyss,Warstaff,1,6160@1
+Essence of the Abyss,Gloves (STR),1,6159@1
+Essence of the Abyss,Gloves (STR),1,6160@1
+Essence of the Abyss,Gloves (DEX),1,6159@1
+Essence of the Abyss,Gloves (DEX),1,6160@1
+Essence of the Abyss,Gloves (INT),1,6159@1
+Essence of the Abyss,Gloves (INT),1,6160@1
+Essence of the Abyss,Gloves (STR/DEX),1,6159@1
+Essence of the Abyss,Gloves (STR/DEX),1,6160@1
+Essence of the Abyss,Gloves (STR/INT),1,6159@1
+Essence of the Abyss,Gloves (STR/INT),1,6160@1
+Essence of the Abyss,Gloves (DEX/INT),1,6159@1
+Essence of the Abyss,Gloves (DEX/INT),1,6160@1
+Essence of the Abyss,Boots (STR),1,6159@1
+Essence of the Abyss,Boots (STR),1,6160@1
+Essence of the Abyss,Boots (DEX),1,6159@1
+Essence of the Abyss,Boots (DEX),1,6160@1
+Essence of the Abyss,Boots (INT),1,6159@1
+Essence of the Abyss,Boots (INT),1,6160@1
+Essence of the Abyss,Boots (STR/DEX),1,6159@1
+Essence of the Abyss,Boots (STR/DEX),1,6160@1
+Essence of the Abyss,Boots (STR/INT),1,6159@1
+Essence of the Abyss,Boots (STR/INT),1,6160@1
+Essence of the Abyss,Boots (DEX/INT),1,6159@1
+Essence of the Abyss,Boots (DEX/INT),1,6160@1
+Essence of the Abyss,Body Armour (STR),1,6159@1
+Essence of the Abyss,Body Armour (STR),1,6160@1
+Essence of the Abyss,Body Armour (DEX),1,6159@1
+Essence of the Abyss,Body Armour (DEX),1,6160@1
+Essence of the Abyss,Body Armour (INT),1,6159@1
+Essence of the Abyss,Body Armour (INT),1,6160@1
+Essence of the Abyss,Body Armour (STR/DEX),1,6159@1
+Essence of the Abyss,Body Armour (STR/DEX),1,6160@1
+Essence of the Abyss,Body Armour (STR/INT),1,6159@1
+Essence of the Abyss,Body Armour (STR/INT),1,6160@1
+Essence of the Abyss,Body Armour (DEX/INT),1,6159@1
+Essence of the Abyss,Body Armour (DEX/INT),1,6160@1
+Essence of the Abyss,Helmet (STR),1,6159@1
+Essence of the Abyss,Helmet (STR),1,6160@1
+Essence of the Abyss,Helmet (DEX),1,6159@1
+Essence of the Abyss,Helmet (DEX),1,6160@1
+Essence of the Abyss,Helmet (INT),1,6159@1
+Essence of the Abyss,Helmet (INT),1,6160@1
+Essence of the Abyss,Helmet (STR/DEX),1,6159@1
+Essence of the Abyss,Helmet (STR/DEX),1,6160@1
+Essence of the Abyss,Helmet (STR/INT),1,6159@1
+Essence of the Abyss,Helmet (STR/INT),1,6160@1
+Essence of the Abyss,Helmet (DEX/INT),1,6159@1
+Essence of the Abyss,Helmet (DEX/INT),1,6160@1
+Essence of the Abyss,Spear,1,6159@1
+Essence of the Abyss,Spear,1,6160@1
+Essence of the Abyss,Flail,1,6159@1
+Essence of the Abyss,Flail,1,6160@1
+Essence of the Abyss,Chaos Wand,1,6159@1
+Essence of the Abyss,Chaos Wand,1,6160@1
+Essence of the Abyss,Physical Wand,1,6159@1
+Essence of the Abyss,Physical Wand,1,6160@1
+Essence of the Abyss,Fire Wand,1,6159@1
+Essence of the Abyss,Fire Wand,1,6160@1
+Essence of the Abyss,Lightning Wand,1,6159@1
+Essence of the Abyss,Lightning Wand,1,6160@1
+Essence of the Abyss,Ice Wand,1,6159@1
+Essence of the Abyss,Ice Wand,1,6160@1
+Essence of the Abyss,Fire Staff,1,6159@1
+Essence of the Abyss,Fire Staff,1,6160@1
+Essence of the Abyss,Ice Staff,1,6159@1
+Essence of the Abyss,Ice Staff,1,6160@1
+Essence of the Abyss,Lightning Staff,1,6159@1
+Essence of the Abyss,Lightning Staff,1,6160@1
+Essence of the Abyss,Chaos Staff,1,6159@1
+Essence of the Abyss,Chaos Staff,1,6160@1
+Essence of the Abyss,Physical Staff,1,6159@1
+Essence of the Abyss,Physical Staff,1,6160@1
+Essence of the Abyss,Crossbow,1,6159@1
+Essence of the Abyss,Crossbow,1,6160@1
+Essence of the Abyss,Focus,1,6159@1
+Essence of the Abyss,Focus,1,6160@1
+Essence of the Abyss,Talisman,1,6159@1
+Essence of the Abyss,Talisman,1,6160@1
+Essence of the Body,Ring,1,5042@38
+Essence of the Body,Amulet,1,5042@38
+Essence of the Body,Belt,1,5042@46
+Essence of the Body,Shield (STR),1,5042@46
+Essence of the Body,Shield (DEX),1,5042@46
+Essence of the Body,Shield (STR/DEX),1,5042@46
+Essence of the Body,Shield (STR/INT),1,5042@46
+Essence of the Body,Gloves (STR),1,5042@38
+Essence of the Body,Gloves (DEX),1,5042@38
+Essence of the Body,Gloves (INT),1,5042@38
+Essence of the Body,Gloves (STR/DEX),1,5042@38
+Essence of the Body,Gloves (STR/INT),1,5042@38
+Essence of the Body,Gloves (DEX/INT),1,5042@38
+Essence of the Body,Boots (STR),1,5042@38
+Essence of the Body,Boots (DEX),1,5042@38
+Essence of the Body,Boots (INT),1,5042@38
+Essence of the Body,Boots (STR/DEX),1,5042@38
+Essence of the Body,Boots (STR/INT),1,5042@38
+Essence of the Body,Boots (DEX/INT),1,5042@38
+Essence of the Body,Body Armour (STR),1,5042@46
+Essence of the Body,Body Armour (DEX),1,5042@46
+Essence of the Body,Body Armour (INT),1,5042@46
+Essence of the Body,Body Armour (STR/DEX),1,5042@46
+Essence of the Body,Body Armour (STR/INT),1,5042@46
+Essence of the Body,Body Armour (DEX/INT),1,5042@46
+Essence of the Body,Helmet (STR),1,5042@46
+Essence of the Body,Helmet (DEX),1,5042@46
+Essence of the Body,Helmet (INT),1,5042@46
+Essence of the Body,Helmet (STR/DEX),1,5042@46
+Essence of the Body,Helmet (STR/INT),1,5042@46
+Essence of the Body,Helmet (DEX/INT),1,5042@46
+Essence of the Breach,Ring,1,7028@1
+Essence of the Breach,Amulet,1,7028@1
+Essence of the Infinite,Ring,1,5033@33
+Essence of the Infinite,Ring,1,5034@33
+Essence of the Infinite,Ring,1,5035@33
+Essence of the Infinite,Amulet,1,5033@33
+Essence of the Infinite,Amulet,1,5034@33
+Essence of the Infinite,Amulet,1,5035@33
+Essence of the Infinite,Belt,1,5033@33
+Essence of the Infinite,Quiver,1,5034@33
+Essence of the Infinite,Shield (STR),1,5033@33
+Essence of the Infinite,Shield (DEX),1,5034@33
+Essence of the Infinite,Shield (STR/DEX),1,5033@33
+Essence of the Infinite,Shield (STR/DEX),1,5034@33
+Essence of the Infinite,Shield (STR/INT),1,5033@33
+Essence of the Infinite,Shield (STR/INT),1,5035@33
+Essence of the Infinite,Dagger,1,5034@33
+Essence of the Infinite,Dagger,1,5035@33
+Essence of the Infinite,One Hand Sword,1,5033@33
+Essence of the Infinite,One Hand Sword,1,5034@33
+Essence of the Infinite,One Hand Axe,1,5033@33
+Essence of the Infinite,One Hand Mace,1,5033@33
+Essence of the Infinite,Sceptre,1,5033@33
+Essence of the Infinite,Sceptre,1,5035@33
+Essence of the Infinite,Wand,1,5035@33
+Essence of the Infinite,Bow,1,5034@33
+Essence of the Infinite,Staff,1,5035@33
+Essence of the Infinite,Two Hand Sword,1,5033@33
+Essence of the Infinite,Two Hand Sword,1,5034@33
+Essence of the Infinite,Two Hand Mace,1,5033@33
+Essence of the Infinite,Two Hand Axe,1,5033@33
+Essence of the Infinite,Warstaff,1,5034@33
+Essence of the Infinite,Warstaff,1,5035@33
+Essence of the Infinite,Gloves (STR),1,5033@33
+Essence of the Infinite,Gloves (STR),1,5034@33
+Essence of the Infinite,Gloves (DEX),1,5034@33
+Essence of the Infinite,Gloves (INT),1,5034@33
+Essence of the Infinite,Gloves (INT),1,5035@33
+Essence of the Infinite,Gloves (STR/DEX),1,5033@33
+Essence of the Infinite,Gloves (STR/DEX),1,5034@33
+Essence of the Infinite,Gloves (STR/INT),1,5033@33
+Essence of the Infinite,Gloves (STR/INT),1,5034@33
+Essence of the Infinite,Gloves (STR/INT),1,5035@33
+Essence of the Infinite,Gloves (DEX/INT),1,5034@33
+Essence of the Infinite,Gloves (DEX/INT),1,5035@33
+Essence of the Infinite,Boots (STR),1,5033@33
+Essence of the Infinite,Boots (DEX),1,5034@33
+Essence of the Infinite,Boots (INT),1,5035@33
+Essence of the Infinite,Boots (STR/DEX),1,5033@33
+Essence of the Infinite,Boots (STR/DEX),1,5034@33
+Essence of the Infinite,Boots (STR/INT),1,5033@33
+Essence of the Infinite,Boots (STR/INT),1,5035@33
+Essence of the Infinite,Boots (DEX/INT),1,5034@33
+Essence of the Infinite,Boots (DEX/INT),1,5035@33
+Essence of the Infinite,Body Armour (STR),1,5033@33
+Essence of the Infinite,Body Armour (DEX),1,5034@33
+Essence of the Infinite,Body Armour (INT),1,5035@33
+Essence of the Infinite,Body Armour (STR/DEX),1,5033@33
+Essence of the Infinite,Body Armour (STR/DEX),1,5034@33
+Essence of the Infinite,Body Armour (STR/INT),1,5033@33
+Essence of the Infinite,Body Armour (STR/INT),1,5035@33
+Essence of the Infinite,Body Armour (DEX/INT),1,5034@33
+Essence of the Infinite,Body Armour (DEX/INT),1,5035@33
+Essence of the Infinite,Helmet (STR),1,5033@33
+Essence of the Infinite,Helmet (STR),1,5035@33
+Essence of the Infinite,Helmet (DEX),1,5034@33
+Essence of the Infinite,Helmet (DEX),1,5035@33
+Essence of the Infinite,Helmet (INT),1,5035@33
+Essence of the Infinite,Helmet (STR/DEX),1,5033@33
+Essence of the Infinite,Helmet (STR/DEX),1,5034@33
+Essence of the Infinite,Helmet (STR/DEX),1,5035@33
+Essence of the Infinite,Helmet (STR/INT),1,5033@33
+Essence of the Infinite,Helmet (STR/INT),1,5035@33
+Essence of the Infinite,Helmet (DEX/INT),1,5034@33
+Essence of the Infinite,Helmet (DEX/INT),1,5035@33
+Essence of the Infinite,Spear,1,5033@33
+Essence of the Infinite,Spear,1,5034@33
+Essence of the Infinite,Flail,1,5033@33
+Essence of the Infinite,Flail,1,5035@33
+Essence of the Infinite,Chaos Wand,1,5035@33
+Essence of the Infinite,Physical Wand,1,5035@33
+Essence of the Infinite,Fire Wand,1,5035@33
+Essence of the Infinite,Lightning Wand,1,5035@33
+Essence of the Infinite,Ice Wand,1,5035@33
+Essence of the Infinite,Fire Staff,1,5035@33
+Essence of the Infinite,Ice Staff,1,5035@33
+Essence of the Infinite,Lightning Staff,1,5035@33
+Essence of the Infinite,Chaos Staff,1,5035@33
+Essence of the Infinite,Physical Staff,1,5035@33
+Essence of the Infinite,Crossbow,1,5033@33
+Essence of the Infinite,Crossbow,1,5034@33
+Essence of the Infinite,Focus,1,5035@33
+Essence of the Infinite,Talisman,1,5033@33
+Essence of the Infinite,Talisman,1,5035@33
+Essence of the Mind,Ring,1,5043@46
+Essence of the Mind,Amulet,1,5043@46
+Essence of the Mind,Belt,1,5043@38
+Essence of the Mind,Gloves (STR),1,5043@38
+Essence of the Mind,Gloves (DEX),1,5043@38
+Essence of the Mind,Gloves (INT),1,5043@38
+Essence of the Mind,Gloves (STR/DEX),1,5043@38
+Essence of the Mind,Gloves (STR/INT),1,5043@38
+Essence of the Mind,Gloves (DEX/INT),1,5043@38
+Essence of the Mind,Boots (STR),1,5043@38
+Essence of the Mind,Boots (DEX),1,5043@38
+Essence of the Mind,Boots (INT),1,5043@38
+Essence of the Mind,Boots (STR/DEX),1,5043@38
+Essence of the Mind,Boots (STR/INT),1,5043@38
+Essence of the Mind,Boots (DEX/INT),1,5043@38
+Essence of the Mind,Helmet (STR),1,5043@38
+Essence of the Mind,Helmet (DEX),1,5043@38
+Essence of the Mind,Helmet (INT),1,5043@38
+Essence of the Mind,Helmet (STR/DEX),1,5043@38
+Essence of the Mind,Helmet (STR/INT),1,5043@38
+Essence of the Mind,Helmet (DEX/INT),1,5043@38
+Expansive Alloy,Gloves (STR),1,7038@25
+Expansive Alloy,Gloves (DEX),1,7038@25
+Expansive Alloy,Gloves (INT),1,7038@25
+Expansive Alloy,Gloves (STR/DEX),1,7038@25
+Expansive Alloy,Gloves (STR/INT),1,7038@25
+Expansive Alloy,Gloves (DEX/INT),1,7038@25
+Expansive Alloy,Boots (STR),1,7041@25
+Expansive Alloy,Boots (DEX),1,7041@25
+Expansive Alloy,Boots (INT),1,7041@25
+Expansive Alloy,Boots (STR/DEX),1,7041@25
+Expansive Alloy,Boots (STR/INT),1,7041@25
+Expansive Alloy,Boots (DEX/INT),1,7041@25
+Expansive Alloy,Body Armour (STR),1,7039@25
+Expansive Alloy,Body Armour (DEX),1,7039@25
+Expansive Alloy,Body Armour (INT),1,7039@25
+Expansive Alloy,Body Armour (STR/DEX),1,7039@25
+Expansive Alloy,Body Armour (STR/INT),1,7039@25
+Expansive Alloy,Body Armour (DEX/INT),1,7039@25
+Expansive Alloy,Helmet (STR),1,7040@25
+Expansive Alloy,Helmet (DEX),1,7040@25
+Expansive Alloy,Helmet (INT),1,7040@25
+Expansive Alloy,Helmet (STR/DEX),1,7040@25
+Expansive Alloy,Helmet (STR/INT),1,7040@25
+Expansive Alloy,Helmet (DEX/INT),1,7040@25
+Greater Essence of Abrasion,Dagger,1,5118@60
+Greater Essence of Abrasion,One Hand Sword,1,5118@60
+Greater Essence of Abrasion,One Hand Axe,1,5118@60
+Greater Essence of Abrasion,One Hand Mace,1,5118@60
+Greater Essence of Abrasion,Bow,1,5118@60
+Greater Essence of Abrasion,Two Hand Sword,1,5118@60a
+Greater Essence of Abrasion,Two Hand Mace,1,5118@60a
+Greater Essence of Abrasion,Two Hand Axe,1,5118@60a
+Greater Essence of Abrasion,Warstaff,1,5118@60a
+Greater Essence of Abrasion,Spear,1,5118@60
+Greater Essence of Abrasion,Flail,1,5118@60
+Greater Essence of Abrasion,Crossbow,1,5118@60a
+Greater Essence of Abrasion,Talisman,1,5118@60a
+Greater Essence of Abrasion,Traps,1,x:base:prefix:Adds # to # Physical Damage@60
+Greater Essence of Alacrity,Wand,1,5055@60a
+Greater Essence of Alacrity,Staff,1,5055@60b
+Greater Essence of Alacrity,Chaos Wand,1,5055@60a
+Greater Essence of Alacrity,Physical Wand,1,5055@60a
+Greater Essence of Alacrity,Fire Wand,1,5055@60a
+Greater Essence of Alacrity,Lightning Wand,1,5055@60a
+Greater Essence of Alacrity,Ice Wand,1,5055@60a
+Greater Essence of Alacrity,Fire Staff,1,5055@60b
+Greater Essence of Alacrity,Ice Staff,1,5055@60b
+Greater Essence of Alacrity,Lightning Staff,1,5055@60b
+Greater Essence of Alacrity,Chaos Staff,1,5055@60b
+Greater Essence of Alacrity,Physical Staff,1,5055@60b
+Greater Essence of Alacrity,Focus,1,5055@60a
+Greater Essence of Battle,Quiver,1,5056@58
+Greater Essence of Battle,Dagger,1,5056@58
+Greater Essence of Battle,One Hand Sword,1,5056@58
+Greater Essence of Battle,One Hand Axe,1,5056@58
+Greater Essence of Battle,One Hand Mace,1,5056@58
+Greater Essence of Battle,Bow,1,5056@58
+Greater Essence of Battle,Two Hand Sword,1,5056@58
+Greater Essence of Battle,Two Hand Mace,1,5056@58
+Greater Essence of Battle,Two Hand Axe,1,5056@58
+Greater Essence of Battle,Warstaff,1,5056@58
+Greater Essence of Battle,Gloves (STR),1,5056@58
+Greater Essence of Battle,Gloves (DEX),1,5056@58
+Greater Essence of Battle,Gloves (INT),1,5056@58
+Greater Essence of Battle,Gloves (STR/DEX),1,5056@58
+Greater Essence of Battle,Gloves (STR/INT),1,5056@58
+Greater Essence of Battle,Gloves (DEX/INT),1,5056@58
+Greater Essence of Battle,Spear,1,5056@58
+Greater Essence of Battle,Flail,1,5056@58
+Greater Essence of Battle,Crossbow,1,5056@58
+Greater Essence of Battle,Talisman,1,5056@58
+Greater Essence of Battle,Traps,1,x:base:prefix:+# to Accuracy Rating@58
+Greater Essence of Command,Sceptre,1,5135@60
+Greater Essence of Electricity,Dagger,1,5117@60
+Greater Essence of Electricity,One Hand Sword,1,5117@60
+Greater Essence of Electricity,One Hand Axe,1,5117@60
+Greater Essence of Electricity,One Hand Mace,1,5117@60
+Greater Essence of Electricity,Bow,1,5117@60
+Greater Essence of Electricity,Two Hand Sword,1,5117@60a
+Greater Essence of Electricity,Two Hand Mace,1,5117@60a
+Greater Essence of Electricity,Two Hand Axe,1,5117@60a
+Greater Essence of Electricity,Warstaff,1,5117@60a
+Greater Essence of Electricity,Spear,1,5117@60
+Greater Essence of Electricity,Flail,1,5117@60
+Greater Essence of Electricity,Crossbow,1,5117@60a
+Greater Essence of Electricity,Talisman,1,5117@60a
+Greater Essence of Electricity,Traps,1,x:base:prefix:Adds # to # Lightning Damage@60
+Greater Essence of Enhancement,Shield (STR),1,5695@54
+Greater Essence of Enhancement,Shield (DEX),1,5693@54
+Greater Essence of Enhancement,Shield (STR/DEX),1,5109@54
+Greater Essence of Enhancement,Shield (STR/INT),1,5113@54
+Greater Essence of Enhancement,Gloves (STR),1,5067@54
+Greater Essence of Enhancement,Gloves (DEX),1,5068@54
+Greater Essence of Enhancement,Gloves (INT),1,5311@54
+Greater Essence of Enhancement,Gloves (STR/DEX),1,5109@54
+Greater Essence of Enhancement,Gloves (STR/INT),1,5113@54
+Greater Essence of Enhancement,Gloves (DEX/INT),1,5316@54
+Greater Essence of Enhancement,Boots (STR),1,5067@54
+Greater Essence of Enhancement,Boots (DEX),1,5068@54
+Greater Essence of Enhancement,Boots (INT),1,5311@54
+Greater Essence of Enhancement,Boots (STR/DEX),1,5109@54
+Greater Essence of Enhancement,Boots (STR/INT),1,5113@54
+Greater Essence of Enhancement,Boots (DEX/INT),1,5316@54
+Greater Essence of Enhancement,Body Armour (STR),1,5067@54
+Greater Essence of Enhancement,Body Armour (DEX),1,5068@54
+Greater Essence of Enhancement,Body Armour (INT),1,5311@54
+Greater Essence of Enhancement,Body Armour (STR/DEX),1,5109@54
+Greater Essence of Enhancement,Body Armour (STR/INT),1,5113@54
+Greater Essence of Enhancement,Body Armour (DEX/INT),1,5316@54
+Greater Essence of Enhancement,Helmet (STR),1,5067@54
+Greater Essence of Enhancement,Helmet (DEX),1,5068@54
+Greater Essence of Enhancement,Helmet (INT),1,5311@54
+Greater Essence of Enhancement,Helmet (STR/DEX),1,5109@54
+Greater Essence of Enhancement,Helmet (STR/INT),1,5113@54
+Greater Essence of Enhancement,Helmet (DEX/INT),1,5316@54
+Greater Essence of Enhancement,Focus,1,5311@54
+Greater Essence of Flames,Dagger,1,5115@60
+Greater Essence of Flames,One Hand Sword,1,5115@60
+Greater Essence of Flames,One Hand Axe,1,5115@60
+Greater Essence of Flames,One Hand Mace,1,5115@60
+Greater Essence of Flames,Bow,1,5115@60
+Greater Essence of Flames,Two Hand Sword,1,5115@60a
+Greater Essence of Flames,Two Hand Mace,1,5115@60a
+Greater Essence of Flames,Two Hand Axe,1,5115@60a
+Greater Essence of Flames,Warstaff,1,5115@60a
+Greater Essence of Flames,Spear,1,5115@60
+Greater Essence of Flames,Flail,1,5115@60
+Greater Essence of Flames,Crossbow,1,5115@60a
+Greater Essence of Flames,Talisman,1,5115@60a
+Greater Essence of Flames,Traps,1,x:base:prefix:Adds # to # Fire Damage@60
+Greater Essence of Grounding,Ring,1,5039@60
+Greater Essence of Grounding,Amulet,1,5039@60
+Greater Essence of Grounding,Belt,1,5039@60
+Greater Essence of Grounding,Shield (STR),1,5039@60
+Greater Essence of Grounding,Shield (DEX),1,5039@60
+Greater Essence of Grounding,Shield (STR/DEX),1,5039@60
+Greater Essence of Grounding,Shield (STR/INT),1,5039@60
+Greater Essence of Grounding,Gloves (STR),1,5039@60
+Greater Essence of Grounding,Gloves (DEX),1,5039@60
+Greater Essence of Grounding,Gloves (INT),1,5039@60
+Greater Essence of Grounding,Gloves (STR/DEX),1,5039@60
+Greater Essence of Grounding,Gloves (STR/INT),1,5039@60
+Greater Essence of Grounding,Gloves (DEX/INT),1,5039@60
+Greater Essence of Grounding,Boots (STR),1,5039@60
+Greater Essence of Grounding,Boots (DEX),1,5039@60
+Greater Essence of Grounding,Boots (INT),1,5039@60
+Greater Essence of Grounding,Boots (STR/DEX),1,5039@60
+Greater Essence of Grounding,Boots (STR/INT),1,5039@60
+Greater Essence of Grounding,Boots (DEX/INT),1,5039@60
+Greater Essence of Grounding,Body Armour (STR),1,5039@60
+Greater Essence of Grounding,Body Armour (DEX),1,5039@60
+Greater Essence of Grounding,Body Armour (INT),1,5039@60
+Greater Essence of Grounding,Body Armour (STR/DEX),1,5039@60
+Greater Essence of Grounding,Body Armour (STR/INT),1,5039@60
+Greater Essence of Grounding,Body Armour (DEX/INT),1,5039@60
+Greater Essence of Grounding,Helmet (STR),1,5039@60
+Greater Essence of Grounding,Helmet (DEX),1,5039@60
+Greater Essence of Grounding,Helmet (INT),1,5039@60
+Greater Essence of Grounding,Helmet (STR/DEX),1,5039@60
+Greater Essence of Grounding,Helmet (STR/INT),1,5039@60
+Greater Essence of Grounding,Helmet (DEX/INT),1,5039@60
+Greater Essence of Grounding,Focus,1,5039@60
+Greater Essence of Haste,Dagger,1,5092@60a
+Greater Essence of Haste,One Hand Sword,1,5092@60a
+Greater Essence of Haste,One Hand Axe,1,5092@60a
+Greater Essence of Haste,One Hand Mace,1,5092@60a
+Greater Essence of Haste,Bow,1,5092@30
+Greater Essence of Haste,Two Hand Sword,1,5092@60a
+Greater Essence of Haste,Two Hand Mace,1,5092@60a
+Greater Essence of Haste,Two Hand Axe,1,5092@60a
+Greater Essence of Haste,Warstaff,1,5092@60a
+Greater Essence of Haste,Spear,1,5092@60a
+Greater Essence of Haste,Flail,1,5092@60a
+Greater Essence of Haste,Crossbow,1,5092@30
+Greater Essence of Haste,Talisman,1,5236@60
+Greater Essence of Haste,Traps,1,x:base:suffix:#% increased Attack Speed@30
+Greater Essence of Ice,Dagger,1,5116@60
+Greater Essence of Ice,One Hand Sword,1,5116@60
+Greater Essence of Ice,One Hand Axe,1,5116@60
+Greater Essence of Ice,One Hand Mace,1,5116@60
+Greater Essence of Ice,Bow,1,5116@60
+Greater Essence of Ice,Two Hand Sword,1,5116@60a
+Greater Essence of Ice,Two Hand Mace,1,5116@60a
+Greater Essence of Ice,Two Hand Axe,1,5116@60a
+Greater Essence of Ice,Warstaff,1,5116@60a
+Greater Essence of Ice,Spear,1,5116@60
+Greater Essence of Ice,Flail,1,5116@60
+Greater Essence of Ice,Crossbow,1,5116@60a
+Greater Essence of Ice,Talisman,1,5116@60a
+Greater Essence of Ice,Traps,1,x:base:prefix:Adds # to # Cold Damage@60
+Greater Essence of Insulation,Ring,1,5037@60
+Greater Essence of Insulation,Amulet,1,5037@60
+Greater Essence of Insulation,Belt,1,5037@60
+Greater Essence of Insulation,Shield (STR),1,5037@60
+Greater Essence of Insulation,Shield (DEX),1,5037@60
+Greater Essence of Insulation,Shield (STR/DEX),1,5037@60
+Greater Essence of Insulation,Shield (STR/INT),1,5037@60
+Greater Essence of Insulation,Gloves (STR),1,5037@60
+Greater Essence of Insulation,Gloves (DEX),1,5037@60
+Greater Essence of Insulation,Gloves (INT),1,5037@60
+Greater Essence of Insulation,Gloves (STR/DEX),1,5037@60
+Greater Essence of Insulation,Gloves (STR/INT),1,5037@60
+Greater Essence of Insulation,Gloves (DEX/INT),1,5037@60
+Greater Essence of Insulation,Boots (STR),1,5037@60
+Greater Essence of Insulation,Boots (DEX),1,5037@60
+Greater Essence of Insulation,Boots (INT),1,5037@60
+Greater Essence of Insulation,Boots (STR/DEX),1,5037@60
+Greater Essence of Insulation,Boots (STR/INT),1,5037@60
+Greater Essence of Insulation,Boots (DEX/INT),1,5037@60
+Greater Essence of Insulation,Body Armour (STR),1,5037@60
+Greater Essence of Insulation,Body Armour (DEX),1,5037@60
+Greater Essence of Insulation,Body Armour (INT),1,5037@60
+Greater Essence of Insulation,Body Armour (STR/DEX),1,5037@60
+Greater Essence of Insulation,Body Armour (STR/INT),1,5037@60
+Greater Essence of Insulation,Body Armour (DEX/INT),1,5037@60
+Greater Essence of Insulation,Helmet (STR),1,5037@60
+Greater Essence of Insulation,Helmet (DEX),1,5037@60
+Greater Essence of Insulation,Helmet (INT),1,5037@60
+Greater Essence of Insulation,Helmet (STR/DEX),1,5037@60
+Greater Essence of Insulation,Helmet (STR/INT),1,5037@60
+Greater Essence of Insulation,Helmet (DEX/INT),1,5037@60
+Greater Essence of Insulation,Focus,1,5037@60
+Greater Essence of Opulence,Ring,1,5057@40
+Greater Essence of Opulence,Amulet,1,5057@40
+Greater Essence of Opulence,Gloves (STR),1,5057@40
+Greater Essence of Opulence,Gloves (DEX),1,5057@40
+Greater Essence of Opulence,Gloves (INT),1,5057@40
+Greater Essence of Opulence,Gloves (STR/DEX),1,5057@40
+Greater Essence of Opulence,Gloves (STR/INT),1,5057@40
+Greater Essence of Opulence,Gloves (DEX/INT),1,5057@40
+Greater Essence of Opulence,Boots (STR),1,5057@40
+Greater Essence of Opulence,Boots (DEX),1,5057@40
+Greater Essence of Opulence,Boots (INT),1,5057@40
+Greater Essence of Opulence,Boots (STR/DEX),1,5057@40
+Greater Essence of Opulence,Boots (STR/INT),1,5057@40
+Greater Essence of Opulence,Boots (DEX/INT),1,5057@40
+Greater Essence of Opulence,Helmet (STR),1,5057@40
+Greater Essence of Opulence,Helmet (DEX),1,5057@40
+Greater Essence of Opulence,Helmet (INT),1,5057@40
+Greater Essence of Opulence,Helmet (STR/DEX),1,5057@40
+Greater Essence of Opulence,Helmet (STR/INT),1,5057@40
+Greater Essence of Opulence,Helmet (DEX/INT),1,5057@40
+Greater Essence of Ruin,Ring,1,5041@56
+Greater Essence of Ruin,Amulet,1,5041@56
+Greater Essence of Ruin,Belt,1,5041@56
+Greater Essence of Ruin,Shield (STR),1,5041@56
+Greater Essence of Ruin,Shield (DEX),1,5041@56
+Greater Essence of Ruin,Shield (STR/DEX),1,5041@56
+Greater Essence of Ruin,Shield (STR/INT),1,5041@56
+Greater Essence of Ruin,Gloves (STR),1,5041@56
+Greater Essence of Ruin,Gloves (DEX),1,5041@56
+Greater Essence of Ruin,Gloves (INT),1,5041@56
+Greater Essence of Ruin,Gloves (STR/DEX),1,5041@56
+Greater Essence of Ruin,Gloves (STR/INT),1,5041@56
+Greater Essence of Ruin,Gloves (DEX/INT),1,5041@56
+Greater Essence of Ruin,Boots (STR),1,5041@56
+Greater Essence of Ruin,Boots (DEX),1,5041@56
+Greater Essence of Ruin,Boots (INT),1,5041@56
+Greater Essence of Ruin,Boots (STR/DEX),1,5041@56
+Greater Essence of Ruin,Boots (STR/INT),1,5041@56
+Greater Essence of Ruin,Boots (DEX/INT),1,5041@56
+Greater Essence of Ruin,Body Armour (STR),1,5041@56
+Greater Essence of Ruin,Body Armour (DEX),1,5041@56
+Greater Essence of Ruin,Body Armour (INT),1,5041@56
+Greater Essence of Ruin,Body Armour (STR/DEX),1,5041@56
+Greater Essence of Ruin,Body Armour (STR/INT),1,5041@56
+Greater Essence of Ruin,Body Armour (DEX/INT),1,5041@56
+Greater Essence of Ruin,Helmet (STR),1,5041@56
+Greater Essence of Ruin,Helmet (DEX),1,5041@56
+Greater Essence of Ruin,Helmet (INT),1,5041@56
+Greater Essence of Ruin,Helmet (STR/DEX),1,5041@56
+Greater Essence of Ruin,Helmet (STR/INT),1,5041@56
+Greater Essence of Ruin,Helmet (DEX/INT),1,5041@56
+Greater Essence of Ruin,Focus,1,5041@56
+Greater Essence of Seeking,Dagger,1,5125@44
+Greater Essence of Seeking,One Hand Sword,1,5125@44
+Greater Essence of Seeking,One Hand Axe,1,5125@44
+Greater Essence of Seeking,One Hand Mace,1,5125@44
+Greater Essence of Seeking,Wand,1,5153@41
+Greater Essence of Seeking,Bow,1,5125@44
+Greater Essence of Seeking,Staff,1,5715@41
+Greater Essence of Seeking,Two Hand Sword,1,5125@44
+Greater Essence of Seeking,Two Hand Mace,1,5125@44
+Greater Essence of Seeking,Two Hand Axe,1,5125@44
+Greater Essence of Seeking,Warstaff,1,5125@44
+Greater Essence of Seeking,Spear,1,5125@44
+Greater Essence of Seeking,Flail,1,5125@44
+Greater Essence of Seeking,Chaos Wand,1,5153@41
+Greater Essence of Seeking,Physical Wand,1,5153@41
+Greater Essence of Seeking,Fire Wand,1,5153@41
+Greater Essence of Seeking,Lightning Wand,1,5153@41
+Greater Essence of Seeking,Ice Wand,1,5153@41
+Greater Essence of Seeking,Fire Staff,1,5715@41
+Greater Essence of Seeking,Ice Staff,1,5715@41
+Greater Essence of Seeking,Lightning Staff,1,5715@41
+Greater Essence of Seeking,Chaos Staff,1,5715@41
+Greater Essence of Seeking,Physical Staff,1,5715@41
+Greater Essence of Seeking,Crossbow,1,5125@44
+Greater Essence of Seeking,Focus,1,5153@41
+Greater Essence of Seeking,Talisman,1,5125@44
+Greater Essence of Seeking,Traps,1,x:base:suffix:#% increased Critical Hit Chance@44
+Greater Essence of Sorcery,Wand,1,7095@60
+Greater Essence of Sorcery,Staff,1,7095@60a
+Greater Essence of Sorcery,Chaos Wand,1,7095@60
+Greater Essence of Sorcery,Physical Wand,1,7095@60
+Greater Essence of Sorcery,Fire Wand,1,7095@60
+Greater Essence of Sorcery,Lightning Wand,1,7095@60
+Greater Essence of Sorcery,Ice Wand,1,7095@60
+Greater Essence of Sorcery,Fire Staff,1,7095@60a
+Greater Essence of Sorcery,Ice Staff,1,7095@60a
+Greater Essence of Sorcery,Lightning Staff,1,7095@60a
+Greater Essence of Sorcery,Chaos Staff,1,7095@60a
+Greater Essence of Sorcery,Physical Staff,1,7095@60a
+Greater Essence of Sorcery,Focus,1,7095@40
+Greater Essence of Thawing,Ring,1,5038@60
+Greater Essence of Thawing,Amulet,1,5038@60
+Greater Essence of Thawing,Belt,1,5038@60
+Greater Essence of Thawing,Shield (STR),1,5038@60
+Greater Essence of Thawing,Shield (DEX),1,5038@60
+Greater Essence of Thawing,Shield (STR/DEX),1,5038@60
+Greater Essence of Thawing,Shield (STR/INT),1,5038@60
+Greater Essence of Thawing,Gloves (STR),1,5038@60
+Greater Essence of Thawing,Gloves (DEX),1,5038@60
+Greater Essence of Thawing,Gloves (INT),1,5038@60
+Greater Essence of Thawing,Gloves (STR/DEX),1,5038@60
+Greater Essence of Thawing,Gloves (STR/INT),1,5038@60
+Greater Essence of Thawing,Gloves (DEX/INT),1,5038@60
+Greater Essence of Thawing,Boots (STR),1,5038@60
+Greater Essence of Thawing,Boots (DEX),1,5038@60
+Greater Essence of Thawing,Boots (INT),1,5038@60
+Greater Essence of Thawing,Boots (STR/DEX),1,5038@60
+Greater Essence of Thawing,Boots (STR/INT),1,5038@60
+Greater Essence of Thawing,Boots (DEX/INT),1,5038@60
+Greater Essence of Thawing,Body Armour (STR),1,5038@60
+Greater Essence of Thawing,Body Armour (DEX),1,5038@60
+Greater Essence of Thawing,Body Armour (INT),1,5038@60
+Greater Essence of Thawing,Body Armour (STR/DEX),1,5038@60
+Greater Essence of Thawing,Body Armour (STR/INT),1,5038@60
+Greater Essence of Thawing,Body Armour (DEX/INT),1,5038@60
+Greater Essence of Thawing,Helmet (STR),1,5038@60
+Greater Essence of Thawing,Helmet (DEX),1,5038@60
+Greater Essence of Thawing,Helmet (INT),1,5038@60
+Greater Essence of Thawing,Helmet (STR/DEX),1,5038@60
+Greater Essence of Thawing,Helmet (STR/INT),1,5038@60
+Greater Essence of Thawing,Helmet (DEX/INT),1,5038@60
+Greater Essence of Thawing,Focus,1,5038@60
+Greater Essence of the Body,Amulet,1,5042@46
+Greater Essence of the Body,Belt,1,5042@54
+Greater Essence of the Body,Shield (STR),1,5042@54
+Greater Essence of the Body,Shield (DEX),1,5042@54
+Greater Essence of the Body,Shield (STR/DEX),1,5042@54
+Greater Essence of the Body,Shield (STR/INT),1,5042@54
+Greater Essence of the Body,Gloves (STR),1,5042@46
+Greater Essence of the Body,Gloves (DEX),1,5042@46
+Greater Essence of the Body,Gloves (INT),1,5042@46
+Greater Essence of the Body,Gloves (STR/DEX),1,5042@46
+Greater Essence of the Body,Gloves (STR/INT),1,5042@46
+Greater Essence of the Body,Gloves (DEX/INT),1,5042@46
+Greater Essence of the Body,Boots (STR),1,5042@46
+Greater Essence of the Body,Boots (DEX),1,5042@46
+Greater Essence of the Body,Boots (INT),1,5042@46
+Greater Essence of the Body,Boots (STR/DEX),1,5042@46
+Greater Essence of the Body,Boots (STR/INT),1,5042@46
+Greater Essence of the Body,Boots (DEX/INT),1,5042@46
+Greater Essence of the Body,Body Armour (STR),1,5042@54
+Greater Essence of the Body,Body Armour (DEX),1,5042@54
+Greater Essence of the Body,Body Armour (INT),1,5042@54
+Greater Essence of the Body,Body Armour (STR/DEX),1,5042@54
+Greater Essence of the Body,Body Armour (STR/INT),1,5042@54
+Greater Essence of the Body,Body Armour (DEX/INT),1,5042@54
+Greater Essence of the Body,Helmet (STR),1,5042@54
+Greater Essence of the Body,Helmet (DEX),1,5042@54
+Greater Essence of the Body,Helmet (INT),1,5042@54
+Greater Essence of the Body,Helmet (STR/DEX),1,5042@54
+Greater Essence of the Body,Helmet (STR/INT),1,5042@54
+Greater Essence of the Body,Helmet (DEX/INT),1,5042@54
+Greater Essence of the Infinite,Ring,1,5033@55
+Greater Essence of the Infinite,Ring,1,5034@55
+Greater Essence of the Infinite,Ring,1,5035@55
+Greater Essence of the Infinite,Amulet,1,5033@55
+Greater Essence of the Infinite,Amulet,1,5034@55
+Greater Essence of the Infinite,Amulet,1,5035@55
+Greater Essence of the Infinite,Belt,1,5033@55
+Greater Essence of the Infinite,Quiver,1,5034@55
+Greater Essence of the Infinite,Shield (STR),1,5033@55
+Greater Essence of the Infinite,Shield (DEX),1,5034@55
+Greater Essence of the Infinite,Shield (STR/DEX),1,5033@55
+Greater Essence of the Infinite,Shield (STR/DEX),1,5034@55
+Greater Essence of the Infinite,Shield (STR/INT),1,5033@55
+Greater Essence of the Infinite,Shield (STR/INT),1,5035@55
+Greater Essence of the Infinite,Dagger,1,5034@55
+Greater Essence of the Infinite,Dagger,1,5035@55
+Greater Essence of the Infinite,One Hand Sword,1,5033@55
+Greater Essence of the Infinite,One Hand Sword,1,5034@55
+Greater Essence of the Infinite,One Hand Axe,1,5033@55
+Greater Essence of the Infinite,One Hand Mace,1,5033@55
+Greater Essence of the Infinite,Sceptre,1,5033@55
+Greater Essence of the Infinite,Sceptre,1,5035@55
+Greater Essence of the Infinite,Wand,1,5035@55
+Greater Essence of the Infinite,Bow,1,5034@55
+Greater Essence of the Infinite,Staff,1,5035@55
+Greater Essence of the Infinite,Two Hand Sword,1,5033@55
+Greater Essence of the Infinite,Two Hand Sword,1,5034@55
+Greater Essence of the Infinite,Two Hand Mace,1,5033@55
+Greater Essence of the Infinite,Two Hand Axe,1,5033@55
+Greater Essence of the Infinite,Warstaff,1,5034@55
+Greater Essence of the Infinite,Warstaff,1,5035@55
+Greater Essence of the Infinite,Gloves (STR),1,5033@55
+Greater Essence of the Infinite,Gloves (STR),1,5034@55
+Greater Essence of the Infinite,Gloves (DEX),1,5034@55
+Greater Essence of the Infinite,Gloves (INT),1,5034@55
+Greater Essence of the Infinite,Gloves (INT),1,5035@55
+Greater Essence of the Infinite,Gloves (STR/DEX),1,5033@55
+Greater Essence of the Infinite,Gloves (STR/DEX),1,5034@55
+Greater Essence of the Infinite,Gloves (STR/INT),1,5033@55
+Greater Essence of the Infinite,Gloves (STR/INT),1,5034@55
+Greater Essence of the Infinite,Gloves (STR/INT),1,5035@55
+Greater Essence of the Infinite,Gloves (DEX/INT),1,5034@55
+Greater Essence of the Infinite,Gloves (DEX/INT),1,5035@55
+Greater Essence of the Infinite,Boots (STR),1,5033@55
+Greater Essence of the Infinite,Boots (DEX),1,5034@55
+Greater Essence of the Infinite,Boots (INT),1,5035@55
+Greater Essence of the Infinite,Boots (STR/DEX),1,5033@55
+Greater Essence of the Infinite,Boots (STR/DEX),1,5034@55
+Greater Essence of the Infinite,Boots (STR/INT),1,5033@55
+Greater Essence of the Infinite,Boots (STR/INT),1,5035@55
+Greater Essence of the Infinite,Boots (DEX/INT),1,5034@55
+Greater Essence of the Infinite,Boots (DEX/INT),1,5035@55
+Greater Essence of the Infinite,Body Armour (STR),1,5033@55
+Greater Essence of the Infinite,Body Armour (DEX),1,5034@55
+Greater Essence of the Infinite,Body Armour (INT),1,5035@55
+Greater Essence of the Infinite,Body Armour (STR/DEX),1,5033@55
+Greater Essence of the Infinite,Body Armour (STR/DEX),1,5034@55
+Greater Essence of the Infinite,Body Armour (STR/INT),1,5033@55
+Greater Essence of the Infinite,Body Armour (STR/INT),1,5035@55
+Greater Essence of the Infinite,Body Armour (DEX/INT),1,5034@55
+Greater Essence of the Infinite,Body Armour (DEX/INT),1,5035@55
+Greater Essence of the Infinite,Helmet (STR),1,5033@55
+Greater Essence of the Infinite,Helmet (STR),1,5035@55
+Greater Essence of the Infinite,Helmet (DEX),1,5034@55
+Greater Essence of the Infinite,Helmet (DEX),1,5035@55
+Greater Essence of the Infinite,Helmet (INT),1,5035@55
+Greater Essence of the Infinite,Helmet (STR/DEX),1,5033@55
+Greater Essence of the Infinite,Helmet (STR/DEX),1,5034@55
+Greater Essence of the Infinite,Helmet (STR/DEX),1,5035@55
+Greater Essence of the Infinite,Helmet (STR/INT),1,5033@55
+Greater Essence of the Infinite,Helmet (STR/INT),1,5035@55
+Greater Essence of the Infinite,Helmet (DEX/INT),1,5034@55
+Greater Essence of the Infinite,Helmet (DEX/INT),1,5035@55
+Greater Essence of the Infinite,Spear,1,5033@55
+Greater Essence of the Infinite,Spear,1,5034@55
+Greater Essence of the Infinite,Flail,1,5033@55
+Greater Essence of the Infinite,Flail,1,5035@55
+Greater Essence of the Infinite,Chaos Wand,1,5035@55
+Greater Essence of the Infinite,Physical Wand,1,5035@55
+Greater Essence of the Infinite,Fire Wand,1,5035@55
+Greater Essence of the Infinite,Lightning Wand,1,5035@55
+Greater Essence of the Infinite,Ice Wand,1,5035@55
+Greater Essence of the Infinite,Fire Staff,1,5035@55
+Greater Essence of the Infinite,Ice Staff,1,5035@55
+Greater Essence of the Infinite,Lightning Staff,1,5035@55
+Greater Essence of the Infinite,Chaos Staff,1,5035@55
+Greater Essence of the Infinite,Physical Staff,1,5035@55
+Greater Essence of the Infinite,Crossbow,1,5033@55
+Greater Essence of the Infinite,Crossbow,1,5034@55
+Greater Essence of the Infinite,Focus,1,5035@55
+Greater Essence of the Infinite,Talisman,1,5033@55
+Greater Essence of the Infinite,Talisman,1,5035@55
+Greater Essence of the Mind,Ring,1,5043@54
+Greater Essence of the Mind,Amulet,1,5043@54
+Greater Essence of the Mind,Belt,1,5043@46
+Greater Essence of the Mind,Gloves (STR),1,5043@46
+Greater Essence of the Mind,Gloves (DEX),1,5043@46
+Greater Essence of the Mind,Gloves (INT),1,5043@46
+Greater Essence of the Mind,Gloves (STR/DEX),1,5043@46
+Greater Essence of the Mind,Gloves (STR/INT),1,5043@46
+Greater Essence of the Mind,Gloves (DEX/INT),1,5043@46
+Greater Essence of the Mind,Boots (STR),1,5043@46
+Greater Essence of the Mind,Boots (DEX),1,5043@46
+Greater Essence of the Mind,Boots (INT),1,5043@46
+Greater Essence of the Mind,Boots (STR/DEX),1,5043@46
+Greater Essence of the Mind,Boots (STR/INT),1,5043@46
+Greater Essence of the Mind,Boots (DEX/INT),1,5043@46
+Greater Essence of the Mind,Helmet (STR),1,5043@46
+Greater Essence of the Mind,Helmet (DEX),1,5043@46
+Greater Essence of the Mind,Helmet (INT),1,5043@46
+Greater Essence of the Mind,Helmet (STR/DEX),1,5043@46
+Greater Essence of the Mind,Helmet (STR/INT),1,5043@46
+Greater Essence of the Mind,Helmet (DEX/INT),1,5043@46
+Lesser Essence of Abrasion,Dagger,1,5118@8
+Lesser Essence of Abrasion,One Hand Sword,1,5118@8
+Lesser Essence of Abrasion,One Hand Axe,1,5118@8
+Lesser Essence of Abrasion,One Hand Mace,1,5118@8
+Lesser Essence of Abrasion,Bow,1,5118@8
+Lesser Essence of Abrasion,Two Hand Sword,1,5118@8a
+Lesser Essence of Abrasion,Two Hand Mace,1,5118@8a
+Lesser Essence of Abrasion,Two Hand Axe,1,5118@8a
+Lesser Essence of Abrasion,Warstaff,1,5118@8a
+Lesser Essence of Abrasion,Spear,1,5118@8
+Lesser Essence of Abrasion,Flail,1,5118@8
+Lesser Essence of Abrasion,Crossbow,1,5118@8a
+Lesser Essence of Abrasion,Talisman,1,5118@8a
+Lesser Essence of Abrasion,Traps,1,x:base:prefix:Adds # to # Physical Damage@8
+Lesser Essence of Alacrity,Wand,1,5055@15
+Lesser Essence of Alacrity,Staff,1,5055@15a
+Lesser Essence of Alacrity,Chaos Wand,1,5055@15
+Lesser Essence of Alacrity,Physical Wand,1,5055@15
+Lesser Essence of Alacrity,Fire Wand,1,5055@15
+Lesser Essence of Alacrity,Lightning Wand,1,5055@15
+Lesser Essence of Alacrity,Ice Wand,1,5055@15
+Lesser Essence of Alacrity,Fire Staff,1,5055@15a
+Lesser Essence of Alacrity,Ice Staff,1,5055@15a
+Lesser Essence of Alacrity,Lightning Staff,1,5055@15a
+Lesser Essence of Alacrity,Chaos Staff,1,5055@15a
+Lesser Essence of Alacrity,Physical Staff,1,5055@15a
+Lesser Essence of Alacrity,Focus,1,5055@15
+Lesser Essence of Battle,Dagger,1,5056@18
+Lesser Essence of Battle,One Hand Sword,1,5056@18
+Lesser Essence of Battle,One Hand Axe,1,5056@18
+Lesser Essence of Battle,One Hand Mace,1,5056@18
+Lesser Essence of Battle,Bow,1,5056@18
+Lesser Essence of Battle,Two Hand Sword,1,5056@18
+Lesser Essence of Battle,Two Hand Mace,1,5056@18
+Lesser Essence of Battle,Two Hand Axe,1,5056@18
+Lesser Essence of Battle,Warstaff,1,5056@18
+Lesser Essence of Battle,Spear,1,5056@18
+Lesser Essence of Battle,Flail,1,5056@18
+Lesser Essence of Battle,Crossbow,1,5056@18
+Lesser Essence of Battle,Talisman,1,5056@18
+Lesser Essence of Battle,Traps,1,x:base:prefix:+# to Accuracy Rating@18
+Lesser Essence of Command,Sceptre,1,5135@8
+Lesser Essence of Electricity,Dagger,1,5117@8
+Lesser Essence of Electricity,One Hand Sword,1,5117@8
+Lesser Essence of Electricity,One Hand Axe,1,5117@8
+Lesser Essence of Electricity,One Hand Mace,1,5117@8
+Lesser Essence of Electricity,Bow,1,5117@8
+Lesser Essence of Electricity,Two Hand Sword,1,5117@8a
+Lesser Essence of Electricity,Two Hand Mace,1,5117@8a
+Lesser Essence of Electricity,Two Hand Axe,1,5117@8a
+Lesser Essence of Electricity,Warstaff,1,5117@8a
+Lesser Essence of Electricity,Spear,1,5117@8
+Lesser Essence of Electricity,Flail,1,5117@8
+Lesser Essence of Electricity,Crossbow,1,5117@8a
+Lesser Essence of Electricity,Talisman,1,5117@8a
+Lesser Essence of Electricity,Traps,1,x:base:prefix:Adds # to # Lightning Damage@8
+Lesser Essence of Enhancement,Shield (STR),1,5695@16
+Lesser Essence of Enhancement,Shield (DEX),1,5693@16
+Lesser Essence of Enhancement,Shield (STR/DEX),1,5109@16
+Lesser Essence of Enhancement,Shield (STR/INT),1,5113@16
+Lesser Essence of Enhancement,Gloves (STR),1,5067@16
+Lesser Essence of Enhancement,Gloves (DEX),1,5068@16
+Lesser Essence of Enhancement,Gloves (INT),1,5311@16
+Lesser Essence of Enhancement,Gloves (STR/DEX),1,5109@16
+Lesser Essence of Enhancement,Gloves (STR/INT),1,5113@16
+Lesser Essence of Enhancement,Gloves (DEX/INT),1,5316@16
+Lesser Essence of Enhancement,Boots (STR),1,5067@16
+Lesser Essence of Enhancement,Boots (DEX),1,5068@16
+Lesser Essence of Enhancement,Boots (INT),1,5311@16
+Lesser Essence of Enhancement,Boots (STR/DEX),1,5109@16
+Lesser Essence of Enhancement,Boots (STR/INT),1,5113@16
+Lesser Essence of Enhancement,Boots (DEX/INT),1,5316@16
+Lesser Essence of Enhancement,Body Armour (STR),1,5067@16
+Lesser Essence of Enhancement,Body Armour (DEX),1,5068@16
+Lesser Essence of Enhancement,Body Armour (INT),1,5311@16
+Lesser Essence of Enhancement,Body Armour (STR/DEX),1,5109@16
+Lesser Essence of Enhancement,Body Armour (STR/INT),1,5113@16
+Lesser Essence of Enhancement,Body Armour (DEX/INT),1,5316@16
+Lesser Essence of Enhancement,Helmet (STR),1,5067@16
+Lesser Essence of Enhancement,Helmet (DEX),1,5068@16
+Lesser Essence of Enhancement,Helmet (INT),1,5311@16
+Lesser Essence of Enhancement,Helmet (STR/DEX),1,5109@16
+Lesser Essence of Enhancement,Helmet (STR/INT),1,5113@16
+Lesser Essence of Enhancement,Helmet (DEX/INT),1,5316@16
+Lesser Essence of Enhancement,Focus,1,5311@16
+Lesser Essence of Flames,Dagger,1,5115@8
+Lesser Essence of Flames,One Hand Sword,1,5115@8
+Lesser Essence of Flames,One Hand Axe,1,5115@8
+Lesser Essence of Flames,One Hand Mace,1,5115@8
+Lesser Essence of Flames,Bow,1,5115@8
+Lesser Essence of Flames,Two Hand Sword,1,5115@8a
+Lesser Essence of Flames,Two Hand Mace,1,5115@8a
+Lesser Essence of Flames,Two Hand Axe,1,5115@8a
+Lesser Essence of Flames,Warstaff,1,5115@8a
+Lesser Essence of Flames,Spear,1,5115@8
+Lesser Essence of Flames,Flail,1,5115@8
+Lesser Essence of Flames,Crossbow,1,5115@8a
+Lesser Essence of Flames,Talisman,1,5115@8a
+Lesser Essence of Flames,Traps,1,x:base:prefix:Adds # to # Fire Damage@8
+Lesser Essence of Grounding,Ring,1,5039@13
+Lesser Essence of Grounding,Amulet,1,5039@13
+Lesser Essence of Grounding,Belt,1,5039@13
+Lesser Essence of Grounding,Shield (STR),1,5039@13
+Lesser Essence of Grounding,Shield (DEX),1,5039@13
+Lesser Essence of Grounding,Shield (STR/DEX),1,5039@13
+Lesser Essence of Grounding,Shield (STR/INT),1,5039@13
+Lesser Essence of Grounding,Gloves (STR),1,5039@13
+Lesser Essence of Grounding,Gloves (DEX),1,5039@13
+Lesser Essence of Grounding,Gloves (INT),1,5039@13
+Lesser Essence of Grounding,Gloves (STR/DEX),1,5039@13
+Lesser Essence of Grounding,Gloves (STR/INT),1,5039@13
+Lesser Essence of Grounding,Gloves (DEX/INT),1,5039@13
+Lesser Essence of Grounding,Boots (STR),1,5039@13
+Lesser Essence of Grounding,Boots (DEX),1,5039@13
+Lesser Essence of Grounding,Boots (INT),1,5039@13
+Lesser Essence of Grounding,Boots (STR/DEX),1,5039@13
+Lesser Essence of Grounding,Boots (STR/INT),1,5039@13
+Lesser Essence of Grounding,Boots (DEX/INT),1,5039@13
+Lesser Essence of Grounding,Body Armour (STR),1,5039@13
+Lesser Essence of Grounding,Body Armour (DEX),1,5039@13
+Lesser Essence of Grounding,Body Armour (INT),1,5039@13
+Lesser Essence of Grounding,Body Armour (STR/DEX),1,5039@13
+Lesser Essence of Grounding,Body Armour (STR/INT),1,5039@13
+Lesser Essence of Grounding,Body Armour (DEX/INT),1,5039@13
+Lesser Essence of Grounding,Helmet (STR),1,5039@13
+Lesser Essence of Grounding,Helmet (DEX),1,5039@13
+Lesser Essence of Grounding,Helmet (INT),1,5039@13
+Lesser Essence of Grounding,Helmet (STR/DEX),1,5039@13
+Lesser Essence of Grounding,Helmet (STR/INT),1,5039@13
+Lesser Essence of Grounding,Helmet (DEX/INT),1,5039@13
+Lesser Essence of Grounding,Focus,1,5039@13
+Lesser Essence of Haste,Dagger,1,5092@22a
+Lesser Essence of Haste,One Hand Sword,1,5092@22a
+Lesser Essence of Haste,One Hand Axe,1,5092@22a
+Lesser Essence of Haste,One Hand Mace,1,5092@22a
+Lesser Essence of Haste,Bow,1,5092@11
+Lesser Essence of Haste,Two Hand Sword,1,5092@22a
+Lesser Essence of Haste,Two Hand Mace,1,5092@22a
+Lesser Essence of Haste,Two Hand Axe,1,5092@22a
+Lesser Essence of Haste,Warstaff,1,5092@22a
+Lesser Essence of Haste,Spear,1,5092@22a
+Lesser Essence of Haste,Flail,1,5092@22a
+Lesser Essence of Haste,Crossbow,1,5092@11
+Lesser Essence of Haste,Talisman,1,5236@22
+Lesser Essence of Haste,Traps,1,x:base:suffix:#% increased Attack Speed@11
+Lesser Essence of Ice,Dagger,1,5116@8
+Lesser Essence of Ice,One Hand Sword,1,5116@8
+Lesser Essence of Ice,One Hand Axe,1,5116@8
+Lesser Essence of Ice,One Hand Mace,1,5116@8
+Lesser Essence of Ice,Bow,1,5116@8
+Lesser Essence of Ice,Two Hand Sword,1,5116@8a
+Lesser Essence of Ice,Two Hand Mace,1,5116@8a
+Lesser Essence of Ice,Two Hand Axe,1,5116@8a
+Lesser Essence of Ice,Warstaff,1,5116@8a
+Lesser Essence of Ice,Spear,1,5116@8
+Lesser Essence of Ice,Flail,1,5116@8
+Lesser Essence of Ice,Crossbow,1,5116@8a
+Lesser Essence of Ice,Talisman,1,5116@8a
+Lesser Essence of Ice,Traps,1,x:base:prefix:Adds # to # Cold Damage@8
+Lesser Essence of Insulation,Ring,1,5037@12
+Lesser Essence of Insulation,Amulet,1,5037@12
+Lesser Essence of Insulation,Belt,1,5037@12
+Lesser Essence of Insulation,Shield (STR),1,5037@12
+Lesser Essence of Insulation,Shield (DEX),1,5037@12
+Lesser Essence of Insulation,Shield (STR/DEX),1,5037@12
+Lesser Essence of Insulation,Shield (STR/INT),1,5037@12
+Lesser Essence of Insulation,Gloves (STR),1,5037@12
+Lesser Essence of Insulation,Gloves (DEX),1,5037@12
+Lesser Essence of Insulation,Gloves (INT),1,5037@12
+Lesser Essence of Insulation,Gloves (STR/DEX),1,5037@12
+Lesser Essence of Insulation,Gloves (STR/INT),1,5037@12
+Lesser Essence of Insulation,Gloves (DEX/INT),1,5037@12
+Lesser Essence of Insulation,Boots (STR),1,5037@12
+Lesser Essence of Insulation,Boots (DEX),1,5037@12
+Lesser Essence of Insulation,Boots (INT),1,5037@12
+Lesser Essence of Insulation,Boots (STR/DEX),1,5037@12
+Lesser Essence of Insulation,Boots (STR/INT),1,5037@12
+Lesser Essence of Insulation,Boots (DEX/INT),1,5037@12
+Lesser Essence of Insulation,Body Armour (STR),1,5037@12
+Lesser Essence of Insulation,Body Armour (DEX),1,5037@12
+Lesser Essence of Insulation,Body Armour (INT),1,5037@12
+Lesser Essence of Insulation,Body Armour (STR/DEX),1,5037@12
+Lesser Essence of Insulation,Body Armour (STR/INT),1,5037@12
+Lesser Essence of Insulation,Body Armour (DEX/INT),1,5037@12
+Lesser Essence of Insulation,Helmet (STR),1,5037@12
+Lesser Essence of Insulation,Helmet (DEX),1,5037@12
+Lesser Essence of Insulation,Helmet (INT),1,5037@12
+Lesser Essence of Insulation,Helmet (STR/DEX),1,5037@12
+Lesser Essence of Insulation,Helmet (STR/INT),1,5037@12
+Lesser Essence of Insulation,Helmet (DEX/INT),1,5037@12
+Lesser Essence of Insulation,Focus,1,5037@12
+Lesser Essence of Opulence,Ring,1,5057@3
+Lesser Essence of Opulence,Amulet,1,5057@3
+Lesser Essence of Opulence,Gloves (STR),1,5057@3
+Lesser Essence of Opulence,Gloves (DEX),1,5057@3
+Lesser Essence of Opulence,Gloves (INT),1,5057@3
+Lesser Essence of Opulence,Gloves (STR/DEX),1,5057@3
+Lesser Essence of Opulence,Gloves (STR/INT),1,5057@3
+Lesser Essence of Opulence,Gloves (DEX/INT),1,5057@3
+Lesser Essence of Opulence,Boots (STR),1,5057@3
+Lesser Essence of Opulence,Boots (DEX),1,5057@3
+Lesser Essence of Opulence,Boots (INT),1,5057@3
+Lesser Essence of Opulence,Boots (STR/DEX),1,5057@3
+Lesser Essence of Opulence,Boots (STR/INT),1,5057@3
+Lesser Essence of Opulence,Boots (DEX/INT),1,5057@3
+Lesser Essence of Opulence,Helmet (STR),1,5057@3
+Lesser Essence of Opulence,Helmet (DEX),1,5057@3
+Lesser Essence of Opulence,Helmet (INT),1,5057@3
+Lesser Essence of Opulence,Helmet (STR/DEX),1,5057@3
+Lesser Essence of Opulence,Helmet (STR/INT),1,5057@3
+Lesser Essence of Opulence,Helmet (DEX/INT),1,5057@3
+Lesser Essence of Ruin,Ring,1,5041@16
+Lesser Essence of Ruin,Amulet,1,5041@16
+Lesser Essence of Ruin,Belt,1,5041@16
+Lesser Essence of Ruin,Shield (STR),1,5041@16
+Lesser Essence of Ruin,Shield (DEX),1,5041@16
+Lesser Essence of Ruin,Shield (STR/DEX),1,5041@16
+Lesser Essence of Ruin,Shield (STR/INT),1,5041@16
+Lesser Essence of Ruin,Gloves (STR),1,5041@16
+Lesser Essence of Ruin,Gloves (DEX),1,5041@16
+Lesser Essence of Ruin,Gloves (INT),1,5041@16
+Lesser Essence of Ruin,Gloves (STR/DEX),1,5041@16
+Lesser Essence of Ruin,Gloves (STR/INT),1,5041@16
+Lesser Essence of Ruin,Gloves (DEX/INT),1,5041@16
+Lesser Essence of Ruin,Boots (STR),1,5041@16
+Lesser Essence of Ruin,Boots (DEX),1,5041@16
+Lesser Essence of Ruin,Boots (INT),1,5041@16
+Lesser Essence of Ruin,Boots (STR/DEX),1,5041@16
+Lesser Essence of Ruin,Boots (STR/INT),1,5041@16
+Lesser Essence of Ruin,Boots (DEX/INT),1,5041@16
+Lesser Essence of Ruin,Body Armour (STR),1,5041@16
+Lesser Essence of Ruin,Body Armour (DEX),1,5041@16
+Lesser Essence of Ruin,Body Armour (INT),1,5041@16
+Lesser Essence of Ruin,Body Armour (STR/DEX),1,5041@16
+Lesser Essence of Ruin,Body Armour (STR/INT),1,5041@16
+Lesser Essence of Ruin,Body Armour (DEX/INT),1,5041@16
+Lesser Essence of Ruin,Helmet (STR),1,5041@16
+Lesser Essence of Ruin,Helmet (DEX),1,5041@16
+Lesser Essence of Ruin,Helmet (INT),1,5041@16
+Lesser Essence of Ruin,Helmet (STR/DEX),1,5041@16
+Lesser Essence of Ruin,Helmet (STR/INT),1,5041@16
+Lesser Essence of Ruin,Helmet (DEX/INT),1,5041@16
+Lesser Essence of Ruin,Focus,1,5041@16
+Lesser Essence of Seeking,Dagger,1,5125@20
+Lesser Essence of Seeking,One Hand Sword,1,5125@20
+Lesser Essence of Seeking,One Hand Axe,1,5125@20
+Lesser Essence of Seeking,One Hand Mace,1,5125@20
+Lesser Essence of Seeking,Wand,1,5153@21
+Lesser Essence of Seeking,Bow,1,5125@20
+Lesser Essence of Seeking,Staff,1,5715@21
+Lesser Essence of Seeking,Two Hand Sword,1,5125@20
+Lesser Essence of Seeking,Two Hand Mace,1,5125@20
+Lesser Essence of Seeking,Two Hand Axe,1,5125@20
+Lesser Essence of Seeking,Warstaff,1,5125@20
+Lesser Essence of Seeking,Spear,1,5125@20
+Lesser Essence of Seeking,Flail,1,5125@20
+Lesser Essence of Seeking,Chaos Wand,1,5153@21
+Lesser Essence of Seeking,Physical Wand,1,5153@21
+Lesser Essence of Seeking,Fire Wand,1,5153@21
+Lesser Essence of Seeking,Lightning Wand,1,5153@21
+Lesser Essence of Seeking,Ice Wand,1,5153@21
+Lesser Essence of Seeking,Fire Staff,1,5715@21
+Lesser Essence of Seeking,Ice Staff,1,5715@21
+Lesser Essence of Seeking,Lightning Staff,1,5715@21
+Lesser Essence of Seeking,Chaos Staff,1,5715@21
+Lesser Essence of Seeking,Physical Staff,1,5715@21
+Lesser Essence of Seeking,Crossbow,1,5125@20
+Lesser Essence of Seeking,Focus,1,5153@21
+Lesser Essence of Seeking,Talisman,1,5125@20
+Lesser Essence of Seeking,Traps,1,x:base:suffix:#% increased Critical Hit Chance@20
+Lesser Essence of Sorcery,Wand,1,7095@8
+Lesser Essence of Sorcery,Staff,1,7095@8a
+Lesser Essence of Sorcery,Chaos Wand,1,7095@8
+Lesser Essence of Sorcery,Physical Wand,1,7095@8
+Lesser Essence of Sorcery,Fire Wand,1,7095@8
+Lesser Essence of Sorcery,Lightning Wand,1,7095@8
+Lesser Essence of Sorcery,Ice Wand,1,7095@8
+Lesser Essence of Sorcery,Fire Staff,1,7095@8a
+Lesser Essence of Sorcery,Ice Staff,1,7095@8a
+Lesser Essence of Sorcery,Lightning Staff,1,7095@8a
+Lesser Essence of Sorcery,Chaos Staff,1,7095@8a
+Lesser Essence of Sorcery,Physical Staff,1,7095@8a
+Lesser Essence of Sorcery,Focus,1,7095@12
+Lesser Essence of Thawing,Ring,1,5038@14
+Lesser Essence of Thawing,Amulet,1,5038@14
+Lesser Essence of Thawing,Belt,1,5038@14
+Lesser Essence of Thawing,Shield (STR),1,5038@14
+Lesser Essence of Thawing,Shield (DEX),1,5038@14
+Lesser Essence of Thawing,Shield (STR/DEX),1,5038@14
+Lesser Essence of Thawing,Shield (STR/INT),1,5038@14
+Lesser Essence of Thawing,Gloves (STR),1,5038@14
+Lesser Essence of Thawing,Gloves (DEX),1,5038@14
+Lesser Essence of Thawing,Gloves (INT),1,5038@14
+Lesser Essence of Thawing,Gloves (STR/DEX),1,5038@14
+Lesser Essence of Thawing,Gloves (STR/INT),1,5038@14
+Lesser Essence of Thawing,Gloves (DEX/INT),1,5038@14
+Lesser Essence of Thawing,Boots (STR),1,5038@14
+Lesser Essence of Thawing,Boots (DEX),1,5038@14
+Lesser Essence of Thawing,Boots (INT),1,5038@14
+Lesser Essence of Thawing,Boots (STR/DEX),1,5038@14
+Lesser Essence of Thawing,Boots (STR/INT),1,5038@14
+Lesser Essence of Thawing,Boots (DEX/INT),1,5038@14
+Lesser Essence of Thawing,Body Armour (STR),1,5038@14
+Lesser Essence of Thawing,Body Armour (DEX),1,5038@14
+Lesser Essence of Thawing,Body Armour (INT),1,5038@14
+Lesser Essence of Thawing,Body Armour (STR/DEX),1,5038@14
+Lesser Essence of Thawing,Body Armour (STR/INT),1,5038@14
+Lesser Essence of Thawing,Body Armour (DEX/INT),1,5038@14
+Lesser Essence of Thawing,Helmet (STR),1,5038@14
+Lesser Essence of Thawing,Helmet (DEX),1,5038@14
+Lesser Essence of Thawing,Helmet (INT),1,5038@14
+Lesser Essence of Thawing,Helmet (STR/DEX),1,5038@14
+Lesser Essence of Thawing,Helmet (STR/INT),1,5038@14
+Lesser Essence of Thawing,Helmet (DEX/INT),1,5038@14
+Lesser Essence of Thawing,Focus,1,5038@14
+Lesser Essence of the Body,Ring,1,5042@6
+Lesser Essence of the Body,Amulet,1,5042@6
+Lesser Essence of the Body,Belt,1,5042@16
+Lesser Essence of the Body,Shield (STR),1,5042@16
+Lesser Essence of the Body,Shield (DEX),1,5042@16
+Lesser Essence of the Body,Shield (STR/DEX),1,5042@16
+Lesser Essence of the Body,Shield (STR/INT),1,5042@16
+Lesser Essence of the Body,Gloves (STR),1,5042@16
+Lesser Essence of the Body,Gloves (DEX),1,5042@16
+Lesser Essence of the Body,Gloves (INT),1,5042@16
+Lesser Essence of the Body,Gloves (STR/DEX),1,5042@16
+Lesser Essence of the Body,Gloves (STR/INT),1,5042@16
+Lesser Essence of the Body,Gloves (DEX/INT),1,5042@16
+Lesser Essence of the Body,Boots (STR),1,5042@16
+Lesser Essence of the Body,Boots (DEX),1,5042@16
+Lesser Essence of the Body,Boots (INT),1,5042@16
+Lesser Essence of the Body,Boots (STR/DEX),1,5042@16
+Lesser Essence of the Body,Boots (STR/INT),1,5042@16
+Lesser Essence of the Body,Boots (DEX/INT),1,5042@16
+Lesser Essence of the Body,Body Armour (STR),1,5042@16
+Lesser Essence of the Body,Body Armour (DEX),1,5042@16
+Lesser Essence of the Body,Body Armour (INT),1,5042@16
+Lesser Essence of the Body,Body Armour (STR/DEX),1,5042@16
+Lesser Essence of the Body,Body Armour (STR/INT),1,5042@16
+Lesser Essence of the Body,Body Armour (DEX/INT),1,5042@16
+Lesser Essence of the Body,Helmet (STR),1,5042@16
+Lesser Essence of the Body,Helmet (DEX),1,5042@16
+Lesser Essence of the Body,Helmet (INT),1,5042@16
+Lesser Essence of the Body,Helmet (STR/DEX),1,5042@16
+Lesser Essence of the Body,Helmet (STR/INT),1,5042@16
+Lesser Essence of the Body,Helmet (DEX/INT),1,5042@16
+Lesser Essence of the Body,Focus,1,6157@16
+Lesser Essence of the Infinite,Ring,1,5033@11
+Lesser Essence of the Infinite,Ring,1,5034@11
+Lesser Essence of the Infinite,Ring,1,5035@11
+Lesser Essence of the Infinite,Amulet,1,5033@11
+Lesser Essence of the Infinite,Amulet,1,5034@11
+Lesser Essence of the Infinite,Amulet,1,5035@11
+Lesser Essence of the Infinite,Belt,1,5033@11
+Lesser Essence of the Infinite,Quiver,1,5034@11
+Lesser Essence of the Infinite,Shield (STR),1,5033@11
+Lesser Essence of the Infinite,Shield (DEX),1,5034@11
+Lesser Essence of the Infinite,Shield (STR/DEX),1,5033@11
+Lesser Essence of the Infinite,Shield (STR/DEX),1,5034@11
+Lesser Essence of the Infinite,Shield (STR/INT),1,5033@11
+Lesser Essence of the Infinite,Shield (STR/INT),1,5035@11
+Lesser Essence of the Infinite,Dagger,1,5034@11
+Lesser Essence of the Infinite,Dagger,1,5035@11
+Lesser Essence of the Infinite,One Hand Sword,1,5033@11
+Lesser Essence of the Infinite,One Hand Sword,1,5034@11
+Lesser Essence of the Infinite,One Hand Axe,1,5033@11
+Lesser Essence of the Infinite,One Hand Mace,1,5033@11
+Lesser Essence of the Infinite,Sceptre,1,5033@11
+Lesser Essence of the Infinite,Sceptre,1,5035@11
+Lesser Essence of the Infinite,Wand,1,5035@11
+Lesser Essence of the Infinite,Bow,1,5034@11
+Lesser Essence of the Infinite,Staff,1,5035@11
+Lesser Essence of the Infinite,Two Hand Sword,1,5033@11
+Lesser Essence of the Infinite,Two Hand Sword,1,5034@11
+Lesser Essence of the Infinite,Two Hand Mace,1,5033@11
+Lesser Essence of the Infinite,Two Hand Axe,1,5033@11
+Lesser Essence of the Infinite,Warstaff,1,5034@11
+Lesser Essence of the Infinite,Warstaff,1,5035@11
+Lesser Essence of the Infinite,Gloves (STR),1,5033@11
+Lesser Essence of the Infinite,Gloves (STR),1,5034@11
+Lesser Essence of the Infinite,Gloves (DEX),1,5034@11
+Lesser Essence of the Infinite,Gloves (INT),1,5034@11
+Lesser Essence of the Infinite,Gloves (INT),1,5035@11
+Lesser Essence of the Infinite,Gloves (STR/DEX),1,5033@11
+Lesser Essence of the Infinite,Gloves (STR/DEX),1,5034@11
+Lesser Essence of the Infinite,Gloves (STR/INT),1,5033@11
+Lesser Essence of the Infinite,Gloves (STR/INT),1,5034@11
+Lesser Essence of the Infinite,Gloves (STR/INT),1,5035@11
+Lesser Essence of the Infinite,Gloves (DEX/INT),1,5034@11
+Lesser Essence of the Infinite,Gloves (DEX/INT),1,5035@11
+Lesser Essence of the Infinite,Boots (STR),1,5033@11
+Lesser Essence of the Infinite,Boots (DEX),1,5034@11
+Lesser Essence of the Infinite,Boots (INT),1,5035@11
+Lesser Essence of the Infinite,Boots (STR/DEX),1,5033@11
+Lesser Essence of the Infinite,Boots (STR/DEX),1,5034@11
+Lesser Essence of the Infinite,Boots (STR/INT),1,5033@11
+Lesser Essence of the Infinite,Boots (STR/INT),1,5035@11
+Lesser Essence of the Infinite,Boots (DEX/INT),1,5034@11
+Lesser Essence of the Infinite,Boots (DEX/INT),1,5035@11
+Lesser Essence of the Infinite,Body Armour (STR),1,5033@11
+Lesser Essence of the Infinite,Body Armour (DEX),1,5034@11
+Lesser Essence of the Infinite,Body Armour (INT),1,5035@11
+Lesser Essence of the Infinite,Body Armour (STR/DEX),1,5033@11
+Lesser Essence of the Infinite,Body Armour (STR/DEX),1,5034@11
+Lesser Essence of the Infinite,Body Armour (STR/INT),1,5033@11
+Lesser Essence of the Infinite,Body Armour (STR/INT),1,5035@11
+Lesser Essence of the Infinite,Body Armour (DEX/INT),1,5034@11
+Lesser Essence of the Infinite,Body Armour (DEX/INT),1,5035@11
+Lesser Essence of the Infinite,Helmet (STR),1,5033@11
+Lesser Essence of the Infinite,Helmet (STR),1,5035@11
+Lesser Essence of the Infinite,Helmet (DEX),1,5034@11
+Lesser Essence of the Infinite,Helmet (DEX),1,5035@11
+Lesser Essence of the Infinite,Helmet (INT),1,5035@11
+Lesser Essence of the Infinite,Helmet (STR/DEX),1,5033@11
+Lesser Essence of the Infinite,Helmet (STR/DEX),1,5034@11
+Lesser Essence of the Infinite,Helmet (STR/DEX),1,5035@11
+Lesser Essence of the Infinite,Helmet (STR/INT),1,5033@11
+Lesser Essence of the Infinite,Helmet (STR/INT),1,5035@11
+Lesser Essence of the Infinite,Helmet (DEX/INT),1,5034@11
+Lesser Essence of the Infinite,Helmet (DEX/INT),1,5035@11
+Lesser Essence of the Infinite,Spear,1,5033@11
+Lesser Essence of the Infinite,Spear,1,5034@11
+Lesser Essence of the Infinite,Flail,1,5033@11
+Lesser Essence of the Infinite,Flail,1,5035@11
+Lesser Essence of the Infinite,Chaos Wand,1,5035@11
+Lesser Essence of the Infinite,Physical Wand,1,5035@11
+Lesser Essence of the Infinite,Fire Wand,1,5035@11
+Lesser Essence of the Infinite,Lightning Wand,1,5035@11
+Lesser Essence of the Infinite,Ice Wand,1,5035@11
+Lesser Essence of the Infinite,Fire Staff,1,5035@11
+Lesser Essence of the Infinite,Ice Staff,1,5035@11
+Lesser Essence of the Infinite,Lightning Staff,1,5035@11
+Lesser Essence of the Infinite,Chaos Staff,1,5035@11
+Lesser Essence of the Infinite,Physical Staff,1,5035@11
+Lesser Essence of the Infinite,Crossbow,1,5033@11
+Lesser Essence of the Infinite,Crossbow,1,5034@11
+Lesser Essence of the Infinite,Focus,1,5035@11
+Lesser Essence of the Infinite,Talisman,1,5033@11
+Lesser Essence of the Infinite,Talisman,1,5035@11
+Lesser Essence of the Mind,Ring,1,5043@16
+Lesser Essence of the Mind,Amulet,1,5043@16
+Lesser Essence of the Mind,Belt,1,5043@16
+Lesser Essence of the Mind,Gloves (STR),1,5043@16
+Lesser Essence of the Mind,Gloves (DEX),1,5043@16
+Lesser Essence of the Mind,Gloves (INT),1,5043@16
+Lesser Essence of the Mind,Gloves (STR/DEX),1,5043@16
+Lesser Essence of the Mind,Gloves (STR/INT),1,5043@16
+Lesser Essence of the Mind,Gloves (DEX/INT),1,5043@16
+Lesser Essence of the Mind,Boots (STR),1,5043@16
+Lesser Essence of the Mind,Boots (DEX),1,5043@16
+Lesser Essence of the Mind,Boots (INT),1,5043@16
+Lesser Essence of the Mind,Boots (STR/DEX),1,5043@16
+Lesser Essence of the Mind,Boots (STR/INT),1,5043@16
+Lesser Essence of the Mind,Boots (DEX/INT),1,5043@16
+Lesser Essence of the Mind,Helmet (STR),1,5043@16
+Lesser Essence of the Mind,Helmet (DEX),1,5043@16
+Lesser Essence of the Mind,Helmet (INT),1,5043@16
+Lesser Essence of the Mind,Helmet (STR/DEX),1,5043@16
+Lesser Essence of the Mind,Helmet (STR/INT),1,5043@16
+Lesser Essence of the Mind,Helmet (DEX/INT),1,5043@16
+Mystic Alloy,Quiver,1,7056@45
+Mystic Alloy,Sceptre,1,7057@45
+Mystic Alloy,Wand,1,7057@45
+Mystic Alloy,Staff,1,7057@45
+Mystic Alloy,Gloves (STR),1,7054@45
+Mystic Alloy,Gloves (DEX),1,7054@45
+Mystic Alloy,Gloves (INT),1,7054@45
+Mystic Alloy,Gloves (STR/DEX),1,7054@45
+Mystic Alloy,Gloves (STR/INT),1,7054@45
+Mystic Alloy,Gloves (DEX/INT),1,7054@45
+Mystic Alloy,Boots (STR),1,7055@45
+Mystic Alloy,Boots (DEX),1,7055@45
+Mystic Alloy,Boots (INT),1,7055@45
+Mystic Alloy,Boots (STR/DEX),1,7055@45
+Mystic Alloy,Boots (STR/INT),1,7055@45
+Mystic Alloy,Boots (DEX/INT),1,7055@45
+Mystic Alloy,Helmet (STR),1,7053@45
+Mystic Alloy,Helmet (DEX),1,7053@45
+Mystic Alloy,Helmet (INT),1,7053@45
+Mystic Alloy,Helmet (STR/DEX),1,7053@45
+Mystic Alloy,Helmet (STR/INT),1,7053@45
+Mystic Alloy,Helmet (DEX/INT),1,7053@45
+Mystic Alloy,Chaos Wand,1,7057@45
+Mystic Alloy,Physical Wand,1,7057@45
+Mystic Alloy,Fire Wand,1,7057@45
+Mystic Alloy,Lightning Wand,1,7057@45
+Mystic Alloy,Ice Wand,1,7057@45
+Mystic Alloy,Fire Staff,1,7057@45
+Mystic Alloy,Ice Staff,1,7057@45
+Mystic Alloy,Lightning Staff,1,7057@45
+Mystic Alloy,Chaos Staff,1,7057@45
+Mystic Alloy,Physical Staff,1,7057@45
+Perfect Essence of Abrasion,Dagger,1,5701@72
+Perfect Essence of Abrasion,One Hand Sword,1,5701@72
+Perfect Essence of Abrasion,One Hand Axe,1,5701@72
+Perfect Essence of Abrasion,One Hand Mace,1,5701@72
+Perfect Essence of Abrasion,Bow,1,5701@72
+Perfect Essence of Abrasion,Two Hand Sword,1,5701@72a
+Perfect Essence of Abrasion,Two Hand Mace,1,5701@72a
+Perfect Essence of Abrasion,Two Hand Axe,1,5701@72a
+Perfect Essence of Abrasion,Warstaff,1,5701@72a
+Perfect Essence of Abrasion,Spear,1,5701@72
+Perfect Essence of Abrasion,Flail,1,5701@72
+Perfect Essence of Abrasion,Crossbow,1,5701@72a
+Perfect Essence of Abrasion,Talisman,1,5701@72a
+Perfect Essence of Abrasion,Traps,1,x:prefix:Gain (25—33)% of Damage as Extra Physical Damage@72
+Perfect Essence of Alacrity,Wand,1,5720@72
+Perfect Essence of Alacrity,Staff,1,5720@72a
+Perfect Essence of Alacrity,Chaos Wand,1,5720@72
+Perfect Essence of Alacrity,Physical Wand,1,5720@72
+Perfect Essence of Alacrity,Fire Wand,1,5720@72
+Perfect Essence of Alacrity,Lightning Wand,1,5720@72
+Perfect Essence of Alacrity,Ice Wand,1,5720@72
+Perfect Essence of Alacrity,Fire Staff,1,5720@72a
+Perfect Essence of Alacrity,Ice Staff,1,5720@72a
+Perfect Essence of Alacrity,Lightning Staff,1,5720@72a
+Perfect Essence of Alacrity,Chaos Staff,1,5720@72a
+Perfect Essence of Alacrity,Physical Staff,1,5720@72a
+Perfect Essence of Alacrity,Focus,1,5720@72
+Perfect Essence of Battle,Dagger,1,5706@72
+Perfect Essence of Battle,One Hand Sword,1,5706@72
+Perfect Essence of Battle,One Hand Axe,1,5706@72
+Perfect Essence of Battle,One Hand Mace,1,5706@72
+Perfect Essence of Battle,Bow,1,5706@72
+Perfect Essence of Battle,Two Hand Sword,1,5706@72a
+Perfect Essence of Battle,Two Hand Mace,1,5706@72a
+Perfect Essence of Battle,Two Hand Axe,1,5706@72a
+Perfect Essence of Battle,Warstaff,1,5706@72a
+Perfect Essence of Battle,Spear,1,5706@72
+Perfect Essence of Battle,Flail,1,5706@72
+Perfect Essence of Battle,Crossbow,1,5706@72a
+Perfect Essence of Battle,Talisman,1,5706@72a
+Perfect Essence of Battle,Traps,1,x:suffix:+3 to Level of all Attack Skills@72
+Perfect Essence of Command,Sceptre,1,5722@72
+Perfect Essence of Electricity,Dagger,1,5704@72
+Perfect Essence of Electricity,One Hand Sword,1,5704@72
+Perfect Essence of Electricity,One Hand Axe,1,5704@72
+Perfect Essence of Electricity,One Hand Mace,1,5704@72
+Perfect Essence of Electricity,Bow,1,5704@72
+Perfect Essence of Electricity,Two Hand Sword,1,5704@72a
+Perfect Essence of Electricity,Two Hand Mace,1,5704@72a
+Perfect Essence of Electricity,Two Hand Axe,1,5704@72a
+Perfect Essence of Electricity,Warstaff,1,5704@72a
+Perfect Essence of Electricity,Spear,1,5704@72
+Perfect Essence of Electricity,Flail,1,5704@72
+Perfect Essence of Electricity,Crossbow,1,5704@72a
+Perfect Essence of Electricity,Talisman,1,5704@72a
+Perfect Essence of Electricity,Traps,1,x:prefix:Gain (25—33)% of Damage as Extra Lightning Damage@72
+Perfect Essence of Enhancement,Amulet,1,5700@72
+Perfect Essence of Flames,Dagger,1,5702@72
+Perfect Essence of Flames,One Hand Sword,1,5702@72
+Perfect Essence of Flames,One Hand Axe,1,5702@72
+Perfect Essence of Flames,One Hand Mace,1,5702@72
+Perfect Essence of Flames,Bow,1,5702@72
+Perfect Essence of Flames,Two Hand Sword,1,5702@72a
+Perfect Essence of Flames,Two Hand Mace,1,5702@72a
+Perfect Essence of Flames,Two Hand Axe,1,5702@72a
+Perfect Essence of Flames,Warstaff,1,5702@72a
+Perfect Essence of Flames,Spear,1,5702@72
+Perfect Essence of Flames,Flail,1,5702@72
+Perfect Essence of Flames,Crossbow,1,5702@72a
+Perfect Essence of Flames,Talisman,1,5702@72a
+Perfect Essence of Flames,Traps,1,x:prefix:Gain (25—33)% of Damage as Extra Fire Damage@72
+Perfect Essence of Grounding,Gloves (STR),1,5719@72
+Perfect Essence of Grounding,Gloves (DEX),1,5719@72
+Perfect Essence of Grounding,Gloves (INT),1,5719@72
+Perfect Essence of Grounding,Gloves (STR/DEX),1,5719@72
+Perfect Essence of Grounding,Gloves (STR/INT),1,5719@72
+Perfect Essence of Grounding,Gloves (DEX/INT),1,5719@72
+Perfect Essence of Haste,Dagger,1,5708@72
+Perfect Essence of Haste,One Hand Sword,1,5708@72
+Perfect Essence of Haste,One Hand Axe,1,5708@72
+Perfect Essence of Haste,One Hand Mace,1,5708@72
+Perfect Essence of Haste,Bow,1,5708@72
+Perfect Essence of Haste,Two Hand Sword,1,5708@72
+Perfect Essence of Haste,Two Hand Mace,1,5708@72
+Perfect Essence of Haste,Two Hand Axe,1,5708@72
+Perfect Essence of Haste,Warstaff,1,5708@72
+Perfect Essence of Haste,Spear,1,5708@72
+Perfect Essence of Haste,Flail,1,5708@72
+Perfect Essence of Haste,Crossbow,1,5708@72
+Perfect Essence of Haste,Talisman,1,5708@72
+Perfect Essence of Haste,Traps,1,x:suffix:(20—25)% chance to gain Onslaught on Killing Hits with this Weapon@72
+Perfect Essence of Ice,Dagger,1,5703@72
+Perfect Essence of Ice,One Hand Sword,1,5703@72
+Perfect Essence of Ice,One Hand Axe,1,5703@72
+Perfect Essence of Ice,One Hand Mace,1,5703@72
+Perfect Essence of Ice,Bow,1,5703@72
+Perfect Essence of Ice,Two Hand Sword,1,5703@72a
+Perfect Essence of Ice,Two Hand Mace,1,5703@72a
+Perfect Essence of Ice,Two Hand Axe,1,5703@72a
+Perfect Essence of Ice,Warstaff,1,5703@72a
+Perfect Essence of Ice,Spear,1,5703@72
+Perfect Essence of Ice,Flail,1,5703@72
+Perfect Essence of Ice,Crossbow,1,5703@72a
+Perfect Essence of Ice,Talisman,1,5703@72a
+Perfect Essence of Ice,Traps,1,x:prefix:Gain (25—33)% of Damage as Extra Cold Damage@72
+Perfect Essence of Insulation,Belt,1,5717@72
+Perfect Essence of Opulence,Gloves (STR),1,5721@72
+Perfect Essence of Opulence,Gloves (DEX),1,5721@72
+Perfect Essence of Opulence,Gloves (INT),1,5721@72
+Perfect Essence of Opulence,Gloves (STR/DEX),1,5721@72
+Perfect Essence of Opulence,Gloves (STR/INT),1,5721@72
+Perfect Essence of Opulence,Gloves (DEX/INT),1,5721@72
+Perfect Essence of Ruin,Body Armour (STR),1,5705@72
+Perfect Essence of Ruin,Body Armour (DEX),1,5705@72
+Perfect Essence of Ruin,Body Armour (INT),1,5705@72
+Perfect Essence of Ruin,Body Armour (STR/DEX),1,5705@72
+Perfect Essence of Ruin,Body Armour (STR/INT),1,5705@72
+Perfect Essence of Ruin,Body Armour (DEX/INT),1,5705@72
+Perfect Essence of Seeking,Body Armour (STR),1,5716@72
+Perfect Essence of Seeking,Body Armour (DEX),1,5716@72
+Perfect Essence of Seeking,Body Armour (INT),1,5716@72
+Perfect Essence of Seeking,Body Armour (STR/DEX),1,5716@72
+Perfect Essence of Seeking,Body Armour (STR/INT),1,5716@72
+Perfect Essence of Seeking,Body Armour (DEX/INT),1,5716@72
+Perfect Essence of Sorcery,Wand,1,5707@72
+Perfect Essence of Sorcery,Staff,1,5707@72a
+Perfect Essence of Sorcery,Chaos Wand,1,5707@72
+Perfect Essence of Sorcery,Physical Wand,1,5707@72
+Perfect Essence of Sorcery,Fire Wand,1,5707@72
+Perfect Essence of Sorcery,Lightning Wand,1,5707@72
+Perfect Essence of Sorcery,Ice Wand,1,5707@72
+Perfect Essence of Sorcery,Fire Staff,1,5707@72a
+Perfect Essence of Sorcery,Ice Staff,1,5707@72a
+Perfect Essence of Sorcery,Lightning Staff,1,5707@72a
+Perfect Essence of Sorcery,Chaos Staff,1,5707@72a
+Perfect Essence of Sorcery,Physical Staff,1,5707@72a
+Perfect Essence of Thawing,Helmet (STR),1,5718@72
+Perfect Essence of Thawing,Helmet (DEX),1,5718@72
+Perfect Essence of Thawing,Helmet (INT),1,5718@72
+Perfect Essence of Thawing,Helmet (STR/DEX),1,5718@72
+Perfect Essence of Thawing,Helmet (STR/INT),1,5718@72
+Perfect Essence of Thawing,Helmet (DEX/INT),1,5718@72
+Perfect Essence of the Body,Body Armour (STR),1,5698@72
+Perfect Essence of the Body,Body Armour (DEX),1,5698@72
+Perfect Essence of the Body,Body Armour (INT),1,5698@72
+Perfect Essence of the Body,Body Armour (STR/DEX),1,5698@72
+Perfect Essence of the Body,Body Armour (STR/INT),1,5698@72
+Perfect Essence of the Body,Body Armour (DEX/INT),1,5698@72
+Perfect Essence of the Infinite,Amulet,1,5709@72
+Perfect Essence of the Infinite,Amulet,1,5710@72
+Perfect Essence of the Infinite,Amulet,1,5711@72
+Perfect Essence of the Mind,Ring,1,5699@72
+Prismatic Alloy,Dagger,1,7050@45
+Prismatic Alloy,One Hand Sword,1,7050@45
+Prismatic Alloy,One Hand Axe,1,7050@45
+Prismatic Alloy,One Hand Mace,1,7050@45
+Prismatic Alloy,Sceptre,1,7052@45
+Prismatic Alloy,Wand,1,7051@45
+Prismatic Alloy,Bow,1,7050@45
+Prismatic Alloy,Staff,1,7051@45
+Prismatic Alloy,Two Hand Sword,1,7050@45
+Prismatic Alloy,Two Hand Mace,1,7050@45
+Prismatic Alloy,Two Hand Axe,1,7050@45
+Prismatic Alloy,Warstaff,1,7050@45
+Prismatic Alloy,Gloves (STR),1,7049@45
+Prismatic Alloy,Gloves (DEX),1,7049@45
+Prismatic Alloy,Gloves (INT),1,7049@45
+Prismatic Alloy,Gloves (STR/DEX),1,7049@45
+Prismatic Alloy,Gloves (STR/INT),1,7049@45
+Prismatic Alloy,Gloves (DEX/INT),1,7049@45
+Prismatic Alloy,Spear,1,7050@45
+Prismatic Alloy,Flail,1,7050@45
+Prismatic Alloy,Chaos Wand,1,7051@45
+Prismatic Alloy,Physical Wand,1,7051@45
+Prismatic Alloy,Fire Wand,1,7051@45
+Prismatic Alloy,Lightning Wand,1,7051@45
+Prismatic Alloy,Ice Wand,1,7051@45
+Prismatic Alloy,Fire Staff,1,7051@45
+Prismatic Alloy,Ice Staff,1,7051@45
+Prismatic Alloy,Lightning Staff,1,7051@45
+Prismatic Alloy,Chaos Staff,1,7051@45
+Prismatic Alloy,Physical Staff,1,7051@45
+Prismatic Alloy,Crossbow,1,7050@45
+Prismatic Alloy,Focus,1,7051@45
+Prismatic Alloy,Talisman,1,7050@45
+Prismatic Alloy,Traps,1,x:suffix:(20—30)% increased Magnitude of Ailments you inflict@45
+Protective Alloy,Belt,1,7035@25
+Protective Alloy,Shield (STR),1,7037@13
+Protective Alloy,Shield (DEX),1,7037@13
+Protective Alloy,Shield (STR/DEX),1,7037@13
+Protective Alloy,Shield (STR/INT),1,7037@13
+Protective Alloy,Dagger,1,7036@25
+Protective Alloy,One Hand Sword,1,7036@25
+Protective Alloy,One Hand Axe,1,7036@25
+Protective Alloy,One Hand Mace,1,7036@25
+Protective Alloy,Sceptre,1,7036@25
+Protective Alloy,Wand,1,7036@25
+Protective Alloy,Bow,1,7036@25
+Protective Alloy,Staff,1,7036@25
+Protective Alloy,Two Hand Sword,1,7036@25
+Protective Alloy,Two Hand Mace,1,7036@25
+Protective Alloy,Two Hand Axe,1,7036@25
+Protective Alloy,Warstaff,1,7036@25
+Protective Alloy,Spear,1,7036@25
+Protective Alloy,Flail,1,7036@25
+Protective Alloy,Chaos Wand,1,7036@25
+Protective Alloy,Physical Wand,1,7036@25
+Protective Alloy,Fire Wand,1,7036@25
+Protective Alloy,Lightning Wand,1,7036@25
+Protective Alloy,Ice Wand,1,7036@25
+Protective Alloy,Fire Staff,1,7036@25
+Protective Alloy,Ice Staff,1,7036@25
+Protective Alloy,Lightning Staff,1,7036@25
+Protective Alloy,Chaos Staff,1,7036@25
+Protective Alloy,Physical Staff,1,7036@25
+Protective Alloy,Crossbow,1,7036@25
+Protective Alloy,Talisman,1,7036@25
+Protective Alloy,Traps,1,x:suffix:+(51—74) to maximum Runic Ward@25
+Runic Alloy,Ring,1,7029@13
+Runic Alloy,Amulet,1,7030@13
+Runic Alloy,Belt,1,7031@13
+Sovereign Alloy,Ring,1,7060@65
+Sovereign Alloy,Amulet,1,7060@65
+Sovereign Alloy,Belt,1,7060@65
+Sovereign Alloy,Shield (STR),1,7059@25
+Sovereign Alloy,Shield (DEX),1,7059@25
+Sovereign Alloy,Shield (STR/DEX),1,7059@25
+Sovereign Alloy,Shield (STR/INT),1,7059@25
+Sovereign Alloy,Dagger,1,7058@65
+Sovereign Alloy,One Hand Sword,1,7058@65
+Sovereign Alloy,One Hand Axe,1,7058@65
+Sovereign Alloy,One Hand Mace,1,7058@65
+Sovereign Alloy,Sceptre,1,7058@65
+Sovereign Alloy,Wand,1,7058@65
+Sovereign Alloy,Bow,1,7058@65
+Sovereign Alloy,Staff,1,7058@65
+Sovereign Alloy,Two Hand Sword,1,7058@65
+Sovereign Alloy,Two Hand Mace,1,7058@65
+Sovereign Alloy,Two Hand Axe,1,7058@65
+Sovereign Alloy,Warstaff,1,7058@65
+Sovereign Alloy,Gloves (STR),1,7059@25
+Sovereign Alloy,Gloves (DEX),1,7059@25
+Sovereign Alloy,Gloves (INT),1,7059@25
+Sovereign Alloy,Gloves (STR/DEX),1,7059@25
+Sovereign Alloy,Gloves (STR/INT),1,7059@25
+Sovereign Alloy,Gloves (DEX/INT),1,7059@25
+Sovereign Alloy,Boots (STR),1,7059@25
+Sovereign Alloy,Boots (DEX),1,7059@25
+Sovereign Alloy,Boots (INT),1,7059@25
+Sovereign Alloy,Boots (STR/DEX),1,7059@25
+Sovereign Alloy,Boots (STR/INT),1,7059@25
+Sovereign Alloy,Boots (DEX/INT),1,7059@25
+Sovereign Alloy,Body Armour (STR),1,7059@25
+Sovereign Alloy,Body Armour (DEX),1,7059@25
+Sovereign Alloy,Body Armour (INT),1,7059@25
+Sovereign Alloy,Body Armour (STR/DEX),1,7059@25
+Sovereign Alloy,Body Armour (STR/INT),1,7059@25
+Sovereign Alloy,Body Armour (DEX/INT),1,7059@25
+Sovereign Alloy,Helmet (STR),1,7059@25
+Sovereign Alloy,Helmet (DEX),1,7059@25
+Sovereign Alloy,Helmet (INT),1,7059@25
+Sovereign Alloy,Helmet (STR/DEX),1,7059@25
+Sovereign Alloy,Helmet (STR/INT),1,7059@25
+Sovereign Alloy,Helmet (DEX/INT),1,7059@25
+Sovereign Alloy,Spear,1,7058@65
+Sovereign Alloy,Flail,1,7058@65
+Sovereign Alloy,Chaos Wand,1,7058@65
+Sovereign Alloy,Physical Wand,1,7058@65
+Sovereign Alloy,Fire Wand,1,7058@65
+Sovereign Alloy,Lightning Wand,1,7058@65
+Sovereign Alloy,Ice Wand,1,7058@65
+Sovereign Alloy,Fire Staff,1,7058@65
+Sovereign Alloy,Ice Staff,1,7058@65
+Sovereign Alloy,Lightning Staff,1,7058@65
+Sovereign Alloy,Chaos Staff,1,7058@65
+Sovereign Alloy,Physical Staff,1,7058@65
+Sovereign Alloy,Crossbow,1,7058@65
+Sovereign Alloy,Focus,1,7059@25
+Sovereign Alloy,Talisman,1,7058@65
+Sovereign Alloy,Traps,1,x:suffix:(20—30)% increased effect of Socketed Augment Items@65
+Swift Alloy,Ring,1,5697@45
+Swift Alloy,Belt,1,7043@45
+Swift Alloy,Shield (STR),1,7044@45
+Swift Alloy,Shield (DEX),1,7044@45
+Swift Alloy,Shield (STR/DEX),1,7044@45
+Swift Alloy,Shield (STR/INT),1,7044@45
+Swift Alloy,Gloves (STR),1,7042@45
+Swift Alloy,Gloves (DEX),1,7042@45
+Swift Alloy,Gloves (INT),1,7042@45
+Swift Alloy,Gloves (STR/DEX),1,7042@45
+Swift Alloy,Gloves (STR/INT),1,7042@45
+Swift Alloy,Gloves (DEX/INT),1,7042@45
+Swift Alloy,Focus,1,7044@45
+The Runebinder's Alloy,Sceptre,1,7067@65
+The Runebinder's Alloy,Wand,1,7066@65
+The Runebinder's Alloy,Bow,1,7069@65
+The Runebinder's Alloy,Staff,1,7065@65
+The Runebinder's Alloy,Chaos Wand,1,7066@65
+The Runebinder's Alloy,Physical Wand,1,7066@65
+The Runebinder's Alloy,Fire Wand,1,7066@65
+The Runebinder's Alloy,Lightning Wand,1,7066@65
+The Runebinder's Alloy,Ice Wand,1,7066@65
+The Runebinder's Alloy,Fire Staff,1,7065@65
+The Runebinder's Alloy,Ice Staff,1,7065@65
+The Runebinder's Alloy,Lightning Staff,1,7065@65
+The Runebinder's Alloy,Chaos Staff,1,7065@65
+The Runebinder's Alloy,Physical Staff,1,7065@65
+The Runebinder's Alloy,Crossbow,1,7068@65
+The Runefather's Alloy,One Hand Mace,1,7070@65
+The Runefather's Alloy,Two Hand Mace,1,7070@65
+The Runefather's Alloy,Warstaff,1,7071@65
+The Runefather's Alloy,Spear,1,7072@65
+The Runefather's Alloy,Talisman,1,7073@65
+Transcendent Alloy,Dagger,1,7064@65
+Transcendent Alloy,One Hand Sword,1,7064@65
+Transcendent Alloy,One Hand Axe,1,7064@65
+Transcendent Alloy,One Hand Mace,1,7064@65
+Transcendent Alloy,Wand,1,7063@65
+Transcendent Alloy,Bow,1,7064@65
+Transcendent Alloy,Staff,1,7063@65
+Transcendent Alloy,Two Hand Sword,1,7064@65
+Transcendent Alloy,Two Hand Mace,1,7064@65
+Transcendent Alloy,Two Hand Axe,1,7064@65
+Transcendent Alloy,Warstaff,1,7064@65
+Transcendent Alloy,Spear,1,7064@65
+Transcendent Alloy,Flail,1,7064@65
+Transcendent Alloy,Chaos Wand,1,7063@65
+Transcendent Alloy,Physical Wand,1,7063@65
+Transcendent Alloy,Fire Wand,1,7063@65
+Transcendent Alloy,Lightning Wand,1,7063@65
+Transcendent Alloy,Ice Wand,1,7063@65
+Transcendent Alloy,Fire Staff,1,7063@65
+Transcendent Alloy,Ice Staff,1,7063@65
+Transcendent Alloy,Lightning Staff,1,7063@65
+Transcendent Alloy,Chaos Staff,1,7063@65
+Transcendent Alloy,Physical Staff,1,7063@65
+Transcendent Alloy,Crossbow,1,7064@65
+Transcendent Alloy,Focus,1,7063@65
+Transcendent Alloy,Talisman,1,7064@65
+Transcendent Alloy,Traps,1,"x:suffix:(15—20)% increased Physical Damage, +(7—10) to all Attributes@65"
+Bloodbound Essence,Claw,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Dagger,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,One Hand Sword,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,One Hand Axe,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,One Hand Mace,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Spear,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Flail,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Bow,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Two Hand Sword,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Two Hand Axe,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Two Hand Mace,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Warstaff,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Crossbow,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Talisman,1,x:suffix:Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt@50
+Bloodbound Essence,Traps,1,"x:suffix:Critical Hits with this weapon inflicts Corrupted Blood on, Hit equal to (21—27)% of Damage Dealt@63"
+Essence of the Sanguar,Wand,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Chaos Wand,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Physical Wand,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Fire Wand,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Lightning Wand,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Ice Wand,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Staff,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Fire Staff,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Ice Staff,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Lightning Staff,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Chaos Staff,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Essence of the Sanguar,Physical Staff,1,x:suffix:Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt@50
+Diluted Liquid Ire,Ruby,1,x:prefix:(12—18)% increased Armour@1
+Diluted Liquid Guilt,Ruby,1,x:prefix:(8—12)% increased Fire Damage@1
+Diluted Liquid Greed,Ruby,1,x:prefix:(8—12)% increased Global Physical Damage@1
+Liquid Paranoia,Ruby,1,x:prefix:(8—12)% increased Attack Damage@1
+Liquid Envy,Ruby,1,x:suffix:(4—6)% of Skill Mana Costs Converted to Life Costs@1
+Liquid Disgust,Ruby,1,x:suffix:(6—9)% increased Life Regeneration rate@1
+Liquid Despair,Ruby,1,x:suffix:Gain 1 Rage on Melee Hit@1
+Concentrated Liquid Fear,Ruby,1,x:suffix:(12—18)% increased Critical Damage Bonus@1
+Concentrated Liquid Suffering,Ruby,1,x:prefix:+(1—2) to Maximum Rage@1
+Concentrated Liquid Isolation,Ruby,1,x:suffix:+1% to Maximum Fire Resistance@1
+Potent Liquid Melancholy,Ruby,1,x:suffix:Debilitate Enemies on Hit while you have an Emerald and a Sapphire socketed in your tree@1
+Potent Liquid Ferocity,Ruby,1,x:prefix:(40—60)% increased Effect of Suffixes@1
+Potent Liquid Ferocity,Ruby,1,x:suffix:(40—60)% increased Effect of Prefixes@1
+Potent Liquid Contempt,Ruby,1,x:prefix:+1 Suffix Modifier allowed@1
+Potent Liquid Contempt,Ruby,1,x:suffix:+1 Prefix Modifier allowed@1
+Diluted Liquid Ire,Emerald,1,x:prefix:(12—18)% increased Evasion Rating@1
+Diluted Liquid Guilt,Emerald,1,x:prefix:(8—12)% increased Lightning Damage@1
+Diluted Liquid Greed,Emerald,1,x:prefix:(8—12)% increased Elemental Damage@1
+Liquid Paranoia,Emerald,1,x:suffix:(2—4)% increased Attack Speed@1
+Liquid Envy,Emerald,1,x:suffix:(3—5)% increased Cooldown Recovery Rate@1
+Liquid Disgust,Emerald,1,x:suffix:Recover (1—2)% of maximum Life on Kill@1
+Liquid Despair,Emerald,1,x:prefix:(8—12)% increased Magnitude of Ailments you inflict@1
+Concentrated Liquid Fear,Emerald,1,x:suffix:(12—18)% increased Critical Damage Bonus@1
+Concentrated Liquid Suffering,Emerald,1,x:suffix:(1—2)% increased Movement Speed@1
+Concentrated Liquid Isolation,Emerald,1,x:suffix:+1% to Maximum Lightning Resistance@1
+Potent Liquid Melancholy,Emerald,1,x:suffix:Blind Enemies on Hit while you have a Ruby and a Sapphire socketed in your tree@1
+Potent Liquid Ferocity,Emerald,1,x:prefix:(40—60)% increased Effect of Suffixes@1
+Potent Liquid Ferocity,Emerald,1,x:suffix:(40—60)% increased Effect of Prefixes@1
+Potent Liquid Contempt,Emerald,1,x:prefix:+1 Suffix Modifier allowed@1
+Potent Liquid Contempt,Emerald,1,x:suffix:+1 Prefix Modifier allowed@1
+Diluted Liquid Ire,Sapphire,1,x:prefix:(12—18)% increased maximum Energy Shield@1
+Diluted Liquid Guilt,Sapphire,1,x:prefix:(8—12)% increased Cold Damage@1
+Diluted Liquid Greed,Sapphire,1,x:prefix:(8—12)% increased Chaos Damage@1
+Liquid Paranoia,Sapphire,1,x:suffix:(2—4)% increased Cast Speed@1
+Liquid Envy,Sapphire,1,x:prefix:(8—12)% increased Spell Damage@1
+Liquid Disgust,Sapphire,1,x:suffix:Recover (1—2)% of maximum Mana on Kill@1
+Liquid Despair,Sapphire,1,x:suffix:(6—9)% increased Skill Effect Duration@1
+Concentrated Liquid Fear,Sapphire,1,x:suffix:(12—18)% increased Critical Damage Bonus@1
+Concentrated Liquid Suffering,Sapphire,1,x:prefix:(4—6)% increased Area of Effect@1
+Concentrated Liquid Isolation,Sapphire,1,x:suffix:+1% to Maximum Cold Resistance@1
+Potent Liquid Melancholy,Sapphire,1,x:suffix:Inflict Elemental Exposure on Hit while you have a Ruby and an Emerald socketed in your tree@1
+Potent Liquid Ferocity,Sapphire,1,x:prefix:(40—60)% increased Effect of Suffixes@1
+Potent Liquid Ferocity,Sapphire,1,x:suffix:(40—60)% increased Effect of Prefixes@1
+Potent Liquid Contempt,Sapphire,1,x:prefix:+1 Suffix Modifier allowed@1
+Potent Liquid Contempt,Sapphire,1,x:suffix:+1 Prefix Modifier allowed@1
+Concentrated Liquid Isolation,Diamond,1,x:suffix:+1% to Maximum Chaos Resistance@1
+Potent Liquid Ferocity,Diamond,1,x:prefix:(40—60)% increased Effect of Suffixes@1
+Potent Liquid Ferocity,Diamond,1,x:suffix:(40—60)% increased Effect of Prefixes@1
+Potent Liquid Contempt,Diamond,1,x:prefix:+1 Suffix Modifier allowed@1
+Potent Liquid Contempt,Diamond,1,x:suffix:+1 Prefix Modifier allowed@1
+Ancient Diluted Liquid Ire,Time-Lost Ruby,1,x:prefix:Small Passive Skills in Radius also grant (2—3)% increased Armour@1
+Ancient Diluted Liquid Guilt,Time-Lost Ruby,1,x:prefix:Small Passive Skills in Radius also grant (1—2)% increased Fire Damage@1
+Ancient Diluted Liquid Greed,Time-Lost Ruby,1,x:prefix:Small Passive Skills in Radius also grant (1—2)% increased Global Physical Damage@1
+Ancient Liquid Paranoia,Time-Lost Ruby,1,x:prefix:Small Passive Skills in Radius also grant (1—2)% increased Attack Damage@1
+Ancient Liquid Envy,Time-Lost Ruby,1,x:suffix:Notable Passive Skills in Radius also grant (2—3)% of Skill Mana Costs Converted to Life Costs@1
+Ancient Liquid Disgust,Time-Lost Ruby,1,x:suffix:Notable Passive Skills in Radius also grant (3—5)% increased Life Regeneration rate@1
+Ancient Liquid Despair,Time-Lost Ruby,1,x:suffix:Notable Passive Skills in Radius also grant Gain 1 Rage on Melee Hit@1
+Ancient Concentrated Liquid Fear,Time-Lost Ruby,1,x:suffix:Notable Passive Skills in Radius also grant (6—9)% increased Critical Damage Bonus@1
+Ancient Concentrated Liquid Suffering,Time-Lost Ruby,1,x:prefix:Notable Passive Skills in Radius also grant +1 to Maximum Rage@1
+Ancient Concentrated Liquid Isolation,Time-Lost Ruby,1,x:prefix:Increases and Reductions to; Cold and Lightning Damage in Radius are transformed to apply to Fire Damage@1
+Ancient Potent Liquid Melancholy,Time-Lost Ruby,1,x:prefix:Upgrades Radius to Large; 25% reduced Effect of Small Passive Skills in Radius; local jewel effect base radius [300]@1
+Ancient Potent Liquid Ferocity,Time-Lost Ruby,1,x:suffix:Notable Passive Skills in Radius also grant +(5—7)% to Fire Resistance@1
+Ancient Potent Liquid Contempt,Time-Lost Ruby,1,x:prefix:+1 Suffix Modifier allowed@1
+Ancient Potent Liquid Contempt,Time-Lost Ruby,1,x:suffix:+1 Prefix Modifier allowed@1
+Ancient Diluted Liquid Ire,Time-Lost Emerald,1,x:prefix:Small Passive Skills in Radius also grant (2—3)% increased Evasion Rating@1
+Ancient Diluted Liquid Guilt,Time-Lost Emerald,1,x:prefix:Small Passive Skills in Radius also grant (1—2)% increased Lightning Damage@1
+Ancient Diluted Liquid Greed,Time-Lost Emerald,1,x:prefix:Small Passive Skills in Radius also grant (1—2)% increased Elemental Damage@1
+Ancient Liquid Paranoia,Time-Lost Emerald,1,x:suffix:Notable Passive Skills in Radius also grant (1—2)% increased Attack Speed@1
+Ancient Liquid Envy,Time-Lost Emerald,1,x:suffix:Notable Passive Skills in Radius also grant (1—3)% increased Cooldown Recovery Rate@1
+Ancient Liquid Disgust,Time-Lost Emerald,1,x:suffix:Notable Passive Skills in Radius also grant Recover 1% of maximum Life on Kill@1
+Ancient Liquid Despair,Time-Lost Emerald,1,x:prefix:Notable Passive Skills in Radius also grant (4—6)% increased Magnitude of Ailments you inflict@1
+Ancient Concentrated Liquid Fear,Time-Lost Emerald,1,x:suffix:Notable Passive Skills in Radius also grant (6—9)% increased Critical Damage Bonus@1
+Ancient Concentrated Liquid Suffering,Time-Lost Emerald,1,x:suffix:Notable Passive Skills in Radius also grant 1% increased Movement Speed@1
+Ancient Concentrated Liquid Isolation,Time-Lost Emerald,1,x:prefix:Increases and Reductions to; Cold and Fire Damage in Radius are transformed to apply to Lightning Damage@1
+Ancient Potent Liquid Melancholy,Time-Lost Emerald,1,x:prefix:Upgrades Radius to Large; 25% reduced Effect of Small Passive Skills in Radius; local jewel effect base radius [300]@1
+Ancient Potent Liquid Ferocity,Time-Lost Emerald,1,x:suffix:Notable Passive Skills in Radius also grant +(5—7)% to Lightning Resistance@1
+Ancient Potent Liquid Contempt,Time-Lost Emerald,1,x:prefix:+1 Suffix Modifier allowed@1
+Ancient Potent Liquid Contempt,Time-Lost Emerald,1,x:suffix:+1 Prefix Modifier allowed@1
+Ancient Diluted Liquid Ire,Time-Lost Sapphire,1,x:prefix:Small Passive Skills in Radius also grant (2—3)% increased maximum Energy Shield@1
+Ancient Diluted Liquid Guilt,Time-Lost Sapphire,1,x:prefix:Small Passive Skills in Radius also grant (1—2)% increased Cold Damage@1
+Ancient Diluted Liquid Greed,Time-Lost Sapphire,1,x:prefix:Small Passive Skills in Radius also grant (1—2)% increased Chaos Damage@1
+Ancient Liquid Paranoia,Time-Lost Sapphire,1,x:suffix:Notable Passive Skills in Radius also grant (1—2)% increased Cast Speed@1
+Ancient Liquid Envy,Time-Lost Sapphire,1,x:prefix:Small Passive Skills in Radius also grant (1—2)% increased Spell Damage@1
+Ancient Liquid Disgust,Time-Lost Sapphire,1,x:suffix:Notable Passive Skills in Radius also grant Recover 1% of maximum Mana on Kill@1
+Ancient Liquid Despair,Time-Lost Sapphire,1,x:suffix:Notable Passive Skills in Radius also grant (3—5)% increased Skill Effect Duration@1
+Ancient Concentrated Liquid Fear,Time-Lost Sapphire,1,x:suffix:Notable Passive Skills in Radius also grant (6—9)% increased Critical Damage Bonus@1
+Ancient Concentrated Liquid Suffering,Time-Lost Sapphire,1,x:prefix:Notable Passive Skills in Radius also grant (2—3)% increased Area of Effect@1
+Ancient Concentrated Liquid Isolation,Time-Lost Sapphire,1,x:prefix:Increases and Reductions to; Fire and Lightning Damage in Radius are transformed to apply to Cold Damage@1
+Ancient Potent Liquid Melancholy,Time-Lost Sapphire,1,x:prefix:Upgrades Radius to Large; 25% reduced Effect of Small Passive Skills in Radius; local jewel effect base radius [300]@1
+Ancient Potent Liquid Ferocity,Time-Lost Sapphire,1,x:suffix:Notable Passive Skills in Radius also grant +(5—7)% to Cold Resistance@1
+Ancient Potent Liquid Contempt,Time-Lost Sapphire,1,x:prefix:+1 Suffix Modifier allowed@1
+Ancient Potent Liquid Contempt,Time-Lost Sapphire,1,x:suffix:+1 Prefix Modifier allowed@1
+Ancient Potent Liquid Melancholy,Time-Lost Diamond,1,x:prefix:Upgrades Radius to Large; 25% reduced Effect of Small Passive Skills in Radius; local jewel effect base radius [300]@1
+Ancient Potent Liquid Ferocity,Time-Lost Diamond,1,x:suffix:Notable Passive Skills in Radius also grant +(4—5)% to Chaos Resistance@1
+Ancient Potent Liquid Contempt,Time-Lost Diamond,1,x:prefix:+1 Suffix Modifier allowed@1
+Ancient Potent Liquid Contempt,Time-Lost Diamond,1,x:suffix:+1 Prefix Modifier allowed@1

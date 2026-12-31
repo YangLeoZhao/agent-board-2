@@ -18,6 +18,7 @@ export interface NeedsResults {
   readonly checks: string;
   readonly shards: string;
   readonly lima: string;
+  readonly crafting: string;
 }
 
 export type AggregateOutcome =
@@ -91,7 +92,7 @@ export function classifyUpstream(input: {
   return {
     kind: "error",
     source: "lookup-error",
-    reason: `Jobs API lookup failed (${input.lookupError ?? "unknown"}) with no ci-fail-* artifacts (needs: checks=${input.needs.checks} shards=${input.needs.shards} lima=${input.needs.lima})`,
+    reason: `Jobs API lookup failed (${input.lookupError ?? "unknown"}) with no ci-fail-* artifacts (needs: checks=${input.needs.checks} shards=${input.needs.shards} lima=${input.needs.lima} crafting=${input.needs.crafting})`,
   };
 }
 
@@ -152,8 +153,9 @@ async function main(): Promise<void> {
     checks: process.env.CHECKS ?? "",
     shards: process.env.SHARDS ?? "",
     lima: process.env.LIMA ?? "",
+    crafting: process.env.CRAFTING ?? "",
   };
-  console.log(`needs: checks=${needs.checks} test-shard=${needs.shards} test-lima=${needs.lima}`);
+  console.log(`needs: checks=${needs.checks} test-shard=${needs.shards} test-lima=${needs.lima} test-crafting=${needs.crafting}`);
 
   const repo = process.env.GITHUB_REPOSITORY ?? "";
   const runId = process.env.GITHUB_RUN_ID ?? "";

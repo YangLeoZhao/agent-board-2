@@ -1,0 +1,30 @@
+source,link,type,read,what_it_says
+item-text,https://poe2db.tw/us/,page,2026-12-26,"The item text of each currency, on its own page there"
+omen-text,https://poe2db.tw/us/,page,2026-12-26,"The text of each omen, on its own page there"
+poe2db-items,https://poe2db.tw/us/,page,2026-12-26,"Rune, corruption, Bloodmark, emotion and trap lists; trap weights are borrowed from two-handed weapons"
+trade-list,https://www.pathofexile.com/api/trade2/data/static,page,2026-12-26,The names on the trade site
+craft-of-exile,https://www.craftofexile.com/?game=poe2,page,2026-12-26,"Mods, weights and the odds of a reveal, data of 2026-12-14, patch 1.0"
+min-level,https://poe2db.tw/us/Minimum_Modifier_Level,page,2026-12-30,Currency with a minimum modifier level cannot be used on items of a lower level
+forgemarks,https://poe2db.tw/Forgemarks,page,2026-12-30,Kinds and level limits of the forgemarks
+bloodvials,https://poe2db.tw/us/Conquerors_of_Wraeclast_items,page,2026-12-30,Bloodvials (minimum modifier level 65) and upgrading marks (item level 35 or less)
+forgemark-guides,https://gamerblurb.com/articles/poe-2-forgemark-guide-how-to-use-forgemarks-10,page,2026-12-30,"Rare equipment only, never with a fractured mod, one Bloodmark an item"
+patch-0.2.0g,https://www.pathofexile.com/forum/view-thread/3774660,page,2026-12-30,"Official patch notes: a Vaal Orb can add a socket to wands, staves and sceptres"
+corruption-guides,https://maxroll.gg/poe2/resources/corruption-outcomes,page,2026-12-30,Results of corrupting; GGG has not published the odds
+lord-omens,https://conquestcapped.com/guides/path-of-exile-2/desecration-crafting/,page,2026-12-30,With mobalytics.gg/poe-2/guides/abyss-crafting: weapons and jewellery only
+abyssal-mark,https://mobalytics.gg/poe-2/guides/abyss-crafting,page,2026-12-30,A bone always removes the Mark and puts a desecrated mod in its place. Which side it lands on is not said
+sockets-guide,https://rankedboost.com/path-of-exile-2/crafting/currency/,page,2026-12-30,"One- and two-handed weapons have the same numbers of sockets, caster or not"
+perfect-flux,https://metabot.gg/en/path-of-exile-2/currency/perfect-flux,page,2026-12-30,Upgrades the Skills on an item to Level 20
+insanity,https://poe2db.tw/us/Essence_of_Insanity,page,2026-12-30,"On Corruption, Item gains two Enchantments. No source says whether that is always, or only when the result is an enchantment"
+leo-sockets,,Leo,2026-12-30,"One socket on a wand, two on a staff"
+leo-vaal,,Leo,2026-12-30,A Vaal Orb adds the socket about a quarter of the time: an estimate
+leo-essence-level,,Leo,2026-12-30,"An essence can't go on an item below its mod's level: Leo's belief, no page found"
+leo-unrevealed,,Leo,2026-12-30,"Exalt, Annul and Vaal work with an unrevealed mod, and it can be revealed after corrupting: tried in game"
+leo-nothing-to-do,,Leo,2026-12-26,"With nothing to add or remove, the game won't let you use it"
+leo-swords,,Leo,2026-12-26,Two-hand swords use the weights of two-hand maces
+leo-breach,,Leo,2026-12-26,"Since 1.0 the mod of Essence of the Breach is fractured, and desecrated mods cannot be fractured"
+catalyst-boost,https://www.craftofexile.com/?game=poe2,page,2026-12-26,"1.2 times at 20% quality, the cautious guess Leo chose until his own results show more"
+rune-weights,,guess,2026-12-26,Nobody publishes the weights of mods that a rune opens
+equal-odds,,guess,2026-12-26,Nobody publishes these odds; each is taken as equally likely
+guess,,guess,2026-12-26,Nobody publishes it
+calculator,,calculator,2026-12-30,What the calculator does; no page found
+no-source,,guess,2026-12-30,Looked for and not found

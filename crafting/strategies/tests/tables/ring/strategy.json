@@ -1,0 +1,16 @@
+{
+ "title": "A made-up ring: the amulet's steps with the sides swapped, to show that a new item needs no steps of its own",
+ "kind": "Ring",
+ "item_level": 82,
+ "start": {"rarity": "magic", "mods": ["prefix rarity"], "note": "a magic ring with T1 rarity as a prefix"},
+ "opening": {
+  "name": "fracture-and-swap", "key": "prefix rarity", "second": "suffix rarity", "swapped in": "attack speed", "essence": "Swift Alloy",
+  "side": "prefix", "omen": "Sinistral", "nothing to swap": "prefixes = 1", "spare": "suffixes > 1"
+ },
+ "finish": {
+  "name": "bone-then-slam", "bone side": "suffix", "bone omen": "Dextral", "bone": "Ancient Collarbone", "take": "resistance",
+  "missed": "resistance = 0", "slam side": "prefix", "slam omen": "Sinistral", "slam": "Perfect Exalted Orb", "good": "good flat"
+ },
+ "sold_by": ["resistance", "good flat"],
+ "source": "a test, not a craft anyone does"
+}

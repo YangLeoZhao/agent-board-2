@@ -17,6 +17,7 @@ import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { PLACE, exportErrorCode, exportSnapshot, historyPrefix, moveOn, place, under, type ObjectBucket } from "./export.ts";
 import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts";
 import { missingOf, type ReadFiles } from "./expects.ts";
+import { flakyFiles } from "./flaky.ts";
 import { readOrder, waiting } from "./after.ts";
 import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, tripEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, stamp, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
@@ -803,6 +804,7 @@ export class Factory {
       }),
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       missing: (t) => missingOf(db, t),
+      flaky: flakyFiles(db, this.now()),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
       failedParks: parks,
       ...(calls === undefined ? {} : { calls }),

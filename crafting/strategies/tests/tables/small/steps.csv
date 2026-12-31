@@ -1,0 +1,6 @@
+step,when,use,omens,choose,end
+Regal,rarity = magic,Regal Orb,,,
+Sell a life glove,life = 1,,,,scrap
+Finished,flat > 0,,,,done
+Exalt,mods < 2,Exalted Orb,Omen of Sinistral Exaltation,,
+Annul,mods >= 2,Orb of Annulment,,,

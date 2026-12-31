@@ -1,0 +1,745 @@
+name,trade_group,use,action,min_mod_level,max_item_level,kinds,limit_group,socket_bound,quality_type,converts,becomes,note,status,source
+Scroll of Wisdom,Currency,item,identify,,,item,,,,,,,settled,item-text
+Orb of Transmutation,Currency,item,transmute,,,item,,,,,,,settled,item-text
+Greater Orb of Transmutation,Currency,item,transmute,44,,item,,,,,,,settled,item-text; min-level
+Perfect Orb of Transmutation,Currency,item,transmute,70,,item,,,,,,,settled,item-text; min-level
+Orb of Augmentation,Currency,item,augment,,,item,,,,,,,settled,item-text
+Greater Orb of Augmentation,Currency,item,augment,44,,item,,,,,,,settled,item-text; min-level
+Perfect Orb of Augmentation,Currency,item,augment,70,,item,,,,,,,settled,item-text; min-level
+Orb of Chance,Currency,item,chance,,,item,,,,,,,settled,item-text
+Orb of Alchemy,Currency,item,alchemy,,,item,,,,,,,settled,item-text
+Chaos Orb,Currency,item,chaos,,,item,,,,,,,settled,item-text
+Greater Chaos Orb,Currency,item,chaos,35,,item,,,,,,,settled,item-text; min-level
+Perfect Chaos Orb,Currency,item,chaos,50,,item,,,,,,,settled,item-text; min-level
+Vaal Orb,Currency,item,vaal,,,equipment; jewel; flask; charm; waystone; gem,,,,,,,settled,item-text
+Regal Orb,Currency,item,regal,,,item,,,,,,,settled,item-text
+Greater Regal Orb,Currency,item,regal,35,,item,,,,,,,settled,item-text; min-level
+Perfect Regal Orb,Currency,item,regal,50,,item,,,,,,,settled,item-text; min-level
+Exalted Orb,Currency,item,exalt,,,item,,,,,,,settled,item-text
+Greater Exalted Orb,Currency,item,exalt,35,,item,,,,,,,settled,item-text; min-level
+Perfect Exalted Orb,Currency,item,exalt,50,,item,,,,,,,settled,item-text; min-level
+Divine Orb,Currency,item,divine,,,item,,,,,,,settled,item-text
+Orb of Annulment,Currency,item,annul,,,item,,,,,,,settled,item-text
+Artificer's Orb,Currency,item,artificer,,,martial; wand; staff; armour,,,,,,,settled,item-text
+Fracturing Orb,Currency,item,fracture,,,item,,,,,,,settled,item-text
+Mirror of Kalandra,Currency,item,mirror,,,item,,,,,,,settled,item-text
+Hinekora's Lock,Currency,item,lock,,,item,,,,,,,settled,item-text
+Cryptic Key,Currency,no craft,,,,,,,,,,opens strongboxes,settled,trade-list
+Mark of Silas,Currency,no craft,,,,,,,,,,used on a castle,settled,trade-list
+Lesser Jeweller's Orb,Currency,item,gem sockets,,,gem,,,,,3,,settled,item-text
+Greater Jeweller's Orb,Currency,item,gem sockets,,,gem,,,,,4,,settled,item-text
+Perfect Jeweller's Orb,Currency,item,gem sockets,,,gem,,,,,5,,settled,item-text
+Armourer's Scrap,Currency,item,quality,,,armour,,,,,,,settled,item-text
+Blacksmith's Whetstone,Currency,item,quality,,,martial,,,,,,,settled,item-text
+Arcanist's Etcher,Currency,item,quality,,,caster,,,,,,,settled,item-text
+Glassblower's Bauble,Currency,item,quality,,,flask; charm,,,,,,,settled,item-text
+Gemcutter's Prism,Currency,item,gem quality,,,gem,,,,,,,settled,item-text
+Transmutation Shard,Currency,shard,,,,,,,,,Orb of Transmutation,ten make one,settled,item-text
+Chance Shard,Currency,shard,,,,,,,,,Orb of Chance,ten make one,settled,item-text
+Regal Shard,Currency,shard,,,,,,,,,Regal Orb,ten make one,settled,item-text
+Artificer's Shard,Currency,shard,,,,,,,,,Artificer's Orb,ten make one,settled,item-text
+Idol of Estazunti,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Runic Splinter,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Kulemak's Invitation,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Breachlord Sac,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Cowardly Fate,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Deadly Fate,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Victorious Fate,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Ancient Crisis Fragment,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Faded Crisis Fragment,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Weathered Crisis Fragment,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Primary Calamity Fragment,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Secondary Calamity Fragment,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Tertiary Calamity Fragment,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Origin Spark,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Origin Cradle,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Raven's Reflection,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Origin Core,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Shattered Triskelion,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+The Triskelion Reforged,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Sevira's First Signet,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Sevira's Second Signet,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Sevira's Third Signet,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Twilight Reliquary Key,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Xesht's Reliquary Key,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+The Trialmaster's Reliquary Key,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Ritualistic Reliquary Key,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Tangmazu's Reliquary Key,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Olroth's Reliquary Key,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+The Arbiter's Reliquary Key,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Zarokh's Reliquary Key: Against the Darkness,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Zarokh's Reliquary Key: Sandstorm Visage,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Zarokh's Reliquary Key: Blessed Bonds,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Zarokh's Reliquary Key: Sekhema's Resolve,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Zarokh's Reliquary Key: Temporalis,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Azmeri Reliquary Key,Fragments,no craft,,,,,,,,,,"opens a boss, a reward or a map",settled,trade-list
+Crimson Iron,Forgemarks & Bloodmarks,item,forgemark,,64,weapon; quiver,,,,,,,settled,forgemarks
+Sanguine Iron,Forgemarks & Bloodmarks,item,forgemark,35,,weapon; quiver,,,,,,,settled,forgemarks; min-level
+Sovereign Iron,Forgemarks & Bloodmarks,item,forgemark,50,,weapon; quiver,,,,,,,settled,forgemarks; min-level
+Sanguar Resin,Forgemarks & Bloodmarks,item,upgrading mark,,35,weapon; quiver,,,,,,,settled,bloodvials
+Scarlet Hide,Forgemarks & Bloodmarks,item,forgemark,,64,armour; belt,,,,,,,settled,forgemarks
+Incurable Hide,Forgemarks & Bloodmarks,item,forgemark,35,,armour; belt,,,,,,,settled,forgemarks; min-level
+Undying Hide,Forgemarks & Bloodmarks,item,forgemark,50,,armour; belt,,,,,,,settled,forgemarks; min-level
+Sanguar Thread,Forgemarks & Bloodmarks,item,upgrading mark,,35,armour; belt,,,,,,,settled,bloodvials
+Vermilion Gold,Forgemarks & Bloodmarks,item,forgemark,,64,amulet; ring,,,,,,,settled,forgemarks
+Auric Gold,Forgemarks & Bloodmarks,item,forgemark,35,,amulet; ring,,,,,,,settled,forgemarks; min-level
+Eternal Gold,Forgemarks & Bloodmarks,item,forgemark,50,,amulet; ring,,,,,,,settled,forgemarks; min-level
+Sanguar Oil,Forgemarks & Bloodmarks,item,upgrading mark,,35,amulet; ring,,,,,,,settled,bloodvials
+Raw Bloodstone,Forgemarks & Bloodmarks,item,forgemark,,,jewel,,,,,,,settled,forgemarks
+Bloodvial of Komaki,Forgemarks & Bloodmarks,item,bloodvial,65,,weapon,,,,,,,settled,bloodvials; min-level
+Bloodvial of Eldra,Forgemarks & Bloodmarks,item,bloodvial,65,,armour,,,,,,,settled,bloodvials; min-level
+Bloodvial of Rithva,Forgemarks & Bloodmarks,item,bloodvial,65,,amulet; ring,,,,,,,settled,bloodvials; min-level
+Bloodvial of Sevira,Forgemarks & Bloodmarks,item,bloodvial,65,,amulet; belt,,,,,,,settled,bloodvials; min-level
+Bloodstone of Sevira,Forgemarks & Bloodmarks,no craft,,,,,,,,,,"listed on the trade site, but not in the game's data",settled,trade-list
+Verisium,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Exceptional Verisium,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Medved's Crest of the Circle,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Vorana's Crest of the Scythe,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Uhtred's Crest of the Chalice,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Olroth's Crest of the Sun,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Runic Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Adaptive Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Protective Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Expansive Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Swift Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Cyclonic Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Prismatic Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Mystic Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Sovereign Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Celestial Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Transcendent Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+The Runebinder's Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+The Runefather's Alloy,Verisium,item,essence swap,,,item,,,,,,,settled,item-text
+Venerable Starlit Ore,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Revered Starlit Ore,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Veridical Starlit Ore,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Warding Starlit Ore,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Starlit Ore,Verisium,recipe,,,,,,,,,,"no chance involved: a fixed recipe at the Verisium Anvil, so it only counts as a price",settled,trade-list
+Liquid Verisium,Verisium,no craft,,,,,,,,,,starts a Remnant encounter,settled,trade-list
+Lesser Desert Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Desert Rune,,settled,poe2db-items
+Lesser Glacial Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Glacial Rune,,settled,poe2db-items
+Lesser Storm Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Storm Rune,,settled,poe2db-items
+Lesser Iron Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Iron Rune,,settled,poe2db-items
+Lesser Body Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Body Rune,,settled,poe2db-items
+Lesser Mind Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Mind Rune,,settled,poe2db-items
+Lesser Rebirth Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Rebirth Rune,,settled,poe2db-items
+Lesser Inspiration Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Inspiration Rune,,settled,poe2db-items
+Lesser Stone Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Stone Rune,,settled,poe2db-items
+Lesser Vision Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Vision Rune,,settled,poe2db-items
+Lesser Robust Rune,Runes,item,fill socket,,,armour; weapon,,,,,Robust Rune,,settled,poe2db-items
+Lesser Adept Rune,Runes,item,fill socket,,,armour; weapon,,,,,Adept Rune,,settled,poe2db-items
+Lesser Resolve Rune,Runes,item,fill socket,,,armour; weapon,,,,,Resolve Rune,,settled,poe2db-items
+Lesser Ward Rune,Runes,item,fill socket,,,armour,,,,,Ward Rune,,settled,poe2db-items
+Lesser Charging Rune,Runes,item,fill socket,,,armour,,,,,Charging Rune,,settled,poe2db-items
+Desert Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Desert Rune,,settled,poe2db-items
+Glacial Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Glacial Rune,,settled,poe2db-items
+Storm Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Storm Rune,,settled,poe2db-items
+Iron Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Iron Rune,,settled,poe2db-items
+Body Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Body Rune,,settled,poe2db-items
+Mind Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Mind Rune,,settled,poe2db-items
+Rebirth Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Rebirth Rune,,settled,poe2db-items
+Inspiration Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Inspiration Rune,,settled,poe2db-items
+Stone Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Stone Rune,,settled,poe2db-items
+Vision Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Greater Vision Rune,,settled,poe2db-items
+Robust Rune,Runes,item,fill socket,,,armour; weapon,,,,,Greater Robust Rune,,settled,poe2db-items
+Adept Rune,Runes,item,fill socket,,,armour; weapon,,,,,Greater Adept Rune,,settled,poe2db-items
+Resolve Rune,Runes,item,fill socket,,,armour; weapon,,,,,Greater Resolve Rune,,settled,poe2db-items
+Ward Rune,Runes,item,fill socket,,,armour,,,,,Greater Ward Rune,,settled,poe2db-items
+Charging Rune,Runes,item,fill socket,,,armour,,,,,Greater Charging Rune,,settled,poe2db-items
+Greater Desert Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Desert Rune,,settled,poe2db-items
+Greater Glacial Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Glacial Rune,,settled,poe2db-items
+Greater Storm Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Storm Rune,,settled,poe2db-items
+Greater Iron Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Iron Rune,,settled,poe2db-items
+Greater Body Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Body Rune,,settled,poe2db-items
+Greater Mind Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Mind Rune,,settled,poe2db-items
+Greater Rebirth Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Rebirth Rune,,settled,poe2db-items
+Greater Inspiration Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Inspiration Rune,,settled,poe2db-items
+Greater Stone Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Stone Rune,,settled,poe2db-items
+Greater Vision Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,Perfect Vision Rune,,settled,poe2db-items
+Greater Robust Rune,Runes,item,fill socket,,,armour; weapon,,,,,Perfect Robust Rune,,settled,poe2db-items
+Greater Adept Rune,Runes,item,fill socket,,,armour; weapon,,,,,Perfect Adept Rune,,settled,poe2db-items
+Greater Resolve Rune,Runes,item,fill socket,,,armour; weapon,,,,,Perfect Resolve Rune,,settled,poe2db-items
+Greater Ward Rune,Runes,item,fill socket,,,armour,,,,,Perfect Ward Rune,,settled,poe2db-items
+Greater Charging Rune,Runes,item,fill socket,,,armour,,,,,Perfect Charging Rune,,settled,poe2db-items
+Perfect Desert Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Glacial Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Storm Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Iron Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Body Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Mind Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Rebirth Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Inspiration Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Stone Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Vision Rune,Runes,item,fill socket,,,armour; martial; staff; wand,,,,,,,settled,poe2db-items
+Perfect Robust Rune,Runes,item,fill socket,,,armour; weapon,,,,,,,settled,poe2db-items
+Perfect Adept Rune,Runes,item,fill socket,,,armour; weapon,,,,,,,settled,poe2db-items
+Perfect Resolve Rune,Runes,item,fill socket,,,armour; weapon,,,,,,,settled,poe2db-items
+Perfect Ward Rune,Runes,item,fill socket,,,armour,,,,,,,settled,poe2db-items
+Perfect Charging Rune,Runes,item,fill socket,,,armour,,,,,,,settled,poe2db-items
+Greater Rune of Leadership,Runes,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Greater Rune of Tithing,Runes,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Greater Rune of Alacrity,Runes,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Greater Rune of Nobility,Runes,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Hedgewitch Assandra's Rune of Wisdom,Runes,item,fill socket,,,staff; wand,,,,,,,settled,poe2db-items
+Saqawal's Rune of the Sky,Runes,item,fill socket,,,martial; staff; wand,,,,,,,settled,poe2db-items
+Fenumus' Rune of Agony,Runes,item,fill socket,,,martial; staff; wand,,,,,,,settled,poe2db-items
+Farrul's Rune of Grace,Runes,item,fill socket,,,boots,,,,,,,settled,poe2db-items
+Farrul's Rune of the Chase,Runes,item,fill socket,,,boots,,,,,,,settled,poe2db-items
+Craiceann's Rune of Warding,Runes,item,fill socket,,,body armour,,,,,,,settled,poe2db-items
+Saqawal's Rune of Memory,Runes,item,fill socket,,,helmet,,,,,,,settled,poe2db-items
+Saqawal's Rune of Erosion,Runes,item,fill socket,,,helmet,,,,,,,settled,poe2db-items
+Farrul's Rune of the Hunt,Runes,item,fill socket,,,martial,,,,,,,settled,poe2db-items
+Craiceann's Rune of Recovery,Runes,item,fill socket,,,body armour,,,,,,,settled,poe2db-items
+Courtesan Mannan's Rune of Cruelty,Runes,item,fill socket,,,gloves,,,,,,,settled,poe2db-items
+Thane Grannell's Rune of Mastery,Runes,item,fill socket,,,gloves,,,,,,,settled,poe2db-items
+Fenumus' Rune of Spinning,Runes,item,fill socket,,,gloves,,,,,,,settled,poe2db-items
+Countess Seske's Rune of Archery,Runes,item,fill socket,,,Bow,,,,,,,settled,poe2db-items
+Thane Girt's Rune of Wildness,Runes,item,fill socket,,,staff; wand,,,,,,,settled,poe2db-items
+Fenumus' Rune of Draining,Runes,item,fill socket,,,gloves,,,,,,,settled,poe2db-items
+Thane Myrk's Rune of Summer,Runes,item,fill socket,,,martial,,,,,,,settled,poe2db-items
+Lady Hestra's Rune of Winter,Runes,item,fill socket,,,martial,,,,,,,settled,poe2db-items
+Thane Leld's Rune of Spring,Runes,item,fill socket,,,martial,,,,,,,settled,poe2db-items
+The Greatwolf's Rune of Claws,Runes,item,fill socket,,,gloves,,,,,,,settled,poe2db-items
+The Greatwolf's Rune of Willpower,Runes,item,fill socket,,,body armour,,,,,,,settled,poe2db-items
+Rune of Vitality,Runes,item,fill socket,,,weapon; shield,,,,,,,settled,poe2db-items
+Rune of the Hunt,Runes,item,fill socket,,,boots; Sceptre,,,,,,,settled,poe2db-items
+Rune of Liberation,Runes,item,fill socket,,,weapon; boots,,,,,,,settled,poe2db-items
+Rune of Culmination,Runes,item,fill socket,,,gloves; One Hand Mace; Warstaff,,,,,,,settled,poe2db-items
+Rune of Renown,Runes,item,fill socket,,,caster; gloves,,,,,,,settled,poe2db-items
+Rune of Accumulation,Runes,item,fill socket,,,gloves; Bow; Crossbow; Spear,,,,,,,settled,poe2db-items
+Rune of Foundations,Runes,item,fill socket,,,body armour,,,,,,,settled,poe2db-items
+Rune of the Prism,Runes,item,fill socket,,,body armour,,,,,,,settled,poe2db-items
+Rune of the Blossom,Runes,item,fill socket,,,body armour,,,,,,,settled,poe2db-items
+Rune of Consistency,Runes,item,fill socket,,,caster; helmet,,,,,,,settled,poe2db-items
+Rune of Reach,Runes,item,fill socket,,,helmet; staff; wand,,,,,,,settled,poe2db-items
+Rune of Vital Flame,Runes,item,fill socket,,,One Hand Mace; Talisman; Two Hand Mace,,,,,,,settled,poe2db-items
+Rune of Confrontation,Runes,item,fill socket,,,Spear; Warstaff,,,,,,,settled,poe2db-items
+Ancient Rune of Extraction,Runes,item,fill socket,,,Dagger,,,,,,,settled,poe2db-items
+Ancient Rune of Blades,Runes,item,fill socket,,,One Hand Sword; Two Hand Sword,,,,,,,settled,poe2db-items
+Ancient Rune of Mechanism,Runes,item,fill socket,,,Traps,,,,,,,settled,poe2db-items
+Masterwork Rune,Runes,item,upgrade rune,,,weapon; armour,,,,,,you pick the rune in the item; it becomes the next grade,settled,item-text
+Passion of Aldur,Runes,item,convert all,,,weapon,,yes,,cold; lightning,fire,,settled,poe2db-items
+Breath of Aldur,Runes,item,convert all,,,weapon,,yes,,fire; lightning,cold,,settled,poe2db-items
+Ire of Aldur,Runes,item,convert all,,,weapon,,yes,,fire; cold,lightning,,settled,poe2db-items
+Betrayal of Aldur,Runes,item,convert all,,,weapon,,yes,,fire; cold; lightning,chaos,,settled,poe2db-items
+Serle's Triumph,Runes,item,fill socket,,,armour; weapon,Serle's Triumph,yes,,,,,settled,poe2db-items
+Cadigan's Epiphany,Runes,item,jewel socket,,,gloves,Cadigan's Epiphany,yes,,,,,settled,poe2db-items
+Astrid's Creativity,Runes,item,fill socket,,,armour; weapon,Astrid's Creativity,yes,,,,,settled,poe2db-items
+Uhtred's Sidereus,Runes,item,fill socket,,,boots,Uhtred's Sidereus,yes,,,,,settled,poe2db-items
+Kolr's Hunt,Runes,item,fill socket,,,gloves,Kolr's Hunt,yes,,,,,settled,poe2db-items
+Vorana's Carnage,Runes,item,fill socket,,,helmet,Vorana's Carnage,yes,,,,,settled,poe2db-items
+Thrud's Might,Runes,item,fill socket,,,weapon,Thrud's Might,yes,,,,,settled,poe2db-items
+Medved's Tending,Runes,item,fill socket,,,body armour,Medved's Tending,yes,,,,,settled,poe2db-items
+Katla's Gloom,Runes,item,fill socket,,,gloves,Katla's Gloom,yes,,,,,settled,poe2db-items
+Aldur's Legacy,Runes,item,unique to rune,,,armour; weapon,,,,,,,settled,poe2db-items
+Warding Rune of Reinforcement,Runes,item,fill socket,,,armour,,,,,,,settled,poe2db-items
+Warding Rune of Protection,Runes,item,fill socket,,,armour,,,,,,,settled,poe2db-items
+Warding Rune of Disintegration,Runes,item,fill socket,,,martial,,,,,,,settled,poe2db-items
+Warding Rune of Desperation,Runes,item,fill socket,,,staff; wand,,,,,,,settled,poe2db-items
+Warding Rune of Symbiosis,Runes,item,fill socket,,,boots,,,,,,,settled,poe2db-items
+Warding Rune of Courage,Runes,item,fill socket,,,helmet,,,,,,,settled,poe2db-items
+Warding Rune of Stability,Runes,item,fill socket,,,shield,,,,,,,settled,poe2db-items
+Warding Rune of Glancing,Runes,item,fill socket,,,body armour,,,,,,,settled,poe2db-items
+Warding Rune of Heart,Runes,item,fill socket,,,body armour,,,,,,,settled,poe2db-items
+Warding Rune of Nourishment,Runes,item,fill socket,,,armour,,,,,,,settled,poe2db-items
+Warding Rune of Annihilation,Runes,item,fill socket,,,martial,,,,,,,settled,poe2db-items
+Warding Rune of Armature,Runes,item,fill socket,,,martial,,,,,,,settled,poe2db-items
+Warding Rune of Obsession,Runes,item,fill socket,,,wand,,,,,,,settled,poe2db-items
+Warding Rune of Equinox,Runes,item,fill socket,,,caster,,,,,,,settled,poe2db-items
+Warding Rune of Salvaging,Runes,item,fill socket,,,Sceptre,,,,,,,settled,poe2db-items
+Warding Rune of Bodyguards,Runes,item,fill socket,,,Sceptre,,,,,,,settled,poe2db-items
+Warding Rune of Hollowing,Runes,item,fill socket,,,caster,,,,,,,settled,poe2db-items
+Ancient Rune of Splinters,Runes,item,fill socket,,,Bow,,,,,,,settled,poe2db-items
+Ancient Rune of Dueling,Runes,item,fill socket,,,Shield (DEX); Shield (STR/DEX),,,,,,,settled,poe2db-items
+Ancient Rune of the Titan,Runes,item,fill socket,,,Two Hand Mace,,,,,,,settled,poe2db-items
+Ancient Rune of Shattering,Runes,item,fill socket,,,One Hand Mace,,,,,,,settled,poe2db-items
+Ancient Rune of Prowess,Runes,item,fill socket,,,Spear,,,,,,,settled,poe2db-items
+Ancient Rune of Control,Runes,item,fill socket,,,Warstaff,,,,,,,settled,poe2db-items
+Ancient Rune of Discovery,Runes,item,fill socket,,,staff,,,,,,,settled,poe2db-items
+Ancient Rune of Decay,Runes,item,fill socket,,,wand,,,,,,,settled,poe2db-items
+Ancient Rune of Witchcraft,Runes,item,fill socket,,,Focus,,,,,,,settled,poe2db-items
+Ancient Rune of the Horde,Runes,item,fill socket,,,Sceptre,,,,,,,settled,poe2db-items
+Ancient Rune of Animosity,Runes,item,fill socket,,,Talisman,,,,,,,settled,poe2db-items
+Ancient Rune of Detonation,Runes,item,fill socket,,,Crossbow,,,,,,,settled,poe2db-items
+Ancient Rune of Retaliation,Runes,item,fill socket,,,shield,,,,,,,settled,poe2db-items
+Expedition Logbook,Expedition,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+Aldur's Saga,Expedition,no craft,,,,,,,,,,opens an expedition,settled,trade-list
+Medved's Saga,Expedition,no craft,,,,,,,,,,opens an expedition,settled,trade-list
+Vorana's Saga,Expedition,no craft,,,,,,,,,,opens an expedition,settled,trade-list
+Uhtred's Saga,Expedition,no craft,,,,,,,,,,opens an expedition,settled,trade-list
+Olroth's Saga,Expedition,no craft,,,,,,,,,,opens an expedition,settled,trade-list
+Blazing Flux,Expedition,item,flux,,,item,,,,cold; lightning,fire,,settled,item-text
+Chilling Flux,Expedition,item,flux,,,item,,,,fire; lightning,cold,,settled,item-text
+Crackling Flux,Expedition,item,flux,,,item,,,,fire; cold,lightning,,settled,item-text
+Void Flux,Expedition,item,flux,,,item,,,,fire; cold; lightning,chaos,,settled,item-text
+Thaumaturgic Flux (Level 8),Expedition,item,gem level,,,gem,,,,,8,,settled,item-text
+Thaumaturgic Flux (Level 9),Expedition,item,gem level,,,gem,,,,,9,,settled,item-text
+Thaumaturgic Flux (Level 10),Expedition,item,gem level,,,gem,,,,,10,,settled,item-text
+Thaumaturgic Flux (Level 11),Expedition,item,gem level,,,gem,,,,,11,,settled,item-text
+Thaumaturgic Flux (Level 12),Expedition,item,gem level,,,gem,,,,,12,,settled,item-text
+Thaumaturgic Flux (Level 13),Expedition,item,gem level,,,gem,,,,,13,,settled,item-text
+Thaumaturgic Flux (Level 14),Expedition,item,gem level,,,gem,,,,,14,,settled,item-text
+Thaumaturgic Flux (Level 15),Expedition,item,gem level,,,gem,,,,,15,,settled,item-text
+Thaumaturgic Flux (Level 16),Expedition,item,gem level,,,gem,,,,,16,,settled,item-text
+Thaumaturgic Flux (Level 17),Expedition,item,gem level,,,gem,,,,,17,,settled,item-text
+Thaumaturgic Flux (Level 18),Expedition,item,gem level,,,gem,,,,,18,,settled,item-text
+Thaumaturgic Flux (Level 19),Expedition,item,gem level,,,gem,,,,,19,,settled,item-text
+Thaumaturgic Flux (Level 20),Expedition,item,gem level,,,gem,,,,,20,,settled,item-text
+Perfect Flux,Expedition,item,upgrade skills,,,equipment,,,,,,,settled,item-text
+Emergent Vigour,Expedition,item,fill socket,,,body armour; boots; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Emergent Possibility,Expedition,item,fill socket,,,body armour; boots; gloves,Ancient Augment,,,,,,settled,poe2db-items
+Emergent Protection,Expedition,item,fill socket,,,boots; gloves; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Emergent Instinct,Expedition,item,fill socket,,,body armour; gloves; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Carved Cunning,Expedition,item,fill socket,,,body armour; boots; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Carved Majesty,Expedition,item,fill socket,,,body armour; boots; gloves,Ancient Augment,,,,,,settled,poe2db-items
+Carved Mischief,Expedition,item,fill socket,,,body armour; gloves; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Carved Tenacity,Expedition,item,fill socket,,,boots; gloves; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Architect's Orb,Vaal,item,second corruption,,,equipment; jewel,,,,,,,settled,item-text
+Crystallised Corruption,Vaal,item,gem second corruption,,,gem,,,,,,,settled,item-text
+Core Destabiliser,Vaal,item,core change,,,soul core,,,,,,,settled,item-text
+Ancient Infuser,Vaal,item,tablet corruption,,,tablet,,,,,,,settled,item-text
+Vaal Cultivation Orb,Vaal,item,cultivate,,,item,,,,,,,settled,item-text
+Yaomac's Orb of Sacrifice,Vaal,item,sacrifice,,,quiver; weapon,,,,,,,settled,item-text
+Kopec's Orb of Sacrifice,Vaal,item,sacrifice,,,armour,,,,,,,settled,item-text
+Kamasa's Orb of Sacrifice,Vaal,item,sacrifice,,,amulet; belt; ring,,,,,,,settled,item-text
+Yugul's Orb of Sacrifice,Vaal,item,sacrifice,,,jewel,,,,,,,settled,item-text
+Vaal Armourer's Infuser,Vaal,item,infuse,,,armour,,,,,,,settled,item-text
+Vaal Blacksmith's Infuser,Vaal,item,infuse,,,martial,,,,,,,settled,item-text
+Vaal Arcanist's Infuser,Vaal,item,infuse,,,caster,,,,,,,settled,item-text
+Vaal Catalysing Infuser,Vaal,item,infuse,,,amulet; ring,,,,,,,settled,item-text
+Orb of Extraction,Vaal,item,extract,,,equipment,,,,,,,settled,item-text
+Vaal Siphoner,Vaal,item,siphon,,,jewellery,,,,,,,settled,item-text
+Guatelitzi's Thesis,Vaal,item,fill socket,,,body armour; boots; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Citaqualotl's Thesis,Vaal,item,fill socket,,,body armour; boots; gloves,Ancient Augment,,,,,,settled,poe2db-items
+Jiquani's Thesis,Vaal,item,fill socket,,,boots; gloves; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Quipolatl's Thesis,Vaal,item,fill socket,,,body armour; gloves; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Soul Core of Tacati,Vaal,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Soul Core of Opiloti,Vaal,item,fill socket,,,martial; helmet,,,,,,,settled,poe2db-items
+Soul Core of Jiquani,Vaal,item,fill socket,,,martial; body armour,,,,,,,settled,poe2db-items
+Soul Core of Zalatl,Vaal,item,fill socket,,,martial; helmet,,,,,,,settled,poe2db-items
+Soul Core of Citaqualotl,Vaal,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Soul Core of Puhuarte,Vaal,item,fill socket,,,martial; gloves,,,,,,,settled,poe2db-items
+Soul Core of Tzamoto,Vaal,item,fill socket,,,martial; helmet,,,,,,,settled,poe2db-items
+Soul Core of Xopec,Vaal,item,fill socket,,,martial; boots,,,,,,,settled,poe2db-items
+Soul Core of Azcapa,Vaal,item,fill socket,,,martial; gloves,,,,,,,settled,poe2db-items
+Soul Core of Topotante,Vaal,item,fill socket,,,martial; boots,,,,,,,settled,poe2db-items
+Soul Core of Quipolatl,Vaal,item,fill socket,,,martial; boots,,,,,,,settled,poe2db-items
+Soul Core of Ticaba,Vaal,item,fill socket,,,martial; body armour; shield,,,,,,,settled,poe2db-items
+Soul Core of Atmohua,Vaal,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Soul Core of Cholotl,Vaal,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Soul Core of Zantipi,Vaal,item,fill socket,,,armour; martial,,,,,,,settled,poe2db-items
+Hayoxi's Soul Core of Heatproofing,Vaal,item,fill socket,,,helmet,,,,,,,settled,poe2db-items
+Zalatl's Soul Core of Insulation,Vaal,item,fill socket,,,boots,,,,,,,settled,poe2db-items
+Topotante's Soul Core of Dampening,Vaal,item,fill socket,,,gloves,,,,,,,settled,poe2db-items
+Atmohua's Soul Core of Retreat,Vaal,item,fill socket,,,body armour; Focus,,,,,,,settled,poe2db-items
+Quipolatl's Soul Core of Flow,Vaal,item,fill socket,,,helmet,,,,,,,settled,poe2db-items
+Tzamoto's Soul Core of Ferocity,Vaal,item,fill socket,,,helmet,,,,,,,settled,poe2db-items
+Uromoti's Soul Core of Attenuation,Vaal,item,fill socket,,,boots,,,,,,,settled,poe2db-items
+Opiloti's Soul Core of Assault,Vaal,item,fill socket,,,martial; staff; wand,,,,,,,settled,poe2db-items
+Guatelitzi's Soul Core of Endurance,Vaal,item,fill socket,,,martial; staff; wand,,,,,,,settled,poe2db-items
+Xopec's Soul Core of Power,Vaal,item,fill socket,,,martial; staff; wand,,,,,,,settled,poe2db-items
+Estazunti's Soul Core of Convalescence,Vaal,item,fill socket,,,boots; helmet,,,,,,,settled,poe2db-items
+Tacati's Soul Core of Affliction,Vaal,item,fill socket,,,helmet,,,,,,,settled,poe2db-items
+Cholotl's Soul Core of War,Vaal,item,fill socket,,,Bow,,,,,,,settled,poe2db-items
+Citaqualotl's Soul Core of Foulness,Vaal,item,fill socket,,,martial,,,,,,,settled,poe2db-items
+Xipocado's Soul Core of Dominion,Vaal,item,fill socket,,,caster,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Automation,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Malediction,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Targeting,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Rallying,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Radiance,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Severing,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Rippling,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Quaking,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Munitions,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Snares,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Abundance,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Squalls,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Jiquani's Soul Core of Thundering,Vaal,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Atziri's Soul Core of Devotion,Vaal,item,fill socket,,,helmet,,yes,,,,,settled,poe2db-items
+Atziri's Soul Core of Vitality,Vaal,item,fill socket,,,body armour,,yes,,,,,settled,poe2db-items
+Atziri's Soul Core of Alacrity,Vaal,item,fill socket,,,gloves,,yes,,,,,settled,poe2db-items
+Atziri's Soul Core of Inoculation,Vaal,item,fill socket,,,boots,,yes,,,,,settled,poe2db-items
+Simulacrum Splinter,Delirium,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+Simulacrum,Delirium,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+Diluted Liquid Ire,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Diluted Liquid Guilt,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Diluted Liquid Greed,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Liquid Paranoia,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Liquid Envy,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Liquid Disgust,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Liquid Despair,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Concentrated Liquid Fear,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Concentrated Liquid Suffering,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Concentrated Liquid Isolation,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Potent Liquid Melancholy,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Potent Liquid Ferocity,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Potent Liquid Contempt,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,fractured,,settled,item-text
+Ancient Potent Liquid Melancholy,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Potent Liquid Ferocity,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Potent Liquid Contempt,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,fractured,,settled,item-text
+Ancient Diluted Liquid Ire,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Diluted Liquid Guilt,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Diluted Liquid Greed,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Liquid Paranoia,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Liquid Envy,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Liquid Disgust,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Liquid Despair,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Concentrated Liquid Fear,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Concentrated Liquid Suffering,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Ancient Concentrated Liquid Isolation,Delirium,item,emotion on jewel; emotion on amulet,,,jewel; amulet,,,,,,,settled,item-text
+Breach Splinter,Breach,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+Breachstone,Breach,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+Lavish Wombgift,Breach,no craft,,,,,,,,,,grows a new item; not used on one,settled,trade-list
+Ornate Wombgift,Breach,no craft,,,,,,,,,,grows a new item; not used on one,settled,trade-list
+Banded Wombgift,Breach,no craft,,,,,,,,,,grows a new item; not used on one,settled,trade-list
+Signet Wombgift,Breach,no craft,,,,,,,,,,grows a new item; not used on one,settled,trade-list
+Revelatory Wombgift,Breach,no craft,,,,,,,,,,grows a new item; not used on one,settled,trade-list
+Flesh Catalyst,Breach,item,catalyst,,,amulet; ring,,,Flesh,,,,settled,item-text
+Neural Catalyst,Breach,item,catalyst,,,amulet; ring,,,Neural,,,,settled,item-text
+Carapace Catalyst,Breach,item,catalyst,,,amulet; ring,,,Carapace,,,,settled,item-text
+Uul-Netol's Catalyst,Breach,item,catalyst,,,amulet; ring,,,Uul-Netol's,,,,settled,item-text
+Xoph's Catalyst,Breach,item,catalyst,,,amulet; ring,,,Xoph's,,,,settled,item-text
+Tul's Catalyst,Breach,item,catalyst,,,amulet; ring,,,Tul's,,,,settled,item-text
+Esh's Catalyst,Breach,item,catalyst,,,amulet; ring,,,Esh's,,,,settled,item-text
+Chayula's Catalyst,Breach,item,catalyst,,,amulet; ring,,,Chayula's,,,,settled,item-text
+Reaver Catalyst,Breach,item,catalyst,,,amulet; ring,,,Reaver,,,,settled,item-text
+Sibilant Catalyst,Breach,item,catalyst,,,amulet; ring,,,Sibilant,,,,settled,item-text
+Skittering Catalyst,Breach,item,catalyst,,,amulet; ring,,,Skittering,,,,settled,item-text
+Adaptive Catalyst,Breach,item,catalyst,,,amulet; ring,,,Adaptive,,,,settled,item-text
+Necrotic Catalyst,Breach,item,catalyst,,,amulet; ring,,,Necrotic,,,,settled,item-text
+Refined Flesh Catalyst,Breach,item,catalyst,,,jewel,,,Flesh,,,,settled,item-text
+Refined Neural Catalyst,Breach,item,catalyst,,,jewel,,,Neural,,,,settled,item-text
+Refined Carapace Catalyst,Breach,item,catalyst,,,jewel,,,Carapace,,,,settled,item-text
+Refined Uul-Netol's Catalyst,Breach,item,catalyst,,,jewel,,,Uul-Netol's,,,,settled,item-text
+Refined Xoph's Catalyst,Breach,item,catalyst,,,jewel,,,Xoph's,,,,settled,item-text
+Refined Tul's Catalyst,Breach,item,catalyst,,,jewel,,,Tul's,,,,settled,item-text
+Refined Esh's Catalyst,Breach,item,catalyst,,,jewel,,,Esh's,,,,settled,item-text
+Refined Chayula's Catalyst,Breach,item,catalyst,,,jewel,,,Chayula's,,,,settled,item-text
+Refined Reaver Catalyst,Breach,item,catalyst,,,jewel,,,Reaver,,,,settled,item-text
+Refined Sibilant Catalyst,Breach,item,catalyst,,,jewel,,,Sibilant,,,,settled,item-text
+Refined Skittering Catalyst,Breach,item,catalyst,,,jewel,,,Skittering,,,,settled,item-text
+Refined Adaptive Catalyst,Breach,item,catalyst,,,jewel,,,Adaptive,,,,settled,item-text
+Refined Necrotic Catalyst,Breach,item,catalyst,,,jewel,,,Necrotic,,,,settled,item-text
+Petition Splinter,Ritual,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+An Audience with the King,Ritual,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+Call of the Shadows,Ritual,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+Head of the King,Ritual,no craft,,,,,,,,,,opens an encounter,settled,trade-list
+Sacred Bloom,Ritual,no craft,,,,,,,,,,used on a map,settled,trade-list
+Omen of Refreshment,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of Resurgence,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of Amelioration,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of Whittling,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Sinistral Erasure,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Dextral Erasure,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Corruption,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Greater Exaltation,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Sinistral Exaltation,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Dextral Exaltation,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Sinistral Annulment,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Dextral Annulment,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Answered Prayers,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of the Hunt,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of Reinforcements,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of Secret Compartments,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of Homogenising Exaltation,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Homogenising Coronation,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Gambling,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of Bartering,Ritual,no craft,,,,,,,,,,"helps in play, not in crafting",settled,trade-list
+Omen of the Blessed,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Chaotic Rarity,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Chaotic Quantity,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Chaotic Monsters,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Chaotic Effectiveness,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Chance,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of the Ancients,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Sanctification,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Dextral Crystallisation,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Sinistral Crystallisation,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Catalysing Exaltation,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Abyssal Echoes,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of the Sovereign,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of the Liege,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of the Blackblooded,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Putrefaction,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Light,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Sinistral Necromancy,Ritual,omen,,,,,,,,,,,settled,item-text
+Omen of Dextral Necromancy,Ritual,omen,,,,,,,,,,,settled,item-text
+Raven-Touched Shard,Ritual,item,fill socket,,,helmet,Raven-Touched Shard,yes,,,,,settled,poe2db-items
+Bear Idol,Ritual,item,fill socket,,,helmet; Sceptre,,,,,,,settled,poe2db-items
+Primate Idol,Ritual,item,fill socket,,,helmet; Sceptre,,,,,,,settled,poe2db-items
+Stag Idol,Ritual,item,fill socket,,,helmet; Sceptre,,,,,,,settled,poe2db-items
+Boar Idol,Ritual,item,fill socket,,,gloves; Sceptre,,,,,,,settled,poe2db-items
+Snake Idol,Ritual,item,fill socket,,,gloves; Sceptre,,,,,,,settled,poe2db-items
+Wolf Idol,Ritual,item,fill socket,,,gloves; Sceptre,,,,,,,settled,poe2db-items
+Cat Idol,Ritual,item,fill socket,,,gloves; Sceptre,,,,,,,settled,poe2db-items
+Owl Idol,Ritual,item,fill socket,,,Focus; Sceptre,,,,,,,settled,poe2db-items
+Ox Idol,Ritual,item,fill socket,,,shield; Sceptre,,,,,,,settled,poe2db-items
+Fox Idol,Ritual,item,fill socket,,,body armour; Sceptre,,,,,,,settled,poe2db-items
+Rabbit Idol,Ritual,item,fill socket,,,body armour; Sceptre,,,,,,,settled,poe2db-items
+Panther Idol,Ritual,item,fill socket,,,body armour; Sceptre,,,,,,,settled,poe2db-items
+Hawk Idol,Ritual,item,fill socket,,,body armour; Sceptre,,,,,,,settled,poe2db-items
+Stoat Idol,Ritual,item,fill socket,,,body armour; Sceptre,,,,,,,settled,poe2db-items
+Bat Idol,Ritual,item,fill socket,,,boots; Sceptre,,,,,,,settled,poe2db-items
+Idol of Sirrius,Ritual,item,fill socket,,,gloves; Sceptre,,,,,,,settled,poe2db-items
+Idol of Thruldana,Ritual,item,fill socket,,,martial; Sceptre,,,,,,,settled,poe2db-items
+Idol of Grold,Ritual,item,fill socket,,,boots; Sceptre,,,,,,,settled,poe2db-items
+Idol of Eeshta,Ritual,item,fill socket,,,helmet; Sceptre,,,,,,,settled,poe2db-items
+Idol of Egrin,Ritual,item,fill socket,,,helmet; Sceptre,,,,,,,settled,poe2db-items
+Idol of Maxarius,Ritual,item,fill socket,,,body armour; Sceptre,,,,,,,settled,poe2db-items
+Idol of Ralakesh,Ritual,item,fill socket,,,helmet; Sceptre,,,,,,,settled,poe2db-items
+Idol of the Sycophant,Ritual,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Idol of the Martyr,Ritual,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Idol of the Pharisee,Ritual,item,fill socket,,,weapon,,,,,,,settled,poe2db-items
+Idol of Greust,Ritual,item,fill socket,,,shield; Sceptre,,,,,,,settled,poe2db-items
+Idol of Yeena,Ritual,item,fill socket,,,boots; Sceptre,,,,,,,settled,poe2db-items
+Idol of Eramir,Ritual,item,fill socket,,,body armour; Sceptre,,,,,,,settled,poe2db-items
+Idol of Oak,Ritual,item,fill socket,,,boots; Sceptre,,,,,,,settled,poe2db-items
+Idol of Alira,Ritual,item,fill socket,,,helmet; Sceptre,,,,,,,settled,poe2db-items
+Idol of Kraityn,Ritual,item,fill socket,,,gloves; Sceptre,,,,,,,settled,poe2db-items
+Idol of Silk,Ritual,item,fill socket,,,shield; Sceptre,,,,,,,settled,poe2db-items
+Gnawed Jawbone,Abyssal Bones,item,desecrate,,64,weapon; quiver,,,,,,,settled,item-text
+Preserved Jawbone,Abyssal Bones,item,desecrate,,,weapon; quiver,,,,,,,settled,item-text
+Ancient Jawbone,Abyssal Bones,item,desecrate,40,,weapon; quiver,,,,,,,settled,item-text; min-level
+Gnawed Rib,Abyssal Bones,item,desecrate,,64,armour,,,,,,,settled,item-text
+Preserved Rib,Abyssal Bones,item,desecrate,,,armour,,,,,,,settled,item-text
+Ancient Rib,Abyssal Bones,item,desecrate,40,,armour,,,,,,,settled,item-text; min-level
+Gnawed Collarbone,Abyssal Bones,item,desecrate,,64,amulet; ring; belt,,,,,,,settled,item-text
+Preserved Collarbone,Abyssal Bones,item,desecrate,,,amulet; ring; belt,,,,,,,settled,item-text
+Ancient Collarbone,Abyssal Bones,item,desecrate,40,,amulet; ring; belt,,,,,,,settled,item-text; min-level
+Altered Collarbone,Abyssal Bones,item,desecrate,,,amulet; ring; belt,,,,,,one of the three reveals can be an otherworldly mod,settled,item-text
+Preserved Cranium,Abyssal Bones,item,desecrate,,,jewel,,,,,,,settled,item-text
+Preserved Vertebrae,Abyssal Bones,item,desecrate,,,waystone,,,,,,,settled,item-text
+Amanamu's Gaze,Abyssal Bones,item,fill socket,,,body armour; boots; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Tecrod's Gaze,Abyssal Bones,item,fill socket,,,body armour; boots; gloves,Ancient Augment,,,,,,settled,poe2db-items
+Kurgal's Gaze,Abyssal Bones,item,fill socket,,,boots; gloves; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Ulaman's Gaze,Abyssal Bones,item,fill socket,,,body armour; gloves; helmet,Ancient Augment,,,,,,settled,poe2db-items
+Lesser Essence of the Body,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of the Mind,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Enhancement,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Abrasion,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Flames,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Insulation,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Ice,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Thawing,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Electricity,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Grounding,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Ruin,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Command,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Battle,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Sorcery,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Haste,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Alacrity,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of the Infinite,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Seeking,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Lesser Essence of Opulence,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of the Body,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of the Mind,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Enhancement,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Abrasion,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Flames,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Insulation,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Ice,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Thawing,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Electricity,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Grounding,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Ruin,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Command,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Battle,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Sorcery,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Haste,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Alacrity,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of the Infinite,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Seeking,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Essence of Opulence,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of the Body,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of the Mind,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Enhancement,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Abrasion,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Flames,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Insulation,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Ice,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Thawing,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Electricity,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Grounding,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Ruin,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Command,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Battle,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Sorcery,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Haste,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Alacrity,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of the Infinite,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Seeking,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Greater Essence of Opulence,Essences,item,essence upgrade,,,item,,,,,,,settled,item-text
+Perfect Essence of the Body,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of the Mind,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Enhancement,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Abrasion,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Flames,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Insulation,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Ice,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Thawing,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Electricity,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Grounding,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Ruin,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Command,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Battle,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Sorcery,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Haste,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Alacrity,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of the Infinite,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Seeking,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Perfect Essence of Opulence,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Essence of Hysteria,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Essence of Delirium,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Essence of Horror,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Essence of Insanity,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Essence of the Abyss,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Essence of the Breach,Essences,item,essence swap,,,item,,,,,fractured,,settled,item-text; leo-breach
+Essence of the Sanguar,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Bloodbound Essence,Essences,item,essence swap,,,item,,,,,,,settled,item-text
+Uncut Support Gem (Level 1),Uncut Gems,item,make gem; gem level,,,gem,,,,,1,,settled,item-text
+Uncut Support Gem (Level 2),Uncut Gems,item,make gem; gem level,,,gem,,,,,2,,settled,item-text
+Uncut Support Gem (Level 3),Uncut Gems,item,make gem; gem level,,,gem,,,,,3,,settled,item-text
+Uncut Support Gem (Level 4),Uncut Gems,item,make gem; gem level,,,gem,,,,,4,,settled,item-text
+Uncut Support Gem (Level 5),Uncut Gems,item,make gem; gem level,,,gem,,,,,5,,settled,item-text
+Uncut Spirit Gem (Level 4),Uncut Gems,item,make gem; gem level,,,gem,,,,,4,,settled,item-text
+Uncut Spirit Gem (Level 5),Uncut Gems,item,make gem; gem level,,,gem,,,,,5,,settled,item-text
+Uncut Spirit Gem (Level 6),Uncut Gems,item,make gem; gem level,,,gem,,,,,6,,settled,item-text
+Uncut Spirit Gem (Level 7),Uncut Gems,item,make gem; gem level,,,gem,,,,,7,,settled,item-text
+Uncut Spirit Gem (Level 8),Uncut Gems,item,make gem; gem level,,,gem,,,,,8,,settled,item-text
+Uncut Spirit Gem (Level 9),Uncut Gems,item,make gem; gem level,,,gem,,,,,9,,settled,item-text
+Uncut Spirit Gem (Level 10),Uncut Gems,item,make gem; gem level,,,gem,,,,,10,,settled,item-text
+Uncut Spirit Gem (Level 11),Uncut Gems,item,make gem; gem level,,,gem,,,,,11,,settled,item-text
+Uncut Spirit Gem (Level 12),Uncut Gems,item,make gem; gem level,,,gem,,,,,12,,settled,item-text
+Uncut Spirit Gem (Level 13),Uncut Gems,item,make gem; gem level,,,gem,,,,,13,,settled,item-text
+Uncut Spirit Gem (Level 14),Uncut Gems,item,make gem; gem level,,,gem,,,,,14,,settled,item-text
+Uncut Spirit Gem (Level 15),Uncut Gems,item,make gem; gem level,,,gem,,,,,15,,settled,item-text
+Uncut Spirit Gem (Level 16),Uncut Gems,item,make gem; gem level,,,gem,,,,,16,,settled,item-text
+Uncut Spirit Gem (Level 17),Uncut Gems,item,make gem; gem level,,,gem,,,,,17,,settled,item-text
+Uncut Spirit Gem (Level 18),Uncut Gems,item,make gem; gem level,,,gem,,,,,18,,settled,item-text
+Uncut Spirit Gem (Level 19),Uncut Gems,item,make gem; gem level,,,gem,,,,,19,,settled,item-text
+Uncut Spirit Gem (Level 20),Uncut Gems,item,make gem; gem level,,,gem,,,,,20,,settled,item-text
+Uncut Skill Gem (Level 1),Uncut Gems,item,make gem; gem level,,,gem,,,,,1,,settled,item-text
+Uncut Skill Gem (Level 2),Uncut Gems,item,make gem; gem level,,,gem,,,,,2,,settled,item-text
+Uncut Skill Gem (Level 3),Uncut Gems,item,make gem; gem level,,,gem,,,,,3,,settled,item-text
+Uncut Skill Gem (Level 4),Uncut Gems,item,make gem; gem level,,,gem,,,,,4,,settled,item-text
+Uncut Skill Gem (Level 5),Uncut Gems,item,make gem; gem level,,,gem,,,,,5,,settled,item-text
+Uncut Skill Gem (Level 6),Uncut Gems,item,make gem; gem level,,,gem,,,,,6,,settled,item-text
+Uncut Skill Gem (Level 7),Uncut Gems,item,make gem; gem level,,,gem,,,,,7,,settled,item-text
+Uncut Skill Gem (Level 8),Uncut Gems,item,make gem; gem level,,,gem,,,,,8,,settled,item-text
+Uncut Skill Gem (Level 9),Uncut Gems,item,make gem; gem level,,,gem,,,,,9,,settled,item-text
+Uncut Skill Gem (Level 10),Uncut Gems,item,make gem; gem level,,,gem,,,,,10,,settled,item-text
+Uncut Skill Gem (Level 11),Uncut Gems,item,make gem; gem level,,,gem,,,,,11,,settled,item-text
+Uncut Skill Gem (Level 12),Uncut Gems,item,make gem; gem level,,,gem,,,,,12,,settled,item-text
+Uncut Skill Gem (Level 13),Uncut Gems,item,make gem; gem level,,,gem,,,,,13,,settled,item-text
+Uncut Skill Gem (Level 14),Uncut Gems,item,make gem; gem level,,,gem,,,,,14,,settled,item-text
+Uncut Skill Gem (Level 15),Uncut Gems,item,make gem; gem level,,,gem,,,,,15,,settled,item-text
+Uncut Skill Gem (Level 16),Uncut Gems,item,make gem; gem level,,,gem,,,,,16,,settled,item-text
+Uncut Skill Gem (Level 17),Uncut Gems,item,make gem; gem level,,,gem,,,,,17,,settled,item-text
+Uncut Skill Gem (Level 18),Uncut Gems,item,make gem; gem level,,,gem,,,,,18,,settled,item-text
+Uncut Skill Gem (Level 19),Uncut Gems,item,make gem; gem level,,,gem,,,,,19,,settled,item-text
+Uncut Skill Gem (Level 20),Uncut Gems,item,make gem; gem level,,,gem,,,,,20,,settled,item-text
+Waystone (Tier 1),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 2),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 3),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 4),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 5),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 6),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 7),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 8),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 9),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 10),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 11),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 12),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 13),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 14),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 15),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Waystone (Tier 16),Waystones,item to craft,,,,,,,,,,an item: crafted like any other,settled,trade-list
+Omen of Sinistral Alchemy,Not on the exchange list,omen,,,,,,,,,,,settled,item-text
+Omen of Dextral Alchemy,Not on the exchange list,omen,,,,,,,,,,,settled,item-text
+Omen of Greater Annulment,Not on the exchange list,omen,,,,,,,,,,,settled,item-text
+Omen of Sinistral Coronation,Not on the exchange list,omen,,,,,,,,,,,settled,item-text
+Omen of Dextral Coronation,Not on the exchange list,omen,,,,,,,,,,,settled,item-text
+Omen of Recombination,Not on the exchange list,no craft,,,,,,,,,,"changes the recombinator, which is a bench and not covered",settled,trade-list
+Soul Core of Vizoma,Not on the exchange list,item,fill socket,,,martial; staff; wand,,,,,,,settled,poe2db-items
+Exotic Coinage,Not on the exchange list,no craft,,,,,,,,,,pays expedition vendors,settled,trade-list
+Broken Circle Artifact,Not on the exchange list,no craft,,,,,,,,,,pays expedition vendors,settled,trade-list
+Black Scythe Artifact,Not on the exchange list,no craft,,,,,,,,,,pays expedition vendors,settled,trade-list
+Order Artifact,Not on the exchange list,no craft,,,,,,,,,,pays expedition vendors,settled,trade-list
+Sun Artifact,Not on the exchange list,no craft,,,,,,,,,,pays expedition vendors,settled,trade-list
+Rogue's Marker,Not on the exchange list,no craft,,,,,,,,,,pays for services in the Rogue Harbour,settled,trade-list
+Albino Rhoa Feather,Not on the exchange list,no craft,,,,,,,,,,no use known,settled,trade-list
+Legacy of Adonia's Ego,Not on the exchange list,item,fill socket,,,wand,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Aegis Aurora,Not on the exchange list,item,fill socket,,,shield,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Alkem Eira,Not on the exchange list,item,fill socket,,,shield,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Amor Mandragora,Not on the exchange list,item,fill socket,,,Talisman,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Ashrend,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Blackbraid,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Bluetongue,Not on the exchange list,item,fill socket,,,One Hand Sword,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Brain Rattler,Not on the exchange list,item,fill socket,,,Two Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Bramblejack,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Briarpatch,Not on the exchange list,item,fill socket,,,boots,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Briskwrap,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Bristleboar,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Brynhand's Mark,Not on the exchange list,item,fill socket,,,One Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Bushwhack,Not on the exchange list,item,fill socket,,,boots,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Candlemaker,Not on the exchange list,item,fill socket,,,gloves,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Chernobog's Pillar,Not on the exchange list,item,fill socket,,,shield,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Crown of Thorns,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Cursecarver,Not on the exchange list,item,fill socket,,,wand,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Deathblow,Not on the exchange list,item,fill socket,,,gloves,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Deidbell,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Dionadair,Not on the exchange list,item,fill socket,,,shield,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Duality,Not on the exchange list,item,fill socket,,,Warstaff,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Dunkelhalt,Not on the exchange list,item,fill socket,,,Shield (DEX),Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Dusk Vigil,Not on the exchange list,item,fill socket,,,staff,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Edyrn's Tusks,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Elevore,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Erian's Cobble,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Ervig's Cane,Not on the exchange list,item,fill socket,,,staff,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Eyes of the Runefather,Not on the exchange list,item,fill socket,,,shield,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Ezomyte Peak,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Facebreaker,Not on the exchange list,item,fill socket,,,gloves,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Foxshade,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Gatecrasher,Not on the exchange list,item,fill socket,,,Crossbow,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Greentusk,Not on the exchange list,item,fill socket,,,One Hand Sword,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Greymake,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Hoghunt,Not on the exchange list,item,fill socket,,,Two Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Horns of Brynden,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Hrimnor's Hymn,Not on the exchange list,item,fill socket,,,Two Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Ironbound,Not on the exchange list,item,fill socket,,,Bow,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Keeper of the Arc,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Kingsguard,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Legionstride,Not on the exchange list,item,fill socket,,,boots,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Lifesprig,Not on the exchange list,item,fill socket,,,wand,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Mjölner,Not on the exchange list,item,fill socket,,,One Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Northpaw,Not on the exchange list,item,fill socket,,,gloves,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Oaksworn,Not on the exchange list,item,fill socket,,,shield,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Obern's Bastion,Not on the exchange list,item,fill socket,,,boots,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Olrovasara,Not on the exchange list,item,fill socket,,,One Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Quill Rain,Not on the exchange list,item,fill socket,,,Bow,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Redbeak,Not on the exchange list,item,fill socket,,,One Hand Sword,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Rondel de Ezo,Not on the exchange list,item,fill socket,,,Shield (DEX),Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Runeseeker's Call,Not on the exchange list,item,fill socket,,,wand,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Serle's Grit,Not on the exchange list,item,fill socket,,,One Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Seske's Spoon,Not on the exchange list,item,fill socket,,,Dagger,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Shiversting,Not on the exchange list,item,fill socket,,,Two Hand Sword,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Spiteful Floret,Not on the exchange list,item,fill socket,,,Talisman,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Starkonja's Head,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Svalinn,Not on the exchange list,item,fill socket,,,shield,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of The Blood Thorn,Not on the exchange list,item,fill socket,,,Warstaff,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of The Fallen Formation,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of The Knight-errant,Not on the exchange list,item,fill socket,,,boots,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of The Sentry,Not on the exchange list,item,fill socket,,,Warstaff,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of The Smiling Knight,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of The Unleashed,Not on the exchange list,item,fill socket,,,body armour,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of The Vile Knight,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Trampletoe,Not on the exchange list,item,fill socket,,,boots,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Trenchtimbre,Not on the exchange list,item,fill socket,,,One Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Twisted Empyrean,Not on the exchange list,item,fill socket,,,Two Hand Mace,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Tyranny's Grip,Not on the exchange list,item,fill socket,,,Spear,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Wanderlust,Not on the exchange list,item,fill socket,,,boots,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Wings of Caelyn,Not on the exchange list,item,fill socket,,,helmet,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Winter's Bite,Not on the exchange list,item,fill socket,,,Dagger,Aldur's Legacy,yes,,,,,settled,poe2db-items
+Legacy of Wulfsbane,Not on the exchange list,item,fill socket,,,shield,Aldur's Legacy,yes,,,,,settled,poe2db-items

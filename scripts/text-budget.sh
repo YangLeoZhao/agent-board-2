@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 fail=0 total=0
 while IFS= read -r f; do
   case $f in
+    crafting/*) continue ;;  # the crafting tools' own manuals, not the factory's docs
     research/*) continue ;;  # reference studies that informed the design, not product docs
     README.md) max=30 ;;
     CLAUDE.md) max=15 ;;

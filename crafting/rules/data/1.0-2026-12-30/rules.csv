@@ -1,0 +1,89 @@
+rule,belongs_to,when,looks_at,op,value,reason,status,source
+not corrupted,shared,,corrupted,=,0,the item is corrupted,settled,item-text
+not mirrored,shared,,mirrored,=,0,the item is mirrored,settled,item-text
+not sanctified,shared,,sanctified,=,0,the item is sanctified,settled,item-text
+minimum level,shared,min_mod_level,item level,>=,$min_mod_level,the item level is below the currency's minimum modifier level,settled,min-level
+maximum level,shared,max_item_level,item level,<=,$max_item_level,the item level is above the currency's maximum,settled,item-text
+item kind,shared,kinds,kind,in,$kinds,it does not work on this kind of item,settled,item-text
+crafted mods allowed,shared,,,is,1,,settled,item-text
+maximum quality,shared,,,is,20,,settled,item-text
+prefixes allowed,shared,,,is,item_kinds,,settled,item-text
+suffixes allowed,shared,,,is,item_kinds,,settled,item-text
+sockets allowed,shared,,,is,item_kinds,,likely,sockets-guide; leo-sockets
+mods that can appear,shared,,,is,normal,,settled,item-text
+full number needed,shared,,,is,yes,there is room or are mods for only part of it,settled,leo-nothing-to-do
+full number needed,annul,,,is,yes,only part of the mods can be removed,unsure,no-source
+remove which,shared,,,is,not fractured,,settled,item-text
+remove how many,shared,,,is,1,,settled,item-text
+add which,shared,,,is,any,,settled,item-text
+add how many,shared,,,is,1,,settled,item-text
+results,shared,,,is,all,,settled,item-text
+rarity,transmute,,rarity,in,normal,it needs a normal item,settled,item-text
+rarity,augment,,rarity,in,magic,it needs a magic item,settled,item-text
+rarity,regal,,rarity,in,magic,it needs a magic item,settled,item-text
+rarity,exalt,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,chaos,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,fracture,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,essence upgrade,,rarity,in,magic,it needs a magic item,settled,item-text
+rarity,essence swap,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,emotion on jewel,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,desecrate,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,chance,,rarity,in,normal,it needs a normal item,settled,item-text
+rarity,sacrifice,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,siphon,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,cultivate,,rarity,in,unique,it needs a unique item,settled,item-text
+rarity,convert all,,rarity,in,rare,it needs a rare item,settled,item-text
+rarity,unique to rune,,rarity,in,unique,it needs a unique item,settled,item-text
+rarity,alchemy,,rarity,in,normal; magic,it needs a normal or magic item,settled,item-text
+rarity,annul,,rarity,in,magic; rare,it needs a magic or rare item,settled,item-text
+rarity,mirror,,rarity,in,normal; magic; rare,a unique can't be mirrored,settled,item-text
+rarity,forgemark; upgrading mark; bloodvial; reforge,,rarity,in,rare,it needs a rare item,likely,forgemark-guides
+add how many,alchemy,,,is,4,,settled,item-text
+remove how many,alchemy,,,is,all,,settled,item-text
+remove which,alchemy,,,is,any,,settled,item-text
+add how many,chaos,,,is,as removed,,settled,item-text
+reroll which,divine,,,is,not fractured,,settled,item-text
+one crafted mod,essence upgrade; essence swap; emotion on jewel,,mods: crafted,<,@crafted mods allowed,it already has its crafted mod,settled,item-text
+own mod,essence upgrade; essence swap; emotion on jewel,,own mods,>=,1,it does nothing on this kind of item,settled,item-text
+own mod is new,essence upgrade; essence swap; emotion on jewel,,own mods not on the item,>=,1,the item already has a mod of this type,settled,item-text
+essence level,essence upgrade; essence swap,,own mod level,<=,#item level,the item level is below the level of the essence's mod,likely,leo-essence-level
+no second fracture,fracture,,mods: fractured,=,0,it already has a fractured mod,settled,item-text
+four mods,fracture,,"mods: not fractured, not desecrated, named",>=,4,it needs four mods that can be fractured,settled,item-text; leo-breach
+remove which,fracture,,,is,"not fractured, not desecrated, named",,settled,item-text
+no second fracture,forgemark; upgrading mark; bloodvial,,mods: fractured,=,0,it has a fractured mod,likely,forgemark-guides
+remove which,forgemark,,,is,named,,settled,item-text
+remove which,upgrading mark,,,is,named,,settled,item-text
+remove which,bloodvial,,,is,"named, suffix",,settled,item-text
+one bloodmark,bloodvial,,mods: bloodmark,=,0,it already has a bloodmark,likely,forgemark-guides
+one desecrated mod,desecrate,,mods: desecrated,=,0,it already has a desecrated mod,settled,item-text
+reveal which,desecrate,,,is,any,,settled,item-text
+rerolls allowed,desecrate; reveal,,,is,0,,settled,item-text
+lord kind,desecrate,lord,kind,in,weapon; quiver; jewellery,the lord omens only work on weapons and jewellery,likely,lord-omens
+not corrupted,reveal,,corrupted,>=,0,,settled,leo-unrevealed
+not mirrored,reveal,,mirrored,=,0,the item is mirrored,unsure,no-source
+not sanctified,reveal,,sanctified,=,0,the item is sanctified,unsure,no-source
+not corrupted,sacrifice; siphon,,corrupted,>=,1,it needs a corrupted item,settled,item-text
+not corrupted,second corruption; gem second corruption,,corrupted,=,1,it needs an item corrupted exactly once,settled,item-text
+not corrupted,identify,,corrupted,>=,0,,settled,item-text
+not mirrored,identify,,mirrored,>=,0,,settled,item-text
+not sanctified,identify,,sanctified,>=,0,,settled,item-text
+not corrupted,extract; cultivate,,corrupted,>=,0,,settled,item-text
+not mirrored,sacrifice; siphon; second corruption; extract; cultivate,,mirrored,=,0,the item is mirrored,unsure,no-source
+not sanctified,sacrifice; siphon; second corruption; extract; cultivate,,sanctified,=,0,the item is sanctified,unsure,no-source
+not corrupted,fill socket; upgrade rune,socket_bound,corrupted,=,0,a socket-bound augment needs an uncorrupted item,settled,item-text
+not sanctified,fill socket; upgrade rune; convert all; jewel socket; unique to rune,,sanctified,=,0,the item is sanctified,likely,calculator
+replaceable,shared,,,is,not socket-bound,,settled,item-text
+one of each limit group,shared,,,is,1,,settled,item-text
+enchantments,vaal,,,is,1,,settled,item-text
+weights,exalt,,,is,mod_weights,,settled,item-text
+quality spent,exalt,,,is,no,,settled,item-text
+quality below maximum,catalyst,,quality of this type,<,@maximum quality,it is already at its maximum quality,settled,item-text
+quality below maximum,quality; gem quality,,quality,<,@maximum quality,it is already at its maximum quality,settled,item-text
+quality at maximum,infuse,,quality,>=,@maximum quality,it needs its maximum quality first,settled,item-text
+quality above maximum,infuse,,quality above maximum,<,10,it is already 10 above its maximum quality,likely,corruption-guides
+room for a socket,artificer,,sockets,<,@sockets allowed,it already has every socket it can have,likely,sockets-guide; leo-sockets
+gem below level,gem level,becomes,gem level,<,$becomes,the gem is already at this level,settled,item-text
+gem below sockets,gem sockets,becomes,sockets,<,$becomes,the gem already has this many sockets,settled,item-text
+nothing to click on,make gem,,item,=,0,"an uncut gem makes a new gem, or raises one",settled,item-text
+item kind,emotion on amulet,,kind,in,amulet,it does not work on this kind of item,settled,item-text
+item kind,convert all,,kind,in,weapon,it only works on weapons,settled,item-text

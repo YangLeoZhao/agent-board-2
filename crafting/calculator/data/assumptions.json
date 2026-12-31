@@ -1,0 +1,39 @@
+{
+ "note": "Everything here is a guess or a dated reading, not Craft of Exile data. Results that depend on a guess say so.",
+ "base_prices": {
+  "Magic +2 Melee gloves": {"div": 0.8, "source": "playbook, trade listings 2026-12-24"},
+  "Fractured +3 Melee amulet": {"div": 24, "source": "playbook, trade listings 2026-12-25 (20 to 26)"}
+ },
+ "borrowed_weights": {
+  "Two Hand Sword": {
+   "from": "Two Hand Mace",
+   "own": {"5034": 1000, "7103": 500, "7142": 500},
+   "why": "Craft of Exile gives every sword mod the same weight, which is a placeholder. Leo accepts two-hand maces as the stand-in (2026-12-26). Three mods are not on maces: Dexterity takes the weight of Strength, and damaging ailment magnitude and the Frenzy Charge mod take the weight they have on bows and spears"
+  }
+ },
+ "refused_bases": [
+  {"names": ["Dagger", "Claw", "Flail", "One Hand Axe", "Two Hand Axe", "One Hand Sword", "Ruby", "Emerald", "Sapphire", "Grasping Mail",
+             "Low Tier (1-5)", "Mid Tier (6-10)", "Top Tier (11-15)", "Uber Tier", "Precursor Tablet", "Breach Precursor Tablet",
+             "Ritual Precursor Tablet", "Delirium Precursor Tablet", "Expedition Precursor Tablet", "Overseer Precursor Tablet",
+             "Abyss Precursor Tablet", "Irradiated Precursor Tablet", "Temple Precursor Tablet"],
+   "why": "Craft of Exile gives every mod on it the same placeholder weight, so there are no real odds to work with"},
+  {"names": ["Diamond", "Time-Lost Ruby", "Time-Lost Emerald", "Time-Lost Sapphire", "Time-Lost Diamond"],
+   "why": "Craft of Exile does not have it and no real mod weights are known, so there are no real odds to work with"}
+ ],
+ "guesses": {
+  "catalyst_boost": {"value": 1.2, "low": 1.2, "high": 7.4, "why": "the cautious end, chosen by Leo until his own results show the real figure. Craft of Exile uses 1.2x at 20% quality; nightbreak measured about 4x"},
+  "catalysts_per_slam": {"value": 20, "why": "one catalyst taken as 1% quality"},
+  "quality_per_use": {"value": 1, "why": "quality gained per scrap, whetstone, etcher or bauble. 1 at item level 82; several sites report 2 to 5 on lower items"},
+  "unique_chance": {"value": 0.001, "low": 0.0001, "high": 0.01, "why": "Orb of Chance. Nobody publishes it, and it differs per unique"},
+  "otherworldly_chance": {"value": 0.1, "low": 0.03, "high": 1, "why": "Altered Collarbone. Nobody publishes how often it offers an otherworldly mod"},
+  "rune_pool_weight": {"value": 1, "low": 0.2, "high": 5, "why": "weight of the mods that Kolr's Hunt and similar runes add, against the middle weight of the item's own mods"},
+  "caster_socket_chance": {"value": 0.25, "why": "Vaal Orb adding a socket to a wand, staff or sceptre. Leo's estimate (2026-12-30); that it happens is in the 0.2.0g patch notes, how often is not published"},
+  "putrefaction_mods": {"value": 6, "low": 4, "high": 6, "why": "Omen of Putrefaction gives 'up to 6' unrevealed mods. How often it gives fewer is not published"}
+ },
+ "amulet_suffix_worth": {
+  "why": "price multipliers from research/amulet_hedonic.json, 2026-12-26; only used to choose between revealed mods. The resistance and attribute pairs are guesses.",
+  "tiers": {"5074": {"5": 2.94, "3": 1.06}, "5057": {"1": 1.57}, "5036": {"6": 1.6, "4": 1.29}, "5040": {"4": 1.45, "2": 1.17},
+            "5869": {"0": 1.39}, "5075": {"3": 1.2}, "5033": {"6": 1.16}, "5760": {"0": 1.1}, "5762": {"0": 1.1}, "5764": {"0": 1.1},
+            "5761": {"0": 1.05}, "5763": {"0": 1.05}, "5765": {"0": 1.05}}
+ }
+}

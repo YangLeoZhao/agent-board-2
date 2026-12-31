@@ -1,0 +1,14 @@
+{
+ "base": {
+  "div": 3.4,
+  "source": "trade site 2026-12-30, 704 magic Solar Amulets with +3 Projectile at item level 75 or more, the cheapest 50 to 52 chaos; asking prices"
+ },
+ "scrap": {
+  "div": 0.45,
+  "source": "trade site 2026-12-30, 3287 rare Solar Amulets with +3 Projectile and another mod fractured, the cheapest 5 to 8 chaos; asking prices, not sales"
+ },
+ "sales": {
+  "source": "none yet: no sales are known, and the monitor only follows these up to 40 div. Asking prices on 2026-12-30 for Solar Amulets with the fracture, T1 spirit and global defences: with max ES 39%+ from 95 (19 listed), with life 120+ from 50, then 79 to 188 (13 listed), with a rarity prefix or suffix from 80 (17 listed), anything from 45 (133 listed)",
+  "div": {}
+ }
+}

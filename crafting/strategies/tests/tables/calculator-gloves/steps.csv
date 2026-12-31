@@ -1,0 +1,9 @@
+step,when,use,omens,choose,end
+Chaos,crit = 0,Chaos Orb,,,
+Throwaway,crit damage = 0; prefixes = 0,Exalted Orb,Omen of Sinistral Exaltation,,
+Hysteria,crit damage = 0,Essence of Hysteria,Omen of Sinistral Crystallisation,,
+Double slam,prefixes = 0,Perfect Exalted Orb,Omen of Greater Exaltation,,
+Desecrate,desecrated = 0,Ancient Rib,,,
+Reveal,unrevealed = 1,reveal,Omen of Abyssal Echoes,top flat,
+Finished,desecrated top flat = 1,,,,done
+Clear,desecrated = 1,Orb of Annulment,Omen of Light,,

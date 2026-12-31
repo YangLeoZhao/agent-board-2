@@ -1,0 +1,22 @@
+{
+ "base": {
+  "div": 6,
+  "source": "Leo paid 4 to 8 for most of his (2026-12-30). The trade site that day: 96 listed, the cheapest 3, then mostly 10 to 12, asking prices"
+ },
+ "other bases": {
+  "melee": {
+   "div": 20,
+   "source": "Leo, 2026-12-26: about 20 for a magic base with +2 Melee; not looked up again"
+  }
+ },
+ "scrap": {
+  "div": 0.4,
+  "source": "trade site 2026-12-30, 687 listed, the cheapest 5 to 12 chaos and then 1 div; asking prices, not sales"
+ },
+ "sales": {
+  "source": "smoothed over 69 three-flat gloves that left the listing monitor from 2026-12-24 to 2026-12-30, 19 of them confirmed; last asking price",
+  "div": {
+   "T1 T1 T1": 1222, "T1 T1 T2": 582, "T1 T1 T3": 452, "T1 T1 T4": 419, "T1 T2 T2": 471, "T1 T2 T3": 366, "T1 T2 T4": 339, "T1 T3 T3": 284, "T1 T3 T4": 263, "T1 T4 T4": 243, "T2 T2 T2": 381, "T2 T2 T3": 296, "T2 T2 T4": 274, "T2 T3 T3": 230, "T2 T3 T4": 213, "T2 T4 T4": 197, "T3 T3 T3": 178, "T3 T3 T4": 165, "T3 T4 T4": 153, "T4 T4 T4": 142
+  }
+ }
+}
