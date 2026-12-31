@@ -62,8 +62,8 @@ def build(goal, route):
     """The route as a strategy. It can add names, but not change the target's."""
     if set(route) - ROUTE_KEYS or ROUTE_KEYS - {"names"} - set(route):
         raise StrategyError(f"a route has {', '.join(sorted(ROUTE_KEYS))}, and nothing else")
-    if not route["why"]:
-        raise StrategyError("a route needs a reason in 'why'")
+    if not isinstance(route["why"], str) or not route["why"].strip():
+        raise StrategyError("a route needs a reason in 'why', as text")
     names = route.get("names", {})
     if not isinstance(names, dict) or not all(isinstance(route[k], dict) and all(isinstance(v, str) for v in route[k].values()) for k in S.PARTS):
         raise StrategyError("names, opening and finish must be objects, and every place a text")

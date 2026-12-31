@@ -69,7 +69,7 @@ class Refused(unittest.TestCase):
         for says, bad in [
                 ("cannot redefine the target's flat", broken(names={"flat": {"mods": FLATS, "tier": "T9"}})),
                 ("nothing else", broken(cost=5)), ("nothing else", broken(change={})), ("nothing else", broken(drop="finish")),
-                ("needs a reason", broken(why="")),
+                ("needs a reason", broken(why="")), ("needs a reason", broken(why=123)), ("needs a reason", broken(why=["x"])),
                 ("no place for price", broken("finish", price="3")),
                 ("no finish 'magic'", broken("finish", name="magic")),
                 ("needs mods", broken(names={"high": {"mods": FLATS}})),
