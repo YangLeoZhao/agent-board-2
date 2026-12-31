@@ -240,12 +240,37 @@ function notRunHere(...own: string[]): string {
   return `test.sh: slow tests not run here, CI runs them: ${SLOW_PATTERNS.filter((p) => !own.includes(p)).join(", ")}`;
 }
 
-/** scripts/test.sh in the scratch repository, with model-check and conformance limits no check reaches unless
+/** A directory for the ids a slow stand-in writes, whose processes are killed when the test ends. */
+function idsDir(): string {
+  const dir = tempDir("test-sh-ids-");
+  onTestFinished(() => {
+    for (const pid of readIds(dir)) if (pid > 0) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+  });
+  return dir;
+}
+
+/** The ids a slow stand-in wrote, its own and its child's; 0 for one it did not write. */
+function readIds(dir: string): number[] {
+  return ["pid", "child"].map((f) => (existsSync(join(dir, f)) ? Number(readFileSync(join(dir, f), "utf8")) : 0));
+}
+
+/** Waits up to 30 seconds for each process to be gone: no state, or a zombie's. */
+async function expectGone(pids: number[]): Promise<void> {
+  for (const pid of pids) {
+    expect(pid).toBeGreaterThan(0);
+    await vi.waitFor(() => {
+      const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+      if (stat !== "" && !stat.startsWith("Z")) throw new Error(`${pid} is still running: ${stat}`);
+    }, { timeout: 30_000, interval: 100 });
+  }
+}
+
+/** scripts/test.sh in the scratch repository, with model-check, conformance and test limits no check reaches unless
  * `extraEnv` says otherwise; a variable given as undefined is unset. */
 function runTestSh(repo: string, args: string[], extraEnv: Record<string, string | undefined> = {}) {
   const marker = join(repo, "markers.log");
   if (existsSync(marker)) rmSync(marker);
-  const env: NodeJS.ProcessEnv = { ...GIT_ENV, MARKER_FILE: marker, LIMIT_CONFIG: "100000", LIMIT_MODEL_CHECK: "100000", LIMIT_GRAPHS: "100000", LIMIT_CONFORMANCE: "100000", ...extraEnv };
+  const env: NodeJS.ProcessEnv = { ...GIT_ENV, MARKER_FILE: marker, LIMIT_CONFIG: "100000", LIMIT_MODEL_CHECK: "100000", LIMIT_GRAPHS: "100000", LIMIT_CONFORMANCE: "100000", LIMIT_TESTS: "100000", ...extraEnv };
   for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
   const res = spawnSync("bash", ["scripts/test.sh", ...args], {
     cwd: repo,
@@ -1276,31 +1301,6 @@ test("conform:${m}", () => {
   // T435: a build's conformance goes module by module, within LIMIT_GRAPHS each and LIMIT_CONFORMANCE in all.
   const LEFT = "test.sh: left to CI, not ended within";
 
-  /** A directory for the ids a slow stand-in writes, whose processes are killed when the test ends. */
-  function idsDir(): string {
-    const dir = tempDir("test-sh-ids-");
-    onTestFinished(() => {
-      for (const pid of readIds(dir)) if (pid > 0) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
-    });
-    return dir;
-  }
-
-  /** The ids a slow stand-in wrote, its own and its child's; 0 for one it did not write. */
-  function readIds(dir: string): number[] {
-    return ["pid", "child"].map((f) => (existsSync(join(dir, f)) ? Number(readFileSync(join(dir, f), "utf8")) : 0));
-  }
-
-  /** Waits up to 30 seconds for each process to be gone: no state, or a zombie's. */
-  async function expectGone(pids: number[]): Promise<void> {
-    for (const pid of pids) {
-      expect(pid).toBeGreaterThan(0);
-      await vi.waitFor(() => {
-        const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
-        if (stat !== "" && !stat.startsWith("Z")) throw new Error(`${pid} is still running: ${stat}`);
-      }, { timeout: 30_000, interval: 100 });
-    }
-  }
-
   test("each module's graphs are made, then its test runs, before the next module's graphs", () => {
     const repo = conformRepo();
     edit(repo, "core/test/conform.ts");
@@ -1413,7 +1413,8 @@ process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
       rmSync(log, { force: true });
       const r = runConform(repo, { LIMIT_LOG: log, ...env });
       expect(r.status, r.stdout + r.stderr).toBe(0);
-      const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" "));
+      // The tests' runs have their own limit (T436).
+      const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" ")).filter((c) => c[1] !== "scripts/vitest-tmp.sh");
       expect(calls.map((c) => c[1])).toEqual(["scripts/tlc-graphs.sh", "node_modules/.bin/vitest"]);
       return calls.map((c) => Number(c[0]));
     };
@@ -1471,5 +1472,185 @@ describe("scripts/test.sh full check", () => {
       expect(r.markers, name).toContain("test:b");
       expect(r.markers.filter((m) => m.startsWith("lima:lima:")), name).toEqual([]);
     }
+  });
+});
+
+describe("scripts/test.sh --changed tests' limits", () => {
+  // T436: the runs of scripts/vitest-tmp.sh in a build have LIMIT_TESTS in all; what is not ended in it is left to CI.
+  const own = () => readFileSync(join(ROOT, "scripts", "test.sh"), "utf8");
+  const ownLimit = (name: string) => Number(new RegExp(`^limit_\\w+=\\$\\{${name}:-(\\d+)\\}$`, "m").exec(own())?.[1]);
+  /** The pattern scripts/test.sh finds a failed test file with, as a line of vitest's output. */
+  const failedFile = () => new RegExp(/grep -qE '([^']+)'/.exec(own())?.[1] ?? "no pattern", "gm");
+  const STOPPED = "test.sh: the tests have not ended within";
+  const left = (seconds: number) => `test.sh: left to CI, not ended within ${seconds} s: the tests\n`;
+  const lima = (r: { markers: string[] }) => r.markers.filter((m) => m.startsWith("lima:lima:"));
+
+  /** Commits src/slow.test.ts, which imports runner/helper.ts, writes its id and a child's to TEST_IDS and waits two minutes. */
+  function addSlow(repo: string): void {
+    writeFileSync(
+      join(repo, "src", "slow.test.ts"),
+      `import { spawn } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
+import { test } from "vitest";
+import { h } from "../runner/helper.ts";
+test("slow", async () => {
+  const ids = process.env.TEST_IDS ?? "";
+  const child = spawn("sleep", ["120"], { stdio: "ignore" });
+  writeFileSync(ids + "/child.tmp", String(child.pid));
+  renameSync(ids + "/child.tmp", ids + "/child");
+  writeFileSync(ids + "/pid.tmp", String(process.pid));
+  renameSync(ids + "/pid.tmp", ids + "/pid");
+  await new Promise((resolve) => setTimeout(resolve, 120_000 * h));
+}, 300_000);
+`,
+    );
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "a slow test");
+  }
+
+  /** Commits src/b.test.ts failing. */
+  function failB(repo: string): void {
+    const file = join(repo, "src", "b.test.ts");
+    writeFileSync(file, readFileSync(file, "utf8").replace("expect(2).toBe(2);", "expect(2).toBe(3);"));
+    git(repo, "commit", "-q", "-am", "failing test");
+  }
+
+  /** `--changed` with LIMIT_TESTS of 2 seconds, or twice as many while vitest was stopped before the slow test began. */
+  function runStopped(repo: string, ids: string, env: Record<string, string> = {}) {
+    let seconds = 2;
+    let r = runChanged(repo, [], { TEST_IDS: ids, LIMIT_TESTS: String(seconds), ...env });
+    while (seconds < 32 && readIds(ids).includes(0)) {
+      seconds *= 2;
+      r = runChanged(repo, [], { TEST_IDS: ids, LIMIT_TESTS: String(seconds), ...env });
+    }
+    return { r, seconds };
+  }
+
+  test("the tests' limit, with the model check's and the conformance's, a type check and the lima guard, fits in 24 minutes", () => {
+    const [config, modelCheck, graphs, conformance, tests] =
+      ["LIMIT_CONFIG", "LIMIT_MODEL_CHECK", "LIMIT_GRAPHS", "LIMIT_CONFORMANCE", "LIMIT_TESTS"].map(ownLimit);
+    for (const n of [config, modelCheck, graphs, conformance, tests]) expect(n).toBeGreaterThan(0);
+    expect(config).toBeLessThanOrEqual(modelCheck!);
+    expect(graphs).toBeLessThanOrEqual(conformance!);
+    expect(tests).toBeGreaterThanOrEqual(840);
+    expect(modelCheck! + conformance! + tests! + 70 + 100).toBeLessThan(24 * 60);
+  });
+
+  test("each run of the tests gets what is left of LIMIT_TESTS, or scripts/test.sh's own", () => {
+    const repo = makeScratchRepo();
+    const log = join(tempDir("test-sh-limit-"), "limit.log");
+    // A stand-in for scripts/limit.ts: it notes its seconds and the command, then runs the command with no limit.
+    writeFileSync(
+      join(repo, "scripts", "limit.ts"),
+      `import { spawnSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+const [seconds, command, ...args] = process.argv.slice(2);
+appendFileSync(process.env.LIMIT_LOG ?? "", [seconds, command, args[0] ?? ""].join(" ") + "\\n");
+process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
+`,
+    );
+    // A stand-in for scripts/vitest-tmp.sh, whose related run takes 2 seconds and finds no test.
+    writeFileSync(
+      join(repo, "scripts", "vitest-tmp.sh"),
+      `#!/usr/bin/env bash\nif [[ $1 == related ]]; then sleep 2; echo "No affected test files found"; fi\n`,
+      { mode: 0o755 },
+    );
+    git(repo, "commit", "-q", "-am", "stand-ins for the limit and the tests");
+    writeFileSync(join(repo, "src", "b.ts"), "export const b = 2; // edited\n");
+    const limits = (env: Record<string, string | undefined>) => {
+      rmSync(log, { force: true });
+      const r = runChanged(repo, [], { LIMIT_LOG: log, ...env });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toContain("test.sh: reduced (1 files, no related tests)");
+      const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" "));
+      expect(calls.map((c) => c.slice(1))).toEqual([
+        ["scripts/vitest-tmp.sh", "related"],
+        ["scripts/vitest-tmp.sh", "related"],
+        ["scripts/vitest-tmp.sh", "--exclude"],
+      ]);
+      return calls.map((c) => Number(c[0]));
+    };
+    const [first, second, third] = limits({ LIMIT_TESTS: "1000" });
+    expect(first).toBe(1000);
+    expect(second).toBeLessThanOrEqual(998);
+    expect(third).toBeLessThanOrEqual(996);
+    expect(third).toBeGreaterThan(0);
+    expect(ownLimit("LIMIT_TESTS")).toBe(840);
+    expect(limits({ LIMIT_TESTS: undefined })[0]).toBe(ownLimit("LIMIT_TESTS"));
+  });
+
+  test("related tests not ended within LIMIT_TESTS are stopped and left to CI, and the lima guard runs", async () => {
+    const repo = makeScratchRepo();
+    addSlow(repo);
+    const ids = idsDir();
+    const tmp = tempDir("test-sh-tmp-");
+    writeFileSync(join(repo, "runner", "helper.ts"), "export const h = 1; // edited\n");
+    const { r, seconds } = runStopped(repo, ids, { TMPDIR: tmp });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).toContain(left(seconds));
+    expect(r.stdout).not.toContain(STOPPED);
+    expect(lima(r)).toContain("lima:lima:runner.test.ts");
+    expect(readdirSync(tmp)).toEqual([]);
+    await expectGone(readIds(ids));
+  });
+
+  test("a fallback's tests not ended within LIMIT_TESTS are stopped and left to CI, with no aggregate check", async () => {
+    const repo = makeScratchRepo();
+    addSlow(repo);
+    const ids = idsDir();
+    writeFileSync(join(repo, "server", "sim", "data.json"), "{}\n");
+    const { r, seconds } = runStopped(repo, ids);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain("test.sh: reduced (1 files)");
+    expect(r.stdout).toContain(left(seconds));
+    expect(r.markers).not.toContain("full:aggregate");
+    expect(lima(r)).toContain("lima:lima:runner.test.ts");
+    await expectGone(readIds(ids));
+  });
+
+  test("the pattern of a failed test file finds a failing file and one that cannot be read, and no other", () => {
+    const repo = makeScratchRepo();
+    failB(repo);
+    writeFileSync(join(repo, "server", "broken.test.ts"), 'import { x } from "./not-there.ts";\nexport const y = x;\n');
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "a test that cannot be read");
+    writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
+    const r = runChanged(repo);
+    expect(r.status, r.stdout + r.stderr).not.toBe(0);
+    expect(r.stdout).toContain("test.sh: reduced (1 files)");
+    const files = [...r.stdout.matchAll(failedFile())].map((m) => m[0].split(" ")[2]).sort();
+    expect(files, r.stdout).toEqual(["server/broken.test.ts", "src/b.test.ts"]);
+  });
+
+  test("tests stopped at LIMIT_TESTS after a test file had failed fail the command, with no lima guard", async () => {
+    const repo = makeScratchRepo();
+    failB(repo);
+    addSlow(repo);
+    const ids = idsDir();
+    writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
+    const r = runChanged(repo, [], { TEST_IDS: ids, LIMIT_TESTS: "15" });
+    if ([...r.stdout.matchAll(failedFile())].some((m) => m[0].includes(" src/b.test.ts "))) {
+      expect(r.status, r.stdout + r.stderr).toBe(1);
+      expect(r.stdout).toContain(`${STOPPED} 15 s, and a test file had failed by then\n`);
+      expect(r.stdout).not.toContain("left to CI");
+      expect(lima(r)).toEqual([]);
+    } else {
+      // A machine too slow for the failing file to end within 15 seconds.
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toContain(left(15));
+    }
+    await expectGone(readIds(ids));
+  });
+
+  test("with no argument the tests have no limit", () => {
+    const repo = makeScratchRepo();
+    addTest(repo, "src/load.test.ts", "test:load", "await new Promise((resolve) => setTimeout(resolve, 3_000));");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "a test file that takes 3 seconds to load");
+    const r = runTestSh(repo, [], { LIMIT_TESTS: "1" });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.markers).toContain("test:load");
+    expect(r.stdout).not.toContain("left to CI");
   });
 });

@@ -2,7 +2,8 @@
 # Runs the full test check, identical locally (`npm test`) and in CI (issue #218),
 # or `--changed [base]` for type check + vitest related on changed `.ts` files (#310) and, for any
 # other changed file, on the `.ts` files that name it and the tests beside it; first, a model check
-# of the specs it changed and those that use them (T407), then the conformance of the modules it asks for (T408).
+# of the specs it changed and those that use them (T407), then the conformance of the modules it asks for (T408);
+# its tests within LIMIT_TESTS (T436).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,6 +32,11 @@ limit_model_check=${LIMIT_MODEL_CHECK:-240}
 # left to CI. `npm run conformance`, scripts/tlc-graphs.sh and CI have none.
 limit_graphs=${LIMIT_GRAPHS:-45}
 limit_conformance=${LIMIT_CONFORMANCE:-180}
+# The tests' limit, in seconds, for the runs of scripts/vitest-tmp.sh in all (T436): tests_room is what is left,
+# empty with no limit; tests_left is 1 when tests not ended in it were left to CI. `npm test` and CI have none.
+limit_tests=${LIMIT_TESTS:-840}
+tests_room=""
+tests_left=0
 sim_dir=""
 list_dir=""
 cleanup() {
@@ -48,8 +54,48 @@ limited() {
   node scripts/limit.ts "$@"
 }
 
+# Runs scripts/vitest-tmp.sh with the arguments after the file it writes its output to, within tests_room,
+# and takes from tests_room the seconds it took.
+limited_tests() {
+  local out=$1 start=$SECONDS status=0
+  shift
+  limited "$tests_room" scripts/vitest-tmp.sh "$@" >"$out" 2>&1 || status=$?
+  tests_room=$((tests_room - (SECONDS - start)))
+  return "$status"
+}
+
+# For tests stopped at their limit, with their output in the file given: fails when it lists a failed test
+# file, as vitest does off a terminal (` <mark> <path> (3 tests | 1 failed)`, or `(0 test)` for one it could
+# not read), else leaves them to CI.
+tests_stopped() {
+  if grep -qE '^ [^ ]+ [^ ]+ \((0 test|[0-9]+ tests? \| [0-9]+ failed)' "$1"; then
+    echo "test.sh: the tests have not ended within $limit_tests s, and a test file had failed by then"
+    return 1
+  fi
+  echo "test.sh: left to CI, not ended within $limit_tests s: the tests"
+  tests_left=1
+}
+
+# Runs scripts/vitest-tmp.sh with the arguments given: with no limit, as it goes; else within tests_room,
+# its output at its end.
+run_tests() {
+  if [[ -z $tests_room ]]; then
+    scripts/vitest-tmp.sh "$@"
+    return
+  fi
+  local status=0
+  limited_tests "$list_dir/tests.out" "$@" || status=$?
+  cat "$list_dir/tests.out"
+  if [[ $status -eq 124 ]]; then
+    tests_stopped "$list_dir/tests.out"
+  else
+    return "$status"
+  fi
+}
+
 # With arguments (the --exclude options of the slow tests left to CI), runs every other test. When the
-# simulation is left out, so is the aggregate check, which reads only the simulation's summaries.
+# simulation is left out, so is the aggregate check, which reads only the simulation's summaries; and so
+# it is when the tests were left to CI.
 run_full() {
   scripts/text-budget.sh
   node_modules/.bin/tsc --noEmit
@@ -63,11 +109,13 @@ run_full() {
     echo "$not_run_here"
   fi
   if [[ $sim -eq 0 ]]; then
-    scripts/vitest-tmp.sh "$@"
+    run_tests "$@"
   else
     sim_dir=$(mktemp -d)
-    SIM_SUMMARY_DIR=$sim_dir scripts/vitest-tmp.sh "$@"
-    node server/sim/check-aggregate.ts "$sim_dir"
+    SIM_SUMMARY_DIR=$sim_dir run_tests "$@"
+    if [[ $tests_left -eq 0 ]]; then
+      node server/sim/check-aggregate.ts "$sim_dir"
+    fi
   fi
   run_lima_guard
 }
@@ -245,6 +293,7 @@ run_changed() {
     echo "test.sh: changed (0 files): nothing to run"
     return 0
   fi
+  tests_room=$limit_tests
 
   # A change with no path under a slow line's prefixes leaves that line's tests to CI (#310, #407, T433).
   local -a skip_args=() entry=()
@@ -360,14 +409,14 @@ run_changed() {
   local rel_status=0
   local excluded=0
   if [[ ${#skip_args[@]} -gt 0 ]]; then
-    scripts/vitest-tmp.sh related --run "${skip_args[@]}" "${related_args[@]}" >"$rel_out" 2>&1 || rel_status=$?
+    limited_tests "$rel_out" related --run "${skip_args[@]}" "${related_args[@]}" || rel_status=$?
     if [[ $rel_status -ne 0 ]] || ! grep -q "No affected test files found" "$rel_out"; then
       excluded=1
     fi
   fi
   if [[ $excluded -eq 0 ]]; then
     rel_status=0
-    scripts/vitest-tmp.sh related --run "${related_args[@]}" >"$rel_out" 2>&1 || rel_status=$?
+    limited_tests "$rel_out" related --run "${related_args[@]}" || rel_status=$?
   fi
   if [[ $rel_status -eq 0 ]] && grep -q "No affected test files found" "$rel_out"; then
     echo "test.sh: $fallback (${#changed[@]} files, no related tests)"
@@ -381,7 +430,9 @@ run_changed() {
     echo "$not_run_here"
   fi
   cat "$rel_out"
-  if [[ $rel_status -ne 0 ]]; then
+  if [[ $rel_status -eq 124 ]]; then
+    tests_stopped "$rel_out" || return
+  elif [[ $rel_status -ne 0 ]]; then
     return "$rel_status"
   fi
   if [[ $has_runner -eq 1 ]]; then
