@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { countProblems, readFloor, readReports } from "../../scripts/test-count.ts";
 import { DOOR_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
-import { STORIES } from "./stories.ts";
+import { RARE, STORIES } from "./stories.ts";
 
 const STARTS = [1, 251, 501, 751] as const;
 const DEFAULT_CHUNK_SEEDS = 250;
@@ -22,7 +22,13 @@ const COMPARE_KEYS = [
 const REVIEW_KEYS = ["moved", "dismissed", "left", "movedNear", "keptPush"] as const;
 
 export type AggregateResult =
-  | { readonly ok: true; readonly seeds: number; readonly actions: number; readonly webhookReads: number }
+  | {
+    readonly ok: true;
+    readonly seeds: number;
+    readonly actions: number;
+    readonly webhookReads: number;
+    readonly unseen: readonly string[]; // the rare actions (stories.ts RARE) that only the stories fired
+  }
   | { readonly ok: false; readonly failures: readonly string[] };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -51,7 +57,8 @@ export function parseExpectedChunkSeeds(raw: string | undefined = process.env["S
 }
 
 export function checkAggregate(dir: string, expectedChunkSeeds: number = parseExpectedChunkSeeds()): AggregateResult {
-  const fired = new Map<string, number>();
+  const fired = new Map<string, number>(); // what the seeds fired
+  const told = new Map<string, number>(); // what the stories fired, in the first chunk
   const compare: Record<(typeof COMPARE_KEYS)[number], number> = {
     lagged: 0,
     refused: 0,
@@ -102,9 +109,18 @@ export function checkAggregate(dir: string, expectedChunkSeeds: number = parseEx
         const n = readCount(raw.actions, a, `${file}.actions`, failures);
         if (n !== null) fired.set(a, (fired.get(a) ?? 0) + n);
       }
-      // The first chunk tells every story (sim-chunk.ts addStories): the floors of the rare cases rest on them.
-      if (start === STARTS[0]) {
-        for (const name of Object.keys(STORIES)) if (!((raw.actions[`Story.${name}`] as number | undefined ?? 0) > 0)) failures.push(`${file} did not tell the story ${name}`);
+    }
+
+    // The first chunk tells every story (sim-chunk.ts addStories), beside its seeds: the floors of the rare cases rest on them.
+    if (start === STARTS[0]) {
+      if (!isPlainObject(raw.told)) {
+        failures.push(`${file}.told must be an object`);
+      } else {
+        for (const a of Object.keys(raw.told)) {
+          const n = readCount(raw.told, a, `${file}.told`, failures);
+          if (n !== null) told.set(a, n);
+        }
+        for (const name of Object.keys(STORIES)) if (!((told.get(`Story.${name}`) ?? 0) > 0)) failures.push(`${file} did not tell the story ${name}`);
       }
     }
 
@@ -129,10 +145,19 @@ export function checkAggregate(dir: string, expectedChunkSeeds: number = parseEx
 
   const expectedTotal = expectedChunkSeeds * STARTS.length;
   if (seeds !== expectedTotal) failures.push(`expected ${expectedTotal} seeds, got ${seeds}`);
-  for (const a of TICKET_ACTIONS) {
-    if (!((fired.get(a) ?? 0) > 0)) failures.push(`Ticket action ${a} fired 0 times`);
+  // The floor of a rare action rests on the stories alone, every other on the seeds alone.
+  const rare: ReadonlySet<string> = new Set(RARE);
+  const unseen: string[] = [];
+  for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS]) {
+    const name = (TICKET_ACTIONS as readonly string[]).includes(a) ? `Ticket action ${a}` : a;
+    const seen = (fired.get(a) ?? 0) > 0;
+    if (rare.has(a)) {
+      if (!((told.get(a) ?? 0) > 0)) failures.push(`${name} fired 0 times in the stories`);
+      if (!seen) unseen.push(a);
+    } else if (!seen) {
+      failures.push(`${name} fired 0 times in the seeds`);
+    }
   }
-  for (const a of [...DOOR_ACTIONS, ...OUTSIDE_ACTIONS]) if (!((fired.get(a) ?? 0) > 0)) failures.push(`${a} fired 0 times`);
   for (const k of COMPARE_KEYS) {
     if (!(compare[k] > 0)) failures.push(`compare ${k} counted 0 times`);
   }
@@ -142,7 +167,7 @@ export function checkAggregate(dir: string, expectedChunkSeeds: number = parseEx
   }
 
   if (failures.length > 0) return { ok: false, failures };
-  return { ok: true, seeds, actions: TICKET_ACTIONS.length, webhookReads };
+  return { ok: true, seeds, actions: TICKET_ACTIONS.length, webhookReads, unseen };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -163,6 +188,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     for (const f of result.failures) console.error(`sim aggregate check failed: ${f}`);
     process.exit(1);
   }
+  for (const a of result.unseen) console.log(`sim aggregate: only the stories fired ${a}`);
   console.log(
     `sim aggregate ok: ${result.seeds} seeds, ${result.actions}/${result.actions} Ticket actions, webhookReads=${result.webhookReads}`,
   );
