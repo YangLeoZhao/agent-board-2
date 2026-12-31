@@ -27,6 +27,10 @@ not_run_here=""
 # The model check's limits, in seconds, for each config and in all (T434); TLC_LIMITS in scripts/tlc.sh.
 limit_config=${LIMIT_CONFIG:-45}
 limit_model_check=${LIMIT_MODEL_CHECK:-240}
+# The conformance's limits, in seconds, for a module's graphs and in all (T435): what is not ended in them is
+# left to CI. `npm run conformance`, scripts/tlc-graphs.sh and CI have none.
+limit_graphs=${LIMIT_GRAPHS:-45}
+limit_conformance=${LIMIT_CONFORMANCE:-180}
 sim_dir=""
 list_dir=""
 cleanup() {
@@ -34,6 +38,15 @@ cleanup() {
   if [[ -n ${list_dir-} ]]; then rm -rf "$list_dir"; fi
 }
 trap cleanup EXIT
+
+# Runs a command, given after the seconds it has, in a process group of its own (scripts/limit.ts): with
+# exit code 124, and no other way, when it was stopped at that time or had none left to start.
+limited() {
+  if [[ $1 -le 0 ]]; then
+    return 124
+  fi
+  node scripts/limit.ts "$@"
+}
 
 # With arguments (the --exclude options of the slow tests left to CI), runs every other test. When the
 # simulation is left out, so is the aggregate check, which reads only the simulation's summaries.
@@ -123,20 +136,22 @@ check_specs() {
   TLC_LIMITS="$limit_config $limit_model_check" scripts/tlc.sh ${modules[@]+"${modules[@]}"}
 }
 
-# Makes anew every graph of the modules whose conformance the paths given ask for (scripts/spec-modules.ts
-# conformance), then runs their conformance tests: after the model check and before any test (T408). A graph
-# that cannot be made or a failing test fails the command. With no such module, nothing.
+# For each module whose conformance the paths given ask for (scripts/spec-modules.ts conformance), in turn,
+# makes its graphs anew, then runs its conformance test: after the model check and before any test (T408).
+# A graph that cannot be made or a failing test fails the command. With no such module, nothing. A module's
+# graphs have the lesser of limit_graphs and what is left of limit_conformance, its test what is left (T435):
+# a module stopped, or with no time left, is left to CI and the command goes on; after stopped graphs its
+# test does not run and its part-made graphs, .tlc/graph/<Module>.* and <Module>_*, are deleted.
 check_conformance() {
   if [[ $# -eq 0 ]]; then
     return 0
   fi
   local out m
-  local -a modules=() tests=()
+  local -a modules=()
   out=$(printf '%s\0' "$@" | node scripts/spec-modules.ts conformance) || return
   while IFS= read -r m; do
     if [[ -n $m ]]; then
       modules+=("$m")
-      tests+=("core/test/$(printf '%s' "$m" | tr '[:upper:]' '[:lower:]').conformance.ts")
     fi
   done <<<"$out"
   if [[ ${#modules[@]} -eq 0 ]]; then
@@ -148,8 +163,25 @@ check_conformance() {
   if [[ -z ${TLA2TOOLS-} && ! -f .tools/tla2tools.jar ]]; then
     scripts/fetch-tlc.sh || return
   fi
-  scripts/tlc-graphs.sh "${modules[@]}" || return
-  node_modules/.bin/vitest run -c vitest.conformance.config.ts "${tests[@]}" || return
+  local end=$((SECONDS + limit_conformance)) room status left=""
+  for m in "${modules[@]}"; do
+    room=$((end - SECONDS)) status=0
+    limited $((room < limit_graphs ? room : limit_graphs)) scripts/tlc-graphs.sh "$m" || status=$?
+    if [[ $status -eq 124 ]]; then
+      rm -rf ".tlc/graph/$m"[._]*
+    elif [[ $status -eq 0 ]]; then
+      limited $((end - SECONDS)) node_modules/.bin/vitest run -c vitest.conformance.config.ts \
+        "core/test/$(printf '%s' "$m" | tr '[:upper:]' '[:lower:]').conformance.ts" || status=$?
+    fi
+    if [[ $status -eq 124 ]]; then
+      left+=", $m"
+    elif [[ $status -ne 0 ]]; then
+      return "$status"
+    fi
+  done
+  if [[ -n $left ]]; then
+    echo "test.sh: left to CI, not ended within $limit_graphs s of graphs each and $limit_conformance s in all: conformance of ${left:2}"
+  fi
 }
 
 run_changed() {
