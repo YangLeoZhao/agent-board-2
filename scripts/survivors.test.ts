@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
-import { changedLines, isProduct, isSlow, isTest, main, plan, planOf, planText, slowPatterns, USAGE } from "./survivors.ts";
+import { changedLines, type Clock, isProduct, isSlow, isTest, LIMIT_MS, main, plan, planOf, planText, plant, PLANTED_MAX, slowPatterns, TOOL, USAGE } from "./survivors.ts";
 
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
 const GIT_ENV = {
@@ -276,5 +276,342 @@ describe("scripts/survivors.ts plan and main in a repository", () => {
       expect(await main(argv, ROOT, (t) => (out += t)), argv.join(" ")).toBe(2);
       expect(out, argv.join(" ")).toBe(`${USAGE}\n`);
     }
+  });
+});
+
+// A stand-in for the tool, at core/bin/stryker.js of a directory of its own. It notes what it was given and
+// where it runs, writes the events of scenario.json as the tool names them, then `ready`, and ends with the
+// scenario's status or stays. At SIGTERM it writes `term`, and ends unless it is deaf.
+const STAND_IN = `
+const { execFileSync, spawn } = require("node:child_process");
+const fs = require("node:fs");
+const { join } = require("node:path");
+const here = join(__dirname, "..", "..");
+const scenario = JSON.parse(fs.readFileSync(join(here, "scenario.json"), "utf8"));
+process.on("SIGTERM", () => {
+  fs.writeFileSync(join(here, "term"), "");
+  if (!scenario.deaf) process.exit(143);
+});
+const settings = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const child = scenario.child ? spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid : null;
+fs.writeFileSync(join(here, "notes.json"), JSON.stringify({
+  argv: process.argv.slice(2),
+  cwd: process.cwd(),
+  settings,
+  pid: process.pid,
+  child,
+  head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+  modules: fs.readlinkSync("node_modules"),
+  env: { GITHUB_ACTIONS: process.env.GITHUB_ACTIONS ?? null, GITHUB_STEP_SUMMARY: process.env.GITHUB_STEP_SUMMARY ?? null, TMPDIR: process.env.TMPDIR ?? null },
+}));
+const dir = settings.eventReporter.baseDir;
+fs.mkdirSync(dir, { recursive: true });
+scenario.events.forEach(([name, text], i) => {
+  fs.writeFileSync(join(dir, String(i).padStart(5, "0") + "-" + name + ".json"), text.replaceAll("<tree>/", process.cwd() + "/"));
+});
+process.stdout.write(scenario.output);
+fs.writeFileSync(join(here, "ready"), "");
+if (scenario.stays) setInterval(() => {}, 1000);
+else process.exit(scenario.status);
+`;
+
+interface Scenario {
+  events: [name: string, text: string][];
+  output?: string;
+  status?: number;
+  stays?: boolean;
+  deaf?: boolean;
+  child?: boolean;
+}
+interface Notes {
+  argv: string[];
+  cwd: string;
+  settings: unknown;
+  pid: number;
+  child: number | null;
+  head: string;
+  modules: string;
+  env: Record<string, string | null>;
+}
+type Location = { start: { line: number; column: number }; end: { line: number; column: number } };
+type Mutant = { id: string; fileName: string; location: Location; replacement: string; status?: string };
+
+const AUX = "export const twice = (n: number): number => n * 2;\n";
+const CALC = "export function calc(a: number, b: number): number {\n  if (a > b && b > 0) return a - b;\n  return a + b * 2;\n}\n";
+const LONG = `export const long = "${"x".repeat(109)}";\nexport const pair = [\n    1,   2];\n`;
+const MANY = lines(1, 260, "export const v");
+
+// The place of the first `needle` in text, lines and columns from 0, the end after it.
+function place(text: string, needle: string): Location {
+  const at = text.indexOf(needle);
+  if (at === -1) throw new Error(`no ${needle}`);
+  const pos = (i: number) => {
+    const before = text.slice(0, i).split("\n");
+    return { line: before.length - 1, column: before.at(-1)!.length };
+  };
+  return { start: pos(at), end: pos(at + needle.length) };
+}
+
+const mutant = (id: string, file: string, location: Location, replacement: string, status?: string): Mutant => ({
+  id, fileName: `<tree>/${file}`, location, replacement, ...(status === undefined ? {} : { status }),
+});
+const planReady = (mutants: Mutant[]): [string, string] => ["onMutationTestingPlanReady", JSON.stringify({ mutantPlans: mutants.map((m) => ({ plan: "Run", mutant: m })) })];
+const tested = (m: Mutant, status: string): [string, string] => ["onMutantTested", JSON.stringify({ ...m, status })];
+const DRY_RUN: [string, string] = ["onDryRunCompleted", "{}"];
+
+// A repository whose branch `change` adds lines 2-3 of core/calc.ts and the files core/aux.ts, core/long.ts and core/many.ts.
+function changeRepository(): string {
+  const repo = tempDir("survivors-");
+  write(repo, "scripts/test.sh", TABLE);
+  write(repo, "core/calc.ts", "export function calc(a: number, b: number): number {\n  return 0;\n}\n");
+  write(repo, "core/calc.test.ts", "test\n");
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  git(repo, "checkout", "-q", "-b", "change");
+  write(repo, "core/calc.ts", CALC);
+  write(repo, "core/aux.ts", AUX);
+  write(repo, "core/long.ts", LONG);
+  write(repo, "core/many.ts", MANY);
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "change");
+  return repo;
+}
+
+// Plants with the stand-in in a scenario, on a clock of the test's own: sleep() moves it on by a minute only
+// while the stand-in stays, once it is ready, and while it is under the deadline or the stand-in was told to end.
+async function planted(scenario: Scenario | null, change?: (repo: string) => void) {
+  const repo = changeRepository();
+  change?.(repo);
+  const tool = tempDir("survivors-tool-");
+  if (scenario !== null) {
+    write(tool, "core/bin/stryker.js", STAND_IN);
+    write(tool, "scenario.json", JSON.stringify({ output: "", status: 0, ...scenario }));
+  }
+  const tmp = realpathSync(tempDir("survivors-tmp-"));
+  vi.stubEnv("TMPDIR", tmp);
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", join(repo, "summary.md"));
+  let now = 1_000_000;
+  const deadline = now + LIMIT_MS;
+  const clock: Clock = {
+    now: () => now,
+    sleep: async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      if (scenario?.stays === true && existsSync(join(tool, "ready")) && (now < deadline || existsSync(join(tool, "term")))) now += 60_000;
+    },
+  };
+  const outcome = await plant(repo, plan(repo, "main"), deadline, clock, tool);
+  const notesFile = join(tool, "notes.json");
+  const notes = existsSync(notesFile) ? (JSON.parse(readFileSync(notesFile, "utf8")) as Notes) : null;
+  return { outcome, notes, repo, tool, tmp, termed: existsSync(join(tool, "term")), left: readdirSync(tmp) };
+}
+
+// Whether a process is alive: one that has ended and waits to be collected is not.
+function alive(pid: number): boolean {
+  const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  return stat !== "" && !stat.startsWith("Z");
+}
+
+describe("scripts/survivors.ts plant", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test("every status, each fault word for word and in order, in a clone of HEAD with the settings whole", async () => {
+    const m = [
+      mutant("1", "core/calc.ts", place(CALC, "a > b"), "a >= b"),
+      mutant("2", "core/calc.ts", place(CALC, "&&"), "||"),
+      mutant("3", "core/calc.ts", place(CALC, "b > 0"), "b >= 0"),
+      mutant("4", "core/calc.ts", place(CALC, "a - b"), "a + b"),
+      mutant("5", "core/calc.ts", place(CALC, "a + b * 2"), "a + b / 2"),
+      mutant("6", "core/calc.ts", place(CALC, "b * 2"), "b / 2"),
+      mutant("7", "core/aux.ts", place(AUX, "n * 2"), "n / 2", "NoCoverage"),
+      mutant("8", "core/calc.ts", place(CALC, "{"), "{}"),
+      mutant("9", "core/aux.ts", place(AUX, "(n: number)"), "()"),
+    ];
+    const statuses = ["Killed", "RuntimeError", "CompileError", "Timeout", "Survived", "NoCoverage", null, "Ignored", "Pending"];
+    const events = [DRY_RUN, planReady([...m].reverse()), ...m.flatMap((x, i) => (statuses[i] === null ? [] : [tested(x, statuses[i]!)]))];
+    const { outcome, notes, repo, tool, tmp, left } = await planted({ events });
+    expect(outcome).toEqual({
+      faults: [
+        { file: "core/aux.ts", line: 1, column: 45, was: "n * 2", now: "n / 2", state: "unrun" },
+        { file: "core/calc.ts", line: 2, column: 7, was: "a > b", now: "a >= b", state: "caught" },
+        { file: "core/calc.ts", line: 2, column: 13, was: "&&", now: "||", state: "caught" },
+        { file: "core/calc.ts", line: 2, column: 16, was: "b > 0", now: "b >= 0", state: "caught" },
+        { file: "core/calc.ts", line: 2, column: 30, was: "a - b", now: "a + b", state: "slow" },
+        { file: "core/calc.ts", line: 3, column: 10, was: "a + b * 2", now: "a + b / 2", state: "left" },
+        { file: "core/calc.ts", line: 3, column: 14, was: "b * 2", now: "b / 2", state: "unrun" },
+      ],
+      cut: null,
+      failed: null,
+      seconds: 0,
+    });
+    expect(notes).not.toBeNull();
+    const dir = dirname(notes!.cwd);
+    expect(dirname(dir)).toBe(tmp);
+    expect(dir).toMatch(/\/survivors-[^/]+$/);
+    expect(notes!.argv).toEqual(["run", join(dir, "stryker.json")]);
+    expect(notes!.cwd).toBe(join(dir, "tree"));
+    expect(notes!.head).toBe(git(repo, "rev-parse", "HEAD").trim());
+    expect(notes!.modules).toBe(join(repo, "node_modules"));
+    expect(notes!.env).toEqual({ GITHUB_ACTIONS: null, GITHUB_STEP_SUMMARY: null, TMPDIR: tmp });
+    expect(notes!.settings).toEqual({
+      testRunner: "vitest",
+      plugins: [join(tool, "vitest-runner/dist/src/index.js")],
+      mutate: ["core/aux.ts:1-1", "core/calc.ts:2-3", "core/long.ts:1-3", "core/many.ts:1-260"],
+      testFiles: ["core/calc.test.ts"],
+      vitest: { related: false, pool: "forks" },
+      disableTypeChecks: false,
+      inPlace: true,
+      mutator: { excludedMutations: ["StringLiteral", "Regex", "ObjectLiteral"] },
+      ignoreStatic: true,
+      timeoutFactor: 3,
+      timeoutMS: 10_000,
+      reporters: ["event-recorder"],
+      eventReporter: { baseDir: join(dir, "events") },
+      tempDirName: join(dir, "kept"),
+      allowConsoleColors: false,
+    });
+    expect(left).toEqual([]);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  test("a place of 111 characters gives 59 and …; blanks and line ends are one blank; the text is HEAD's", async () => {
+    const m = [
+      mutant("1", "core/long.ts", place(LONG, `"${"x".repeat(109)}"`), "y"),
+      mutant("2", "core/long.ts", place(LONG, "[\n    1,   2]"), "[\n  ]"),
+    ];
+    const { outcome } = await planted({ events: [planReady(m), tested(m[0]!, "Survived"), tested(m[1]!, "Killed")] }, (repo) => {
+      write(repo, "core/long.ts", "export const long = 1;\nexport const pair = 2;\nexport const other = 3;\n");
+    });
+    expect(outcome.faults).toEqual([
+      { file: "core/long.ts", line: 1, column: 21, was: `"${"x".repeat(58)}…`, now: "y", state: "left" },
+      { file: "core/long.ts", line: 2, column: 21, was: "[ 1, 2]", now: "[ ]", state: "caught" },
+    ]);
+    expect(outcome.faults[0]!.was).toHaveLength(60);
+  });
+
+  const STOPPED = [
+    mutant("1", "core/calc.ts", place(CALC, "a > b"), "a >= b"),
+    mutant("2", "core/calc.ts", place(CALC, "b > 0"), "b >= 0"),
+    mutant("3", "core/calc.ts", place(CALC, "a - b"), "a + b"),
+    mutant("4", "core/calc.ts", place(CALC, "{"), "{}", "Ignored"),
+  ];
+  const STOPPED_EVENTS: [string, string][] = [
+    DRY_RUN,
+    planReady(STOPPED),
+    tested(STOPPED[0]!, "Killed"),
+    tested(STOPPED[1]!, "Survived"),
+    ["onMutantTested", JSON.stringify({ ...STOPPED[2], status: "Killed" }).slice(0, 30)],
+  ];
+
+  for (const deaf of [false, true]) {
+    test(`a stand-in that stays${deaf ? ", deaf to SIGTERM," : ""} is stopped at the deadline, with its child`, async () => {
+      const { outcome, notes, termed, left } = await planted({ events: STOPPED_EVENTS, stays: true, child: true, deaf });
+      expect(outcome.faults.map((f) => [f.line, f.column, f.state])).toEqual([[2, 7, "caught"], [2, 16, "left"], [2, 30, "untried"]]);
+      expect(outcome.cut).toBe("time");
+      expect(outcome.failed).toBeNull();
+      expect(outcome.seconds).toBeGreaterThanOrEqual(300);
+      expect(termed).toBe(true);
+      expect(notes!.child).toEqual(expect.any(Number));
+      await vi.waitFor(() => {
+        expect(alive(notes!.pid)).toBe(false);
+        expect(alive(notes!.child!)).toBe(false);
+      });
+      expect(left).toEqual([]);
+    });
+  }
+
+  const MANY_MUTANTS = Array.from({ length: 260 }, (_, i) =>
+    mutant(String(i + 1), "core/many.ts", place(MANY, `export const v${i + 1}\n`), `v${i + 1}x`, i < 10 ? "NoCoverage" : undefined),
+  );
+  const MANY_EVENTS: [string, string][] = [
+    DRY_RUN,
+    planReady([...MANY_MUTANTS].reverse()),
+    ...MANY_MUTANTS.slice(10, 250).map((m, i) => tested(m, i % 2 === 0 ? "Killed" : "Survived")),
+  ];
+
+  for (const stays of [true, false]) {
+    test(`past ${PLANTED_MAX} faults tried the rest are untried, the tool ${stays ? "staying and told to end" : "ending by itself"}`, async () => {
+      const { outcome, termed, left } = await planted({ events: MANY_EVENTS, stays });
+      const count = (s: string) => outcome.faults.filter((f) => f.state === s).length;
+      expect([count("unrun"), count("caught"), count("left"), count("untried")]).toEqual([10, 100, 100, 50]);
+      expect(outcome.faults.findIndex((f) => f.state === "untried")).toBe(210);
+      expect(outcome.faults[210]).toMatchObject({ file: "core/many.ts", line: 211, column: 1, was: "export const v211 ", now: "v211x" });
+      expect(outcome.cut).toBe("limit");
+      expect(outcome.failed).toBeNull();
+      expect(outcome.seconds).toBeLessThan(300);
+      expect(termed).toBe(stays);
+      expect(left).toEqual([]);
+    });
+  }
+
+  test("a tool that ends by itself with one result of two leaves the other untried", async () => {
+    const m = STOPPED.slice(0, 2);
+    const { outcome } = await planted({ events: [planReady(m), tested(m[0]!, "Killed")], status: 0 });
+    expect(outcome).toEqual({
+      faults: [
+        { file: "core/calc.ts", line: 2, column: 7, was: "a > b", now: "a >= b", state: "caught" },
+        { file: "core/calc.ts", line: 2, column: 16, was: "b > 0", now: "b >= 0", state: "untried" },
+      ],
+      cut: "ended",
+      failed: null,
+      seconds: 0,
+    });
+  });
+
+  test("with no plan: a test that fails the first run, a status, the deadline, and a tool that is not there", async () => {
+    const output = [
+      "12:00:00 (1) INFO DryRunExecutor Starting initial test run.",
+      "12:00:01 (1) ERROR DryRunExecutor One or more tests failed in the initial test run:",
+      "\tcore/calc.test.ts > calc adds",
+      "\t\tAssertionError: expected 3 to be 4",
+      "\tcore/calc.test.ts > calc   subtracts, with a name long enough that it is cut short at sixty",
+      "\t\tAssertionError: expected 1 to be 2",
+      "\tcore/aux.test.ts > twice",
+      "12:00:01 (1) ERROR Stryker There were failed tests in the initial test run.",
+      "",
+    ].join("\n");
+    expect((await planted({ events: [DRY_RUN], output, status: 1 })).outcome).toEqual({
+      faults: [],
+      cut: null,
+      failed: "with no fault planted, a test fails in a clone of the change: core/calc.test.ts > calc adds; core/calc.test.ts > calc subtracts, with a name long enough…",
+      seconds: 0,
+    });
+    expect((await planted({ events: [], output: "something else\n", status: 3 })).outcome).toEqual({ faults: [], cut: null, failed: "the tool ended with status 3", seconds: 0 });
+    const stayed = await planted({ events: [DRY_RUN, ["onMutationTestingPlanReady", "{\"mutantPl"]], stays: true });
+    expect(stayed.outcome).toMatchObject({ faults: [], cut: null, failed: "the time ended before a fault was planted" });
+    expect(stayed.outcome.seconds).toBeGreaterThanOrEqual(300);
+    expect(stayed.left).toEqual([]);
+    const missing = await planted(null);
+    expect(missing.outcome).toEqual({ faults: [], cut: null, failed: "the tool is not installed: run `npm ci` in scripts/survivors", seconds: 0 });
+    expect(missing.notes).toBeNull();
+    expect(missing.left).toEqual([]);
+  });
+
+  test("the tool's own package, scripts/survivors: two packages of one version, legacy peers, a lock from the registry", () => {
+    const dir = join(ROOT, "scripts/survivors");
+    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name: string; private: boolean; devDependencies: Record<string, string> };
+    expect(pkg.name).toBe("survivors-tool");
+    expect(pkg.private).toBe(true);
+    expect(Object.keys(pkg.devDependencies).sort()).toEqual(["@stryker-mutator/core", "@stryker-mutator/vitest-runner"]);
+    const versions = new Set(Object.values(pkg.devDependencies));
+    expect(versions.size).toBe(1);
+    expect([...versions][0]).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(readFileSync(join(dir, ".npmrc"), "utf8")).toBe("legacy-peer-deps=true\n");
+    const lock = JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8")) as {
+      packages: Record<string, { devDependencies?: Record<string, string>; resolved?: string; integrity?: string }>;
+    };
+    expect(lock.packages[""]!.devDependencies).toEqual(pkg.devDependencies);
+    const installed = Object.entries(lock.packages).filter(([path]) => path !== "");
+    expect(installed.length).toBeGreaterThan(50);
+    for (const [path, entry] of installed) {
+      expect(entry.resolved, path).toMatch(/^https:\/\/registry\.npmjs\.org\//);
+      expect(entry.integrity, path).toMatch(/^sha512-/);
+      expect(["vitest", "vite", "typescript"], path).not.toContain(path.split("node_modules/").at(-1));
+    }
+    expect(readFileSync(join(ROOT, ".gitignore"), "utf8").split("\n")).toContain("node_modules/");
+    expect(TOOL).toBe("scripts/survivors/node_modules/@stryker-mutator");
   });
 });
