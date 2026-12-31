@@ -268,6 +268,15 @@ test("cleaning takes time in proportion to the length", async () => {
     ["cog_ half a million times", "cog_".repeat(500_000)],
     ["a million CSI starts", "\x1b[".repeat(1_000_000)],
     ["a million CSI parameter digits", `\x1b[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
+    ["a million OSC starts", "\x1b]".repeat(500_000)],
+    ["a million 8-bit OSC starts", "\x9d".repeat(1_000_000)],
+    ["titles", filled("\x1b]0;t\x07", 1_000_000)],
+    ["token starts between titles", filled("ghp_a\x1b]0;b\x07", 1_000_000)],
+    ["titles with no end, one a line", filled("\x1b]0;t\n", 1_000_000)],
+    ["a letter and ESC ( B", filled("a\x1b(B", 1_000_000)],
+    ["8-bit colours", filled("\x9b1;31m", 1_000_000)],
+    ["a title of a million letters with no end", `\x1b]0;${"a".repeat(1_000_000)}`],
+    ["a million 8-bit CSI parameter digits", `\x9b${"1".repeat(1_000_000)}${GH}`],
   ] as const) {
     expect(await best(text), name).toBeLessThanOrEqual(50 * await words(text.length));
   }
@@ -510,5 +519,53 @@ test.each([
   ["colours", "\x1b[1;31mred\x1b[0m \x1b[38;5;208morange\x1b[0m \x1b[48;2;10;20;30mbg\x1b[0m"],
   ["right-to-left marks", "\u{200F}\u{5E9}\u{5DC}\u{5D5}\u{5DD}\u{200F}"],
 ])("%s stays", (_, text) => {
+  expect(scrubText(text)).toBe(text);
+});
+
+// A terminal's sequences other than `ESC [` (TERMINAL_SEQUENCE), each with a character no token has.
+const SEQUENCES: readonly string[] = [
+  "\x9b1;31m", "\x1b(B", "\x1b>", "\x1b]0;window title\x07", "\x1b]8;;https://h.example/a\x1b\\", "\x9d0;t\x9c", "\x1bPq#0;2;0\x1b\\",
+  "\x90q#0\x9c", "\x1bXa b\x1b\\", "\x1b^a b\x07", "\x1b_Ga=q;\x1b\\", "\x9fa;\x9c",
+];
+const GH = `ghp_${"Ab9".repeat(12)}`;
+
+test.each(SEQUENCES)("after the terminal sequence %j: a bearer value, a basic value and a token go, and the sequence stays; with an address, all go", (c) => {
+  expect(scrubText(`auth Bearer${c}${BEARER_VALUE} ok`)).toBe(`auth Bearer${c}[redacted] ok`);
+  expect(scrubText(`auth${c}Bearer ${BEARER_VALUE} ok`)).toBe(`auth${c}Bearer [redacted] ok`);
+  expect(scrubText(`auth Basic${c}${BASIC_VALUE} ok`)).toBe(`auth Basic${c}[redacted] ok`);
+  expect(scrubText(`token${c}${TOKEN} ok`)).toBe(`token${c}[redacted] ok`);
+  expect(scrubText(`from${c}${ADDRESS} ok`)).toBe("[redacted] ok");
+});
+
+test.each(SEQUENCES)("the terminal sequence %j at every place inside a token or a bearer value: all of it goes, the sequence too", (c) => {
+  for (let i = 1; i < TOKEN.length; i++) {
+    expect(scrubText(`token ${TOKEN.slice(0, i)}${c}${TOKEN.slice(i)} ok`), `at ${i}`).toBe("token [redacted] ok");
+  }
+  for (let i = 1; i < BEARER_VALUE.length; i++) {
+    expect(scrubText(`auth Bearer ${BEARER_VALUE.slice(0, i)}${c}${BEARER_VALUE.slice(i)} ok`), `at ${i}`).toBe("auth Bearer [redacted] ok");
+  }
+});
+
+test("a terminal string with no end ends at its line's end or at the next escape", () => {
+  expect(scrubText(`\x1b]0;t\nsee ${GH.slice(0, 10)}\x1b(B${GH.slice(10)} ok`)).toBe("\x1b]0;t\nsee [redacted] ok");
+  for (let i = 1; i < GH.length; i++) {
+    expect(scrubText(`see ${GH.slice(0, i)}\x1b]0;t\x1b[0m${GH.slice(i)} ok`), `at ${i}`).toBe("see [redacted] ok");
+  }
+  expect(scrubText(`\x9d0;title ${GH} ok`)).toBe("\x9d0;title [redacted] ok");
+  expect(scrubText(`\x9d0;title ${GH}\n${GH} ok`)).toBe("\x9d0;title [redacted]\n[redacted] ok");
+  const parted = `${GH.slice(0, 12)}\x1b]0;t\n${GH.slice(12)} ok`;
+  expect(scrubText(parted)).toBe(parted);
+});
+
+test("a credential in a terminal string's text is found as before", () => {
+  expect(scrubText(`\x1b]0;mail ${ADDRESS}\x07 ok`)).toBe("\x1b]0;mail [redacted]\x07 ok");
+  expect(scrubText(`\x1b]8;;https://x-access-token:${GH}@github.com/o/r\x1b\\link\x1b]8;;\x1b\\`))
+    .toBe("\x1b]8;;https://x-access-token:[redacted]@github.com/o/r\x1b\\link\x1b]8;;\x1b\\");
+  expect(scrubText(`\x1b]0;see ${GH.slice(0, 10)}\u{200B}${GH.slice(10)}\x07 ok`)).toBe("\x1b]0;see [redacted]\x07 ok");
+  expect(scrubText(`\x1b]0;auth Bearer\u{200B}${BEARER_VALUE}\x07 ok`)).toBe("\x1b]0;auth Bearer\u{200B}[redacted]\x07 ok");
+});
+
+test("a text with no credential, with each terminal sequence, a title after Bearer and a title with no end, comes back the same", () => {
+  const text = `${SEQUENCES.map((c) => `w${c}w`).join(" ")} Bearer\x1b]0;t\x07short \x1b]0;no end`;
   expect(scrubText(text)).toBe(text);
 });

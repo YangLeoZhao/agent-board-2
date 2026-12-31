@@ -259,6 +259,13 @@ describe("fillTemplate", () => {
   });
 });
 
+// A terminal's sequences other than `ESC [` (TERMINAL_SEQUENCE, server/log.ts), each with a character no token has.
+const SEQUENCES: readonly string[] = [
+  "\x9b1;31m", "\x1b(B", "\x1b>", "\x1b]0;window title\x07", "\x1b]8;;https://h.example/a\x1b\\", "\x9d0;t\x9c", "\x1bPq#0;2;0\x1b\\",
+  "\x90q#0\x9c", "\x1bXa b\x1b\\", "\x1b^a b\x07", "\x1b_Ga=q;\x1b\\", "\x9fa;\x9c",
+];
+const SPLITTERS: readonly string[] = ["\x1b[0m", "\x1b(B\x1b[m", ...SEQUENCES];
+
 describe("runAgent", () => {
   const fill = { "{prompt}": "P", "{model}": "M", "{effort}": "high", "{max_turns}": "9" };
   const ran = (run: ExecResult) => runAgent({
@@ -394,6 +401,70 @@ describe("runAgent", () => {
       expect(r.note).toContain(line);
     }
     for (let i = 0; i + 8 <= gh.length; i++) expect(r.note).not.toContain(gh.slice(i, i + 8));
+  });
+
+  const failedNote = async (stdout: string) => {
+    const r = await runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve({ code: 1, timedOut: false, stdout }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    expect(r.ok).toBe(false);
+    return r.note ?? "";
+  };
+
+  test("commandWords and a failed session's note take out a token a terminal sequence splits, with the sequence", async () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const words = (command: string) => commandWords(command, ["host-secret", token], token);
+    const gh = "ghp_" + "Ab9".repeat(12);
+    for (const c of SPLITTERS) {
+      for (let i = 1; i < gh.length; i++) {
+        expect(words(`echo ${gh.slice(0, i)}${c}${gh.slice(i)} done`), `${JSON.stringify(c)} at ${i}`).toBe("echo [REDACTED] done");
+      }
+      const places = [12, 18, 24, 30, 39];
+      const note = await failedNote(places.map((p) => `saw ${gh.slice(0, p)}${c}${gh.slice(p)} at ${p}`).join("\n") + "\n");
+      for (const p of places) expect(note, `${JSON.stringify(c)} at ${p}`).toContain(`saw [REDACTED] at ${p}`);
+    }
+  });
+
+  test("commandWords and a failed session's note take each terminal sequence out whole", async () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const words = (command: string) => commandWords(command, ["host-secret", token], token);
+    for (const c of SEQUENCES) expect(words(`echo a${c}b done`), JSON.stringify(c)).toBe("echo ab done");
+    expect(words("echo a\x1b]0;t\nb\x9d0;t")).toBe("echo a b");
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const note = await failedNote(`half\x1b]0;t\nbegin ghp_\x1b]t${gh.slice(4)}\nreset\x1b(B\x1b[m here\n`);
+    expect(note).toContain("last stdout:\nhalf\nbegin ghp_\nreset here");
+  });
+
+  test("commandWords and a failed session's note keep no part of a token whose first letter would end a terminal sequence", async () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const words = (command: string) => commandWords(command, ["host-secret", token], token);
+    const gh = "ghp_" + "Ab9".repeat(12);
+    for (const c of ["\x1b", "\x1b[", "\x1b[1;", "\x9b", "\x1b("]) {
+      const name = JSON.stringify(c);
+      const out = words(`echo a${c}${gh} done`);
+      expect(out.startsWith("echo a"), name).toBe(true);
+      expect(out.endsWith(" done"), name).toBe(true);
+      const note = await failedNote(`the line before\nsaw a${c}${gh} done\n`);
+      expect(note, name).toContain("the line before");
+      for (let i = 0; i + 8 <= gh.length; i++) {
+        expect(out, name).not.toContain(gh.slice(i, i + 8));
+        expect(note, name).not.toContain(gh.slice(i, i + 8));
+      }
+    }
+  });
+
+  test("commandWords and a failed session's note take out a secret of the job or a JWT a terminal sequence splits", async () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const words = (command: string) => commandWords(command, ["host-secret", token], token);
+    const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvd25lciJ9.c2lnbmF0dXJlLXBhcnQ";
+    for (const c of ["\x1b[0m", "\x1b(B\x1b[m", "\x1b]0;window title\x07"]) {
+      const name = JSON.stringify(c);
+      expect(words(`echo host${c}-secret done`), name).toBe("echo [REDACTED] done");
+      const split = `${jwt.slice(0, 30)}${c}${jwt.slice(30)}`;
+      expect(words(`echo ${split} done`).toLowerCase(), name).toBe("echo [redacted] done");
+      expect(await failedNote(`saw ${split} here\n`), name).toContain("saw [REDACTED] here");
+    }
   });
 
   test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
@@ -1045,6 +1116,18 @@ describe("CI log streaming, scrubbing, and caps", () => {
     expect(scrubSecrets(names, [])).toBe(names);
   });
 
+  test("scrubSecrets takes out a token a terminal sequence or an unseen character splits, with what split it", () => {
+    for (const c of ["\x1b[0m", "\x1b(B\x1b[m", "\u{200B}", ...SEQUENCES]) {
+      const name = JSON.stringify(c);
+      for (let i = 1; i < GH.length; i++) {
+        expect(scrubSecrets(`token ${GH.slice(0, i)}${c}${GH.slice(i)} ok`, []), `${name} at ${i}`).toBe("token [REDACTED] ok");
+      }
+      expect(scrubSecrets(`token${c}${GH} ok`, []), name).toBe(`token${c}[REDACTED] ok`);
+    }
+    const text = `${SEQUENCES.map((c) => `w${c}w`).join(" ")} ghp_\x1b]0;t\x07 \x1b]0;no end`;
+    expect(scrubSecrets(text, [])).toBe(text);
+  });
+
   describe("readScrubbedTail on a line longer than 64 KiB", () => {
     const enc = new TextEncoder();
     const read = (chunks: readonly string[]) =>
@@ -1073,6 +1156,14 @@ describe("CI log streaming, scrubbing, and caps", () => {
         "y".repeat(100)];
       for (const something of somethings) for (let n = 179; n <= 319; n++) {
         same(await read([lead + something + GH + z(n)]), `${lead}${something}[REDACTED]${z(n)}`, `${JSON.stringify(something.slice(0, 20))} ${n}`);
+      }
+    });
+
+    test("a token a terminal sequence splits goes wherever the cut falls, with the sequence, and all else stays", async () => {
+      for (const c of ["\x1b[0m", "\x1b(B\x1b[m", "\x1b]0;t\x07", "\x9d0;t\x9c"]) for (const p of [6, 13, 30]) {
+        for (let n = 179; n <= 319; n++) {
+          same(await read([lead + GH.slice(0, p) + c + GH.slice(p) + z(n)]), `${lead}[REDACTED]${z(n)}`, `${JSON.stringify(c)} at ${p}, ${n}`);
+        }
       }
     });
 

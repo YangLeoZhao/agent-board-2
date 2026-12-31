@@ -9,6 +9,7 @@
 
 import { sessionLine, type SessionFailure } from "../core/reasons.ts";
 import type { Usage } from "../core/types.ts";
+import { TERMINAL_SEQUENCE } from "../server/log.ts";
 import { holdsToken } from "./account.ts";
 import { scrubSecrets } from "./git.ts";
 import type { ExecResult, Sandbox } from "./sandbox.ts";
@@ -262,10 +263,12 @@ export const LONG_COMMAND_MS = 120_000;
 export const COMMAND_WORDS_MAX = 120;
 
 // A command's first words, for the runner's log: scrubbed before the cut, since
-// a secret cut in half is no longer recognised.
+// a secret cut in half is no longer recognised. Scrubbed as it is, which finds a
+// token whose first letter would end a terminal sequence, or that one splits;
+// then again with the sequences out, which finds a secret one split.
 export function commandWords(command: string, secrets: readonly string[], token: string): string {
   if (holdsToken(command, token)) return "[redacted]";
-  const plain = scrubSecrets(command.replace(TERMINAL_JUNK, ""), secrets);
+  const plain = scrubSecrets(scrubSecrets(command, secrets).replace(TERMINAL_JUNK, ""), secrets);
   const words = Array.from(plain.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim()).slice(0, COMMAND_WORDS_MAX).join("");
   return holdsToken(words, token) ? "[redacted]" : words;
 }
@@ -401,18 +404,20 @@ function lastSuccessfulResult(stdout: string): Record<string, unknown> | null {
   return null;
 }
 
-// Terminal escape sequences (CSI, OSC ended by BEL or ST, other two-byte ESC
-// forms), then every control character except tab and newline.
-const TERMINAL_JUNK = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+// A terminal's sequence, whole, as the server defines it (TERMINAL_SEQUENCE), then
+// every control character except tab and newline.
+const TERMINAL_JUNK = new RegExp(String.raw`${TERMINAL_SEQUENCE}|[\x00-\x08\x0b-\x1f\x7f-\x9f]`, "g");
 
+// Cleaned before the sequences are taken out, so a token whose first letter would
+// end one, or that one splits, is found; each line is cleaned again below.
 function scrubbedTail(stdout: string, token: string): string | null {
-  const plain = stdout.replace(TERMINAL_JUNK, "");
+  const plain = scrubSecrets(stdout, [token]).replace(TERMINAL_JUNK, "");
   const lines = plain.split("\n").filter((l) => l.length > 0);
   if (lines.length === 0) return null;
   // Check the full untruncated stdout, raw and stripped, before slicing lines or
   // line lengths so wrapped, truncated or escape-split fragments of the model
   // token cannot escape redaction.
-  if (holdsToken(stdout, token) || holdsToken(plain, token)) return "[redacted]";
+  if (holdsToken(stdout, token) || holdsToken(stdout.replace(TERMINAL_JUNK, ""), token)) return "[redacted]";
   const safe = lines.slice(-TAIL_LINES).map((line) => {
     const cleaned = scrubSecrets(line, [token]);
     const bounded = cleaned.length > TAIL_LINE_MAX ? `${cleaned.slice(0, TAIL_LINE_MAX)}...` : cleaned;

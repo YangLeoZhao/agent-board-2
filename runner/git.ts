@@ -11,7 +11,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PREFIXED_TOKEN, scrubJson } from "../server/log.ts";
+import { scrubJson, scrubTokens, tokenPlaces } from "../server/log.ts";
 
 export const AUTHOR = { name: "agent-board factory", email: "factory@agent-board.invalid" };
 
@@ -180,19 +180,20 @@ export class JobLogError extends Error {
 export const CI_LOG_READ_MAX_BYTES = 4 * 1024 * 1024;
 export const CI_LOG_DEFAULT_TIMEOUT_MS = 30_000;
 
-// A private key, a token known by how it begins (the server's PREFIXED_TOKEN: GitHub's, the model account's, the Devin
-// service's) and a JWT. Nothing else of the server's rule (scrubText): an address or a word after `Bearer` stays, since
-// a test may have failed on it and the builder must read it in the CI log. A token split across lines (e.g. by a
-// newline or Actions timestamp prefix) cannot be detected by text search.
+// A private key, a token known by how it begins (GitHub's, the model account's, the Devin service's) and a JWT. A token
+// is read as the server reads it (scrubTokens): also when a terminal sequence or an unseen character splits it, which
+// goes with it; it is cut before these shapes. Nothing else of the server's rule (scrubText): an address or a word after
+// `Bearer` stays, since a test may have failed on it and the builder must read it in the CI log. A token split across
+// lines (e.g. by a newline or Actions timestamp prefix) cannot be detected by text search.
 const SECRET_SHAPES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  PREFIXED_TOKEN,
   /\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g,
 ];
 
 export function scrubSecrets(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const s of secrets) if (s.length > 0) out = out.split(s).join("[REDACTED]");
+  out = scrubTokens(out, "[REDACTED]");
   for (const shape of SECRET_SHAPES) out = out.replace(shape, "[REDACTED]");
   return out;
 }
@@ -297,11 +298,10 @@ export async function readScrubbedTail(
               break;
             }
           }
-          for (const m of pending.matchAll(PREFIXED_TOKEN)) {
-            const end = m.index + m[0].length;
-            if (m.index >= cut) break;
+          for (const [start, end] of tokenPlaces(pending)) {
+            if (start >= cut) break;
             if (end === pending.length) {
-              cut = m.index;
+              cut = start;
               swallow = true;
             } else if (end > cut) cut = end;
           }
