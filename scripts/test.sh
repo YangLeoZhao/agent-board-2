@@ -10,7 +10,20 @@ run_lima_guard() {
   RUNNER_SANDBOX=lima node_modules/.bin/vitest run runner/runner.test.ts runner/runner-account.test.ts runner/runner-account-probe.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima '
 }
 
-not_run_here="test.sh: tests under server/sim and scripts/e2e are not run here; CI runs them"
+# The slow tests: a line is a pattern of test files, then the prefixes of the paths that make a change its own.
+# `--changed` leaves to CI the tests of every line that is not the change's own (#310, #407, T433).
+slow_tests=(
+  'server/sim/** server/sim/'
+  'scripts/e2e/** scripts/e2e/'
+  'scripts/deploy/** scripts/deploy/'
+  'runner/devin.test.ts runner/devin runner/test/fake-devin'
+  'runner/devin-time.test.ts runner/devin runner/test/fake-devin'
+  'runner/job-time.test.ts runner/job'
+  'runner/runner.test.ts runner/'
+  'scripts/old-tests.test.ts scripts/old-tests'
+  'scripts/test.test.ts scripts/test.'
+)
+not_run_here=""
 sim_dir=""
 list_dir=""
 cleanup() {
@@ -19,20 +32,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# With arguments (the --exclude options), runs every other test and leaves the simulation to CI,
-# so the aggregate check, which reads only the simulation's summaries, is not run either.
+# With arguments (the --exclude options of the slow tests left to CI), runs every other test. When the
+# simulation is left out, so is the aggregate check, which reads only the simulation's summaries.
 run_full() {
   scripts/text-budget.sh
   node_modules/.bin/tsc --noEmit
+  local sim=1 arg
+  for arg in "$@"; do
+    if [[ $arg == 'server/sim/**' ]]; then
+      sim=0
+    fi
+  done
   if [[ $# -gt 0 ]]; then
     echo "$not_run_here"
-    scripts/vitest-tmp.sh "$@"
-    run_lima_guard
-    return 0
   fi
-  sim_dir=$(mktemp -d)
-  SIM_SUMMARY_DIR=$sim_dir scripts/vitest-tmp.sh
-  node server/sim/check-aggregate.ts "$sim_dir"
+  if [[ $sim -eq 0 ]]; then
+    scripts/vitest-tmp.sh "$@"
+  else
+    sim_dir=$(mktemp -d)
+    SIM_SUMMARY_DIR=$sim_dir scripts/vitest-tmp.sh "$@"
+    node server/sim/check-aggregate.ts "$sim_dir"
+  fi
   run_lima_guard
 }
 
@@ -140,7 +160,7 @@ run_changed() {
   git ls-files --others --exclude-standard -z >"$list_dir/untracked"
 
   local -a changed=()
-  # The paths the server/sim and scripts/e2e rule looks at: changed, plus a rename's old path.
+  # The paths the slow tests' rule looks at: changed, plus a rename's old path.
   local -a renamed_from=()
   local need_full=0
   local has_runner=0
@@ -190,16 +210,28 @@ run_changed() {
     return 0
   fi
 
-  # A change with no file under server/sim/ or scripts/e2e/ leaves the tests there to CI (#310, #407).
-  local -a skip_args=(--exclude 'server/sim/**' --exclude 'scripts/e2e/**')
-  for p in "${changed[@]}" ${renamed_from[@]+"${renamed_from[@]}"}; do
-    if [[ $p == server/sim/* || $p == scripts/e2e/* ]]; then
-      skip_args=()
+  # A change with no path under a slow line's prefixes leaves that line's tests to CI (#310, #407, T433).
+  local -a skip_args=() entry=()
+  local line prefix own left=""
+  for line in "${slow_tests[@]}"; do
+    read -r -a entry <<<"$line"
+    own=0
+    for p in "${changed[@]}" ${renamed_from[@]+"${renamed_from[@]}"}; do
+      for prefix in "${entry[@]:1}"; do
+        if [[ $p == "$prefix"* ]]; then
+          own=1
+        fi
+      done
+    done
+    if [[ $own -eq 0 ]]; then
+      skip_args+=(--exclude "${entry[0]}")
+      left+=", ${entry[0]}"
     fi
   done
   local fallback=full
   if [[ ${#skip_args[@]} -gt 0 ]]; then
     fallback=reduced
+    not_run_here="test.sh: slow tests not run here, CI runs them: ${left:2}"
   fi
 
   # vitest's `related` gets the changed .ts files and, for any other changed file, the .ts files that
@@ -287,7 +319,7 @@ run_changed() {
     return 0
   fi
 
-  # If skipping leaves no related tests, the run is main's: the change is to what only they import.
+  # If skipping leaves no related tests, the run is main's: the change is to what only slow tests import.
   local rel_out="$list_dir/related.out"
   local rel_status=0
   local excluded=0
