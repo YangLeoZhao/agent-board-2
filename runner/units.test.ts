@@ -1017,7 +1017,9 @@ describe("CI log streaming, scrubbing, and caps", () => {
     const gh = "ghp_" + "Ab9".repeat(12);
     const lead = `${"x".repeat(65_400)} `;
     const long = `${"1;".repeat(20)}32m`; // a colour longer than 32 characters
-    for (const before of ["\\n", "%20", "\x1b[32m", "\\u001b[32m", `\x1b[${long}`, `\\u001b[${long}`]) {
+    const longer = [2000, 2500].map((n) => `${"1;".repeat(n)}32m`); // and longer than the 4096 characters looked back for a cut
+    const colours = [long, ...longer].flatMap((c) => [`\x1b[${c}`, `\\u001b[${c}`]);
+    for (const before of ["\\n", "%20", "\x1b[32m", "\\u001b[32m", ...colours]) {
       for (let after = 180; after <= 320; after++) {
         const rest = ` ${"z".repeat(after - 1)}`;
         const out = await readScrubbedTail(
