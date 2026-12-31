@@ -29,12 +29,12 @@ const PRIVATE_KEY = new RegExp(
 // (`sk-ant-`) and the Devin service's (`cog_`). The rest is not described, because its form changes (an installation
 // token is now `ghs_<app id>_` and a JWT, three parts with dots): it goes to where a token ends, the first character
 // that is not a letter, a digit or one of `. _ ~ + = -`, so a slash ends it. A full stop at its very end is the
-// sentence's and stays. At least 20 characters follow the beginning. After `cog_`, one of the first 41 is a digit or a
-// capital, as in a key made at random, so a long name in small letters stays; the bound of 40 before it keeps this fast
-// on a text that repeats the beginning.
-// It may start after a non-letter/digit (including `_`), a terminal sequence, a written control escape (`\n`,
-// etc.), a percent-encoded byte, or a written terminal colour with or without its final letter.
-export const PREFIXED_TOKEN = /(?=[gsc])(?<=^|[^A-Za-z0-9]|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[()][0-9A-Za-z]|\\[bfnrt]|%[0-9A-Fa-f]{2}|\\(?:u001[bB]|x1[bB]|033|e)\[[0-9;]*[A-Za-z]?)(?:gh[pousr]_|github_pat_|sk-ant-|cog_(?=[a-z._~+=-]{0,40}[0-9A-Z]))[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+// sentence's and stays. At least 20 characters follow the beginning. When one of the first 41 of them is a digit or a
+// capital, as in a rest made at random, it goes wherever it stands: nothing before it, a letter, a digit, an escape or a
+// colour of any kind or length, keeps it. With no digit and no capital there, it goes only where no letter or digit
+// stands right before the beginning, and after `cog_` not at all, so the words `recog_`, `task-ant-` and `highs_`, and
+// a long name in small letters, stay. The bound of 40 keeps this fast on a text that repeats a beginning.
+export const PREFIXED_TOKEN = /(?=[gsc])(?:(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-ant-)|(?:gh[pousr]_|github_pat_|sk-ant-|cog_)(?=[a-z._~+=-]{0,40}[0-9A-Z]))[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY,
