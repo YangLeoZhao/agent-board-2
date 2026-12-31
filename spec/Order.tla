@@ -27,7 +27,8 @@ VARIABLES
 vars == <<st, after, told>>
 
 States == {"none", "idle", "wait", "work", "hold", "parked", "archived", "merged"}
-OwnerMoves == {"idle", "hold", "parked", "archived"}  \* only the owner moves these on
+\* Only the owner moves these on; the door closes a parked one (Supersede).
+OwnerMoves == {"idle", "hold", "parked", "archived"}
 
 \* What t may name, when it is filed and at every edit. Every earlier ticket
 \* exists, as tickets are numbered as they are filed. "One that exists" would
@@ -179,10 +180,11 @@ NeverForgotten ==
 \* Work begins from an approval alone.
 OnlyApproved == [][\A t \in Tickets: st[t] # "work" /\ st'[t] = "work" => st[t] = "wait"]_vars
 
-\* A parked ticket merges only once a later ticket, its fix, has merged.
-\* Spelled out, not Fixed, which the negative control replaces.
-FixFirst == [][\A t \in Tickets: st[t] = "parked" /\ st'[t] = "merged" =>
-                   \E c \in Tickets: c > t /\ st[c] = "merged"]_vars
+\* A ticket merges from work, or from parked once a later ticket, its fix, has
+\* merged. Spelled out, not Fixed, which the negative control replaces.
+FixFirst == [][\A t \in Tickets: st[t] # "merged" /\ st'[t] = "merged" =>
+                   \/ st[t] = "work"
+                   \/ st[t] = "parked" /\ \E c \in Tickets: c > t /\ st[c] = "merged"]_vars
 
 \* A waiting ticket whose names have all merged starts, unless the owner moves it first.
 Starts == \A t \in Tickets: (st[t] = "wait" /\ Ready(t)) ~> (st[t] # "wait")

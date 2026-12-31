@@ -244,6 +244,11 @@ describe("Supersede(t)", () => {
   test("only once all it names have merged", () => {
     for (const x of ["idle", "wait", "work", "hold", "parked", "archived"] as const)
       expect(O.Supersede(K, moved(s, 1, x), 2)).toBeNull();
+    // 3 is parked and names 1 and 2; 4 has merged: each name counts, not only the first or the last.
+    const two: OrderState = { ...s, st: { 1: "merged", 2: "merged", 3: "parked", 4: "merged" }, after: { ...s.after, 3: [1, 2] } };
+    expect(O.Supersede(K, two, 3)).toEqual(moved(two, 3, "merged"));
+    expect(O.Supersede(K, moved(two, 1, "work"), 3)).toBeNull();
+    expect(O.Supersede(K, moved(two, 2, "work"), 3)).toBeNull();
   });
   test("only a parked ticket: not an archived one, nor any other", () => {
     for (const x of ["none", "idle", "wait", "work", "hold", "archived", "merged"] as const)

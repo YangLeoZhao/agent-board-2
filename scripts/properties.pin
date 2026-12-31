@@ -192,8 +192,9 @@ NeverForgotten ==
         \/ Blockers(t) # {}
         \/ \E d \in Waits(t): st[d] \in {"wait", "work"}
 OnlyApproved == [][\A t \in Tickets: st[t] # "work" /\ st'[t] = "work" => st[t] = "wait"]_vars
-FixFirst == [][\A t \in Tickets: st[t] = "parked" /\ st'[t] = "merged" =>
-                   \E c \in Tickets: c > t /\ st[c] = "merged"]_vars
+FixFirst == [][\A t \in Tickets: st[t] # "merged" /\ st'[t] = "merged" =>
+                   \/ st[t] = "work"
+                   \/ st[t] = "parked" /\ \E c \in Tickets: c > t /\ st[c] = "merged"]_vars
 Starts == \A t \in Tickets: (st[t] = "wait" /\ Ready(t)) ~> (st[t] # "wait")
 Tells == \A t \in Tickets: Blocked(t) ~> (told[t] \/ ~Blocked(t))
 Untells == \A t \in Tickets: (told[t] /\ ~Blocked(t)) ~> (~told[t] \/ Blocked(t))

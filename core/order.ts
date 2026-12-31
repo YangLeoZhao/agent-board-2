@@ -24,7 +24,7 @@ export interface OrderState {
 // What the rules read.
 export type Names = Pick<OrderState, "st" | "after">;
 
-// Only the owner moves a ticket on from these.
+// Only the owner moves a ticket on from these; the door closes a parked one (Supersede).
 const OWNER_MOVES: ReadonlySet<St> = new Set(["idle", "hold", "parked", "archived"]);
 
 function at<V>(f: Readonly<Record<Ticket, V>>, t: Ticket): V {
