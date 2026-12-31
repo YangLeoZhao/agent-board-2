@@ -96,4 +96,15 @@ export const STORIES = {
 
 export type StoryName = keyof typeof STORIES;
 
+// The actions whose floors rest on the stories alone (T424): each fires in fewer than 20 of the 1,000 seeds, so a change that
+// only reshuffles the draws can bring it to 0. Every other floor rests on the seeds alone (check-aggregate.ts).
+export const RARE = [
+  "ReviewLeak", // the model token found in a review: only a runner that leaks draws it (review-leak)
+  "CiAgain", // CI asked for again after Baseline threw a result away on a red main (ci-again)
+  "CiBlame", // CI failed twice while main is green, so the change is at fault (ci-again)
+  "Outside.changes", // the reviewer outside asks for changes, only in the runs that have it (outside)
+  "Outside.refused", // a finding of the reviewer outside off the diff, refused (outside)
+  "Outside.again", // an answer of the reviewer outside sent again by the same key (outside)
+] as const;
+
 export const isStory = (name: string): name is StoryName => Object.hasOwn(STORIES, name);

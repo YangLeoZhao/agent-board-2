@@ -9,7 +9,7 @@ import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { SimGitHub } from "./github.ts";
 import { registerSimChunk } from "./sim-chunk.ts";
-import { STORIES } from "./stories.ts";
+import { RARE, STORIES } from "./stories.ts";
 import type { Sql } from "../sql.ts";
 import { runSeed } from "./world.ts";
 
@@ -123,11 +123,15 @@ describe("checkAggregate", () => {
     dirs.push(d);
     return d;
   };
-  const validChunk = () => {
+  const COUNTED = [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS];
+  // The first chunk has what the stories fired beside its seeds' actions (sim-chunk.ts addStories); the others have not.
+  const validChunk = (start = 1) => {
     const actions: Record<string, number> = {};
-    for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS]) actions[a] = 1;
-    for (const name of Object.keys(STORIES)) actions[`Story.${name}`] = 1;
+    for (const a of COUNTED) actions[a] = 1;
+    const told: Record<string, number> = { ...actions };
+    for (const name of Object.keys(STORIES)) told[`Story.${name}`] = 1;
     return {
+      ...(start === 1 ? { told } : {}),
       seeds: 250,
       webhookReads: 1,
       actions,
@@ -145,7 +149,7 @@ describe("checkAggregate", () => {
   };
   const writeAll = (dir: string, override?: (start: number, chunk: Record<string, unknown>) => void) => {
     for (const start of [1, 251, 501, 751]) {
-      const chunk = validChunk() as Record<string, unknown>;
+      const chunk = validChunk(start) as Record<string, unknown>;
       override?.(start, chunk);
       writeFileSync(join(dir, `sim-${start}.json`), JSON.stringify(chunk));
     }
@@ -160,7 +164,7 @@ describe("checkAggregate", () => {
     writeAll(dir);
     const res = checkAggregate(dir, 250);
     expect(res.ok).toBe(true);
-    if (res.ok) expect(res.seeds).toBe(1000);
+    if (res.ok) expect(res).toMatchObject({ seeds: 1000, unseen: [] });
   });
 
   it("supports PR seed count (63/chunk = 252) and rejects invalid SIM_CHUNK_SEEDS", () => {
@@ -177,28 +181,64 @@ describe("checkAggregate", () => {
     expect(() => parseExpectedChunkSeeds("abc")).toThrow(/SIM_CHUNK_SEEDS/);
   });
 
-  it("rejects chunks where an answer of the reviewer outside never fired", () => {
+  it("rejects chunks where an answer of the reviewer outside never fired: in the seeds, or a rare one in the stories", () => {
     const dir = makeDir();
-    writeAll(dir, (_start, chunk) => {
-      const actions = chunk.actions as Record<string, number>;
-      actions["Outside.changes"] = 0;
-      delete actions["Outside.refused"];
+    writeAll(dir, (start, chunk) => {
+      (chunk.actions as Record<string, number>)["Outside.approve"] = 0;
+      if (start !== 1) return;
+      const told = chunk.told as Record<string, number>;
+      told["Outside.changes"] = 0;
+      delete told["Outside.refused"];
     });
     const res = checkAggregate(dir, 250);
     expect(res.ok).toBe(false);
     if (!res.ok) {
-      expect(res.failures).toContain("Outside.changes fired 0 times");
-      expect(res.failures).toContain("Outside.refused fired 0 times");
+      expect(res.failures).toContain("Outside.approve fired 0 times in the seeds");
+      expect(res.failures).toContain("Outside.changes fired 0 times in the stories");
+      expect(res.failures).toContain("Outside.refused fired 0 times in the stories");
     }
+  });
+
+  // T424: the floor of a rare action rests on the stories alone, every other on the seeds alone.
+  for (const a of COUNTED) {
+    const rare = (RARE as readonly string[]).includes(a);
+    const name = (TICKET_ACTIONS as readonly string[]).includes(a) ? `Ticket action ${a}` : a;
+    it(`holds ${a} to the ${rare ? "stories" : "seeds"} alone`, () => {
+      const write = (seeds: number, stories: number): string => {
+        const dir = makeDir();
+        writeAll(dir, (start, chunk) => {
+          (chunk.actions as Record<string, number>)[a] = start === 1 ? seeds : 0;
+          if (start === 1) (chunk.told as Record<string, number>)[a] = stories;
+        });
+        return dir;
+      };
+      const onlyStories = checkAggregate(write(0, 5), 250);
+      const onlySeeds = checkAggregate(write(5, 0), 250);
+      if (rare) {
+        expect(onlyStories).toMatchObject({ ok: true, unseen: [a] });
+        expect(onlySeeds).toEqual({ ok: false, failures: [`${name} fired 0 times in the stories`] });
+      } else {
+        expect(onlyStories).toEqual({ ok: false, failures: [`${name} fired 0 times in the seeds`] });
+        expect(onlySeeds).toMatchObject({ ok: true, unseen: [] });
+      }
+    });
+  }
+
+  it("rejects a first chunk that does not say what the stories fired", () => {
+    const dir = makeDir();
+    writeAll(dir, (start, chunk) => {
+      if (start === 1) delete chunk.told;
+    });
+    const res = checkAggregate(dir, 250);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.failures).toContain("sim-1.json.told must be an object");
   });
 
   // T399: the first chunk tells the stories (sim-chunk.ts addStories), and the floors of the rare cases rest on them.
   it("rejects a first chunk that did not tell a story, and asks no other chunk for one", () => {
     const dir = makeDir();
     writeAll(dir, (start, chunk) => {
-      const actions = chunk.actions as Record<string, number>;
-      if (start === 1) delete actions["Story.lost-update"];
-      else for (const name of Object.keys(STORIES)) delete actions[`Story.${name}`];
+      if (start === 1) delete (chunk.told as Record<string, number>)["Story.lost-update"];
     });
     const res = checkAggregate(dir, 250);
     expect(res.ok).toBe(false);

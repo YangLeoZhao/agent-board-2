@@ -103,6 +103,7 @@ describe("each command sends its request", () => {
     [["halt"], "POST", "/factory/halt", {}],
     [["resume"], "POST", "/factory/resume", {}],
     [["resume", "unless-red"], "POST", "/factory/resume", { unless_red: true }],
+    [["resume", "unless-red", "42"], "POST", "/factory/resume", { unless_red: true, if_halt: 42 }],
     [["door", "open"], "POST", "/factory/door", { open: true }],
     [["door", "close"], "POST", "/factory/door", { open: false }],
     [["door", "6"], "POST", "/factory/door", { proposals_a_day: 6 }],
@@ -348,6 +349,10 @@ describe("the answer", () => {
     ["unpause with a time option", ["unpause", "devin", "--at", "10:00"], {}],
     ["resume with a word other than unless-red", ["resume", "now"], {}],
     ["resume unless-red with another word", ["resume", "unless-red", "now"], {}],
+    ["resume unless-red of a halt that is no event", ["resume", "unless-red", "0"], {}],
+    ["resume unless-red of a halt whose number is not whole", ["resume", "unless-red", "1.5"], {}],
+    ["resume unless-red of a halt whose number is past the safe integers", ["resume", "unless-red", "9007199254740992"], {}],
+    ["resume unless-red of a halt with another word", ["resume", "unless-red", "42", "now"], {}],
     ["no URL", ["resume"], { FACTORY_URL: undefined }],
     ["no token file", ["resume"], { FACTORY_TOKEN_FILE: undefined }],
   ] as [string, string[], Record<string, string | undefined>][])("%s prints the usage and exits 2", async (_, args, env) => {
