@@ -9,7 +9,7 @@
   ],
   "note": "magic gloves with two sockets, T1 crit chance and an open prefix"
  },
- "pattern": {
+ "opening": {
   "name": "fracture-and-swap",
   "key": "crit",
   "second": "melee",
@@ -19,6 +19,17 @@
   "omen": "Sinistral",
   "nothing to swap": "prefixes = 0",
   "spare": "suffixes = 3"
+ },
+ "finish": {
+  "name": "slam-then-bone",
+  "side": "prefix",
+  "omen": "Sinistral",
+  "slam": "Perfect Exalted Orb",
+  "worth a bone": "top flat > 0; flat = 2",
+  "bone": "Ancient Rib",
+  "take": "top flat",
+  "enough": "top flat",
+  "keep": "good flat"
  },
  "sold_by": [
   "flat"

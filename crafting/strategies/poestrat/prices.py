@@ -18,11 +18,17 @@ class Prices:
     currency: object  # the calculator's snapshot, with its own date
 
 
-def load(strategy, date=None, currency=None, base=None, scrap=None):
+def load(strategy, date=None, currency=None, base=None, scrap=None, start=None):
+    """start: the mods on the base, when a route buys another one than the strategy does."""
     files = [f for f in sorted((HOME / "prices" / strategy).glob("*.json")) if date in (None, f.stem)]
     if not files:
         raise StrategyError(f"no prices {date or ''} for {strategy} in prices/{strategy}/")
     raw = json.loads(files[-1].read_text(encoding="utf-8"))
+    if start is not None:
+        other = raw.get("other bases", {}).get(" + ".join(start))
+        if other is None:
+            raise StrategyError(f"no price for a base with {' + '.join(start)} in prices/{strategy}/{files[-1].name}")
+        raw["base"] = other
     notes = {k: raw[k]["source"] for k in ("base", "scrap", "sales") if k in raw}
     values = {"base": raw["base"]["div"], "scrap": raw["scrap"]["div"]}
     for name, value in (("base", base), ("scrap", scrap)):

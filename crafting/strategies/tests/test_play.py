@@ -144,6 +144,26 @@ class TheAmulet(unittest.TestCase):
         self.assertIsNone(money.profit)
 
 
+class ANewItem(unittest.TestCase):
+    def test_a_ring_without_steps_of_its_own(self):
+        """The amulet's opening and finish with prefix and suffix swapped, on another kind of item."""
+        ring = load(HERE / "ring")
+        self.assertFalse((HERE / "ring" / "steps.csv").exists())
+        p = player(ring)
+        played = p.play()
+        self.assertEqual(set(played.checks), {"yes"})
+        self.assertAlmostEqual(played.bases, 4)
+        self.assertAlmostEqual(played.clicks["Desecrate the last suffix"], played.clicks["Clear a missed reveal"] + 1)
+        self.assertAlmostEqual(sum(played.results.values()), 1)
+        for result in played.results:  # one resistance from the bone, two good flats or life from the slams
+            self.assertEqual((result.count("resistance"), result.count("good flat")), (1, 2))
+        # T1 rarity out of everything the ring can still get, prefix rarity being a different mod
+        taken = p.bench.families(p.start().mods[0])
+        pool = [(m, w) for side in ("prefix", "suffix") for tiers in p.bench._pool[side] for m, _, w in tiers if not p.bench.families(m) & taken]
+        wanted = sum(w for m, w in pool if "suffix rarity" in p.names(m))
+        self.assertAlmostEqual(played.clicks["Chaos for suffix rarity"], sum(w for _, w in pool) / wanted, delta=.05 * sum(w for _, w in pool) / wanted)
+
+
 class EveryRow(unittest.TestCase):
     def test_no_row_can_go(self):
         jobs = [(s.name, r.step) for s in (GLOVES, AMULET) for r in s.rows]
@@ -169,17 +189,17 @@ class MustFail(unittest.TestCase):
         """Each change makes a click the game would not take, or a table that has no way on."""
         with tempfile.TemporaryDirectory() as folder:
             for file, old, new, says in [
-                ("pattern", "mods = 3,Greater Exalted Orb", "mods = 3,Fracturing Orb", "Exalt to four: the rules checker says no"),
-                ("pattern", "Regal,rarity = magic; mods = 2,Perfect Regal Orb", "Regal,rarity = magic; mods = 2,Chaos Orb", "Regal: the rules checker says no"),
-                ("steps.csv", "prefixes = 0,Perfect Exalted Orb,Omen of Greater Exaltation", "prefixes = 0,Perfect Exalted Orb,Omen of Dextral Exaltation", "Double slam: the rules checker says no"),
-                ("steps.csv", "Orb of Annulment,Omen of Light", "Ancient Rib,", "Clear a missed reveal: the rules checker says no"),
-                ("pattern", "Swap in {swapped in},{swapped in} = 0", "Swap in {swapped in},{swapped in} < 5", "Swap in crit damage: the rules checker says no"),
-                ("steps.csv", "Clear bad prefixes,prefixes > 0", "Clear bad prefixes,prefixes > 3", "no row fits"),
-                ("steps.csv", "Orb of Annulment,Omen of Sinistral Annulment", "Orb of Annulment,Omen of Whittling", "cannot use Omen of Whittling yet"),
-                ("steps.csv", "Orb of Annulment,Omen of Sinistral Annulment", "Vaal Orb,", "cannot use Vaal Orb yet"),
-                ("pattern", "Chaos Orb", "Chaos Orbs", "no currency called"),
-                ("steps.csv", "Ancient Rib,", "Gnawed Rib,", "only use Ancient"),
-                ("steps.csv", "Ancient Rib,", "Ancient Rib,Omen of Abyssal Echoes", "belongs on the reveal")]:
+                ("opening", "mods = 3,Greater Exalted Orb", "mods = 3,Fracturing Orb", "Exalt to four: the rules checker says no"),
+                ("opening", "Regal,rarity = magic; mods = 2,Perfect Regal Orb", "Regal,rarity = magic; mods = 2,Chaos Orb", "Regal: the rules checker says no"),
+                ("finish", "{side}es = 0,{slam},Omen of Greater Exaltation", "{side}es = 0,{slam},Omen of Dextral Exaltation", "Double slam: the rules checker says no"),
+                ("finish", "Orb of Annulment,Omen of Light", "Ancient Rib,", "Clear a missed reveal: the rules checker says no"),
+                ("opening", "Swap in {swapped in},{swapped in} = 0", "Swap in {swapped in},{swapped in} < 5", "Swap in crit damage: the rules checker says no"),
+                ("finish", "Clear bad {side}es,{side}es > 0", "Clear bad {side}es,{side}es > 3", "no row fits"),
+                ("finish", "Orb of Annulment,Omen of {omen} Annulment", "Orb of Annulment,Omen of {omen} Annulment+Omen of Whittling", "cannot use Omen of Whittling yet"),
+                ("finish", "Orb of Annulment,Omen of {omen} Annulment", "Vaal Orb,Omen of {omen} Annulment", "cannot use Vaal Orb yet"),
+                ("opening", "Chaos Orb", "Chaos Orbs", "no currency called"),
+                ("strategy.json", "Ancient Rib", "Gnawed Rib", "only use Ancient"),
+                ("finish", "{bone},", "{bone},Omen of Abyssal Echoes", "belongs on the reveal")]:
                 with self.subTest(new), self.assertRaisesRegex(StrategyError, says):
                     p = player(changed(folder, file, old, new))
                     early = old.startswith(("mods = 3", "Regal", "Swap"))

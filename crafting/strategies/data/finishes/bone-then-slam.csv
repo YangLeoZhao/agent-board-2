@@ -1,0 +1,8 @@
+step,when,use,omens,choose,end
+Desecrate the last {bone side},{bone side}es = 2,{bone},Omen of {bone omen} Necromancy,,
+Reveal,unrevealed = 1,reveal,Omen of Abyssal Echoes,{take},
+Clear a missed reveal,desecrated = 1; {missed},Orb of Annulment,Omen of Light,,
+Finished,{good} = 2,,,,done
+Double slam the {slam side}es,{slam side}es = 1,{slam},Omen of Greater Exaltation,,
+Single slam,{good} = 1; {slam side}es = 2,{slam},,,
+Clear a bad {slam side},{slam side}es > 1,Orb of Annulment,Omen of {slam omen} Annulment,,

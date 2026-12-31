@@ -35,8 +35,9 @@ class Played:
 
 
 class Player:
-    def __init__(self, strategy, data, tables, merge=True):
-        self.s, self.data, self.merge = strategy, data, merge
+    def __init__(self, strategy, data, tables, merge=True, must=()):
+        """must: Conditions that every finished item has to meet."""
+        self.s, self.data, self.merge, self.must = strategy, data, merge, must
         self.bench = Bench(data, strategy.kind, strategy.level)
         self.translate = Translator(tables, data, strategy.kind)
         self.tables, self.check = tables, Checker(tables).check
@@ -181,6 +182,8 @@ class Player:
         if row.use and row.use != "reveal":
             uses[row.use] = 1
         results = self.click(item, row) if row.use else {}
+        if row.end == "done" and not all(c.holds(self.count(item, c)) for c in self.must):
+            raise StrategyError(f"{row.step}: finishes an item that is not the target: {self.show(item)}")
         if row.end:
             results = {(row.end, self.label(item) if row.end == "done" else ""): Fraction(1)}
         return Step(row.step, uses, results)

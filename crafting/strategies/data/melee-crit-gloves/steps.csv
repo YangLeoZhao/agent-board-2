@@ -1,8 +1,0 @@
-step,when,use,omens,choose,end
-Double slam,prefixes = 0,Perfect Exalted Orb,Omen of Greater Exaltation,,
-Desecrate,top flat > 0; flat = 2; prefixes = 2,Ancient Rib,,,
-Reveal,unrevealed = 1,reveal,Omen of Abyssal Echoes,top flat,
-Finished,desecrated top flat = 1,,,,done
-Clear a missed reveal,desecrated = 1,Orb of Annulment,Omen of Light,,
-Single slam,good flat = 1; prefixes = 1,Perfect Exalted Orb,,,
-Clear bad prefixes,prefixes > 0,Orb of Annulment,Omen of Sinistral Annulment,,

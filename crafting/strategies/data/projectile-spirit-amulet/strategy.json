@@ -9,7 +9,7 @@
   ],
   "note": "a magic Solar Amulet with +3 Projectile"
  },
- "pattern": {
+ "opening": {
   "name": "fracture-and-swap",
   "key": "proj",
   "second": "spirit",
@@ -19,6 +19,18 @@
   "omen": "Dextral",
   "nothing to swap": "suffixes = 1",
   "spare": "prefixes > 1"
+ },
+ "finish": {
+  "name": "bone-then-slam",
+  "bone side": "prefix",
+  "bone omen": "Sinistral",
+  "bone": "Ancient Collarbone",
+  "take": "max ES > item rarity > life",
+  "missed": "max ES = 0; item rarity = 0; life = 0",
+  "slam side": "suffix",
+  "slam omen": "Dextral",
+  "slam": "Perfect Exalted Orb",
+  "good": "good suffix"
  },
  "sold_by": [
   "max ES",

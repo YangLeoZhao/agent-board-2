@@ -1,0 +1,28 @@
+{
+ "strategy": "melee-crit-gloves",
+ "must": "crit = 1; melee = 1; crit damage = 1; flat = 3",
+ "routes": [
+  {"name": "as stored", "why": "The craft as it is now, to compare with"},
+  {"name": "+2 Melee base", "why": "Crit chance takes about a quarter of the Chaos that +2 Melee does",
+   "start": ["melee"], "opening": {"key": "melee", "second": "crit"}},
+  {"name": "any two flats", "why": "Fewer rerolls of the two slammed flats, which cost the most",
+   "finish": {"worth a bone": "flat = 2"}},
+  {"name": "any two flats, T3 reveal", "why": "Also fewer Omens of Light",
+   "finish": {"worth a bone": "flat = 2", "take": "top flat > good flat", "enough": "good flat"}},
+  {"name": "T3 reveal", "why": "Fewer Omens of Light, same slams",
+   "finish": {"take": "top flat > good flat", "enough": "good flat"}},
+  {"name": "no Omen of Light", "why": "The omen is dear; clear a missed reveal like any bad prefix",
+   "drop": ["Clear a missed reveal"]},
+  {"name": "Chaos on a bad prefix", "why": "Replace the prefix beside a good flat in one click instead of Annul and Exalt",
+   "add": [{"before": "Clear bad prefixes", "step": "Chaos a bad prefix", "when": "good flat = 1; prefixes = 2; desecrated = 0", "use": "Perfect Chaos Orb", "omens": "Omen of Sinistral Erasure"}]},
+  {"name": "Chaos on a bad prefix, any two flats", "why": "Both ideas together",
+   "finish": {"worth a bone": "flat = 2"},
+   "add": [{"before": "Clear bad prefixes", "step": "Chaos a bad prefix", "when": "good flat = 1; prefixes = 2; desecrated = 0", "use": "Perfect Chaos Orb", "omens": "Omen of Sinistral Erasure"}]},
+  {"name": "Greater Exalts", "why": "Much cheaper than Perfect ones",
+   "finish": {"slam": "Greater Exalted Orb"}},
+  {"name": "Greater Exalts, any two flats", "why": "Both ideas together",
+   "finish": {"slam": "Greater Exalted Orb", "worth a bone": "flat = 2"}},
+  {"name": "no single slam", "why": "Always clear to zero and double slam again",
+   "drop": ["Single slam"]}
+ ]
+}

@@ -11,7 +11,7 @@ from multiprocessing import Pool
 from pathlib import Path
 
 CALCULATOR = Path(os.environ.get("POECALC", Path(__file__).resolve().parents[2] / "calculator"))
-sys.path.insert(0, str(CALCULATOR))
+sys.path.append(str(CALCULATOR))  # after this folder: a worker process must find our `tests`, not the calculator's
 
 from poecalc import bench as bench_module  # noqa: E402
 from poecalc import currencies as C  # noqa: E402
