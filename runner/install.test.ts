@@ -139,7 +139,7 @@ test("install.sh installs, reinstalls and uninstall.sh removes each of the three
     expect(changed(before, files(world))).toEqual([plistOf(s.label), `loaded/${s.label}`]);
     expect(r.launchctl).toEqual([`bootout system/${s.label}`]);
   }
-}, 30_000);
+});
 
 // Each check install.sh makes before it replaces a running runner stops it, and nothing under home, Library or loaded changes
 // but the new copy beside the old one.
@@ -177,7 +177,7 @@ test.each<{ name: string; spoil: (w: ReturnType<typeof makeWorld>) => void; erro
   expect(temporary(w.world)).toEqual([]);
   const left = changed(before, files(w.world));
   expect(copied ? left.filter((f) => !f.startsWith("home/agent-board-2.new/")) : left).toEqual([]);
-}, 20_000);
+});
 
 test("while the old job is loaded, its copy and its service file stay; the next run clears the new copy left beside them and installs", () => {
   const w = makeWorld();
@@ -202,4 +202,4 @@ test("while the old job is loaded, its copy and its service file stay; the next 
     ["home/agent-board-2/.commit", "home/agent-board-2/runner/launchd/runner.plist", "Library/LaunchDaemons/com.agentboard2.runner.plist"].sort());
   expect(existsSync(join(w.world, "home/agent-board-2.new"))).toBe(false);
   expect(temporary(w.world)).toEqual([]);
-}, 20_000);
+});

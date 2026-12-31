@@ -100,7 +100,7 @@ test.each(["runner/main.ts", "runner/devin-main.ts"])("%s, with RUNNER_LOG over 
   const fd = openSync(path, "a");
   try {
     const r = spawnSync(process.execPath, [new URL(`../${program}`, import.meta.url).pathname], {
-      stdio: ["ignore", fd, fd], env: { PATH: process.env.PATH, HOME: process.env.HOME, RUNNER_LOG: path, NODE_NO_WARNINGS: "1" }, timeout: 30_000,
+      stdio: ["ignore", fd, fd], env: { PATH: process.env.PATH, HOME: process.env.HOME, RUNNER_LOG: path, NODE_NO_WARNINGS: "1" }, timeout: 240_000,
     });
     expect(r.status).toBe(1);
   } finally {

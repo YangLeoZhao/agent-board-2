@@ -14,7 +14,7 @@ import { STDOUT_KEEP, type ExecResult, type Keep, type Sandbox, type Sandboxes }
 import { FAKE_AGENT, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
 import { HOUR_MS, STUCK_MS } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
-import { basic, BOOT, BRANCH, commitOf, FACTORY, gitAuth, jobDeps, LIMA, local, MESSAGE, nothingLeft, runLocal, show, T, waitFor, watched, type Local } from "./test/helpers.ts";
+import { basic, BOOT, BRANCH, commitOf, FACTORY, gitAuth, jobDeps, LIMA, local, MESSAGE, nothingLeft, runLocal, show, waitFor, watched, type Local } from "./test/helpers.ts";
 
 // The note of a review whose review.json did not come out as a regular file.
 const NO_FILE = "model: review.json is invalid: the file is missing, not a regular file, too large, or could not be copied";
@@ -33,7 +33,7 @@ describe("a build", () => {
     expect(commitOf(w, r.pushed!)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
     expect(show(w, r.pushed!, "src/b.ts")).toBe("new");
     expect(w.pulls).toEqual([{ number: 57, head: BRANCH, base: "main", title: "T12: Add a feature" }]);
-  }, T);
+  });
 
   test("commits with the fixed message whatever the title's later lines or the session's note say", async () => {
     const w = await world();
@@ -41,7 +41,7 @@ describe("a build", () => {
     await w.run();
     expect(commitOf(w, w.result.pushed!)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
     expect(w.pulls[0]!.title).toBe("T12: Add a feature");
-  }, T);
+  });
 
   test("copies the ticket's whole \"Changes test:\" lines after the Job line, and nothing else of the ticket or the session", async () => {
     const w = await world();
@@ -49,7 +49,7 @@ describe("a build", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, result: "Changes test: runner/s.test.ts" }, { body });
     await w.run();
     expect(commitOf(w, w.result.pushed!).message).toBe(`${MESSAGE}\nChanges test: runner/a.test.ts\nChanges test: core/b.test.ts`);
-  }, T);
+  });
 
   test("ignores the git configuration, templates and hooks of the runner's own user", async () => {
     const w = await world();
@@ -79,7 +79,7 @@ describe("a build", () => {
     }
     expect(existsSync(marker)).toBe(false);
     expect(commitOf(w, w.result.pushed!)).toMatchObject({ author: FACTORY, committer: FACTORY, message: MESSAGE });
-  }, T);
+  });
 
   test("commits a symlink the agent made as a link, without following it", async () => {
     const w = await world();
@@ -91,7 +91,7 @@ describe("a build", () => {
     expect(git(w.origin, "ls-tree", sha, "evil")).toMatch(/^120000 blob /);
     expect(show(w, sha, "evil")).toBe(outside);
     expect(w.result.note).toBe("x".repeat(2000));
-  }, T);
+  });
 
   test("that changes nothing reports pushed: null and pushes nothing", async () => {
     const w = await world();
@@ -100,7 +100,7 @@ describe("a build", () => {
     expect(w.result).toMatchObject({ pushed: null, pr_number: null, failed_step: null, note: "nothing to do" });
     expect(w.head(BRANCH)).toBeNull();
     expect(w.pulls).toEqual([]);
-  }, T);
+  });
 
   test("on an existing PR pushes on top of head_at_lease and opens no second PR", async () => {
     const w = await world();
@@ -110,7 +110,7 @@ describe("a build", () => {
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), pr_number: 57, failed_step: null });
     expect(commitOf(w, w.result.pushed!).parents).toEqual([head]);
     expect(w.githubAuth).toEqual([]);
-  }, T);
+  });
 
   test("retrying a first build whose earlier lease pushed but never reported succeeds", async () => {
     const w = await world();
@@ -121,7 +121,7 @@ describe("a build", () => {
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), pr_number: 60, failed_step: null });
     expect(commitOf(w, w.result.pushed!).parents).toEqual([w.main_sha]);
     expect(w.pulls).toHaveLength(1);
-  }, T);
+  });
 
   test("on a conflict merges main in and commits the agent's resolution on both parents", async () => {
     const w = await world();
@@ -135,7 +135,7 @@ describe("a build", () => {
     expect(w.result.failed_step).toBeNull();
     expect(commitOf(w, w.result.pushed!).parents).toEqual([head, main]);
     expect(show(w, w.result.pushed!, "src/a.ts")).toBe("resolved");
-  }, T);
+  });
 
   const BEHIND = /git's main is behind the one the lease names/;
 
@@ -147,7 +147,7 @@ describe("a build", () => {
     expect(w.result.failed_step).toBeNull();
     expect(commitOf(w, w.result.pushed!).parents).toEqual([fresh]);
     expect(w.log.filter((l) => BEHIND.test(l))).toEqual([]);
-  }, T);
+  });
 
   test("a first build starts from the lease's main when git's main is behind it, and says so once", async () => {
     const w = await world();
@@ -158,7 +158,7 @@ describe("a build", () => {
     expect(w.result.failed_step).toBeNull();
     expect(commitOf(w, w.result.pushed!).parents).toEqual([ahead]);
     expect(w.log.filter((l) => BEHIND.test(l))).toEqual([`runner: J40: git's main is behind the one the lease names; using ${ahead}`]);
-  }, T);
+  });
 
   test("a conflict build merges the main it fetched and names it in context.json", async () => {
     const w = await world();
@@ -174,7 +174,7 @@ describe("a build", () => {
     expect(commitOf(w, w.result.pushed!).parents).toEqual([head, fresh]);
     const job = JSON.parse(w.result.note!) as Record<string, string>;
     expect(JSON.parse(job["context.json"]!)).toEqual({ cause: "conflict", main_sha: fresh, conflicts: [{ path: "src/a.ts", kind: "both modified" }] });
-  }, T);
+  });
 
   test("a rebuild starts from the head at the lease, however main has moved", async () => {
     const w = await world();
@@ -185,7 +185,7 @@ describe("a build", () => {
     await w.run();
     expect(w.result.failed_step).toBeNull();
     expect(commitOf(w, w.result.pushed!).parents).toEqual([head]);
-  }, T);
+  });
 
   test("hands the agent conflict markers when main conflicts", async () => {
     const w = await world();
@@ -195,7 +195,7 @@ describe("a build", () => {
     w.grant("build", { list: true }, { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: w.main_sha } });
     await w.run();
     expect(w.result.pushed).toBeNull(); // the agent changed nothing, so the markers are not committed
-  }, T);
+  });
 
   test("the GitHub token a heartbeat hands over is the one used next", async () => {
     const w = await world();
@@ -204,7 +204,7 @@ describe("a build", () => {
     await w.run();
     expect(w.result.pr_number).toBe(57);
     expect(w.githubAuth).toEqual(["ghs_second", "ghs_second"]);
-  }, T);
+  });
 
   test("fetches with the lease's GitHub token and pushes with the last one a heartbeat handed over [local]", async () => {
     const w = await world();
@@ -225,7 +225,7 @@ describe("a build", () => {
     expect(w.result.pushed).toBe(w.head(BRANCH));
     expect(new Set(gitAuth(w, "git-upload-pack"))).toEqual(new Set([basic("ghs_first")]));
     expect(new Set(gitAuth(w, "git-receive-pack"))).toEqual(new Set([basic("ghs_third")]));
-  }, T);
+  });
 
   test("leaves no process and no file behind [local]", async () => {
     const w = await world();
@@ -234,21 +234,21 @@ describe("a build", () => {
     await runLocal(w);
     expect(w.result.pushed).toBe(w.head(BRANCH));
     await nothingLeft(w, child);
-  }, T);
+  });
 
   test("pushes a change of exactly the file and byte limits", async () => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "0123456789" } }, { max_files: 1, max_bytes: 10 });
     await w.run();
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
-  }, T);
+  });
 
   test("commits a change of the execute bit alone", async () => {
     const w = await world();
     w.grant("build", { chmod: { "src/a.ts": 0o755 } });
     await w.run();
     expect(git(w.origin, "ls-tree", w.result.pushed!, "src/a.ts")).toMatch(/^100755 blob /);
-  }, T);
+  });
 
   test("reports no usage when a count is negative, and the build still counts", async () => {
     const w = await world();
@@ -256,7 +256,7 @@ describe("a build", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, usage });
     await w.run();
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null, usage: null });
-  }, T);
+  });
 
   test("hands the agent the ticket and its context as files", async () => {
     const w = await world();
@@ -265,7 +265,7 @@ describe("a build", () => {
     expect(JSON.parse(w.result.note!)).toEqual({
       "context.json": JSON.stringify({ cause: "approve" }, null, 2), "ticket.md": "# T12: Add a feature\n\nThe body.\n",
     });
-  }, T);
+  });
 
   test("runs the template with the lease's model and turns and the config's effort", async () => {
     const w = await world();
@@ -282,7 +282,7 @@ describe("a build", () => {
       "{model}": "claude-under-test", "{effort}": "low", "{max_turns}": "7", "{prompt}": readFileSync(join(w.factory, "prompts", "build.md"), "utf8"),
     };
     expect(JSON.parse(w.result.note!)).toEqual(template.slice(1).map((a) => fill[a] ?? a));
-  }, T);
+  });
 
   test("opens the PR against the configured main", async () => {
     const w = await world();
@@ -291,7 +291,7 @@ describe("a build", () => {
     w.grant("build", { write: { "x.txt": "x\n" } });
     await w.run();
     expect(w.pulls.map((p) => p.base)).toEqual(["trunk"]);
-  }, T);
+  });
 
   test("cuts the title to its first line without its spaces", async () => {
     const w = await world();
@@ -299,7 +299,7 @@ describe("a build", () => {
     await w.run();
     expect(commitOf(w, w.result.pushed!).message).toBe(MESSAGE);
     expect(w.pulls[0]!.title).toBe("T12: Add a feature");
-  }, T);
+  });
 
   test("scrubs a key in the title from the commit's message and the pull request's title by the server's rule", async () => {
     const w = await world();
@@ -307,7 +307,7 @@ describe("a build", () => {
     await w.run();
     expect(commitOf(w, w.result.pushed!).message).toBe("T12: Use [redacted] here\n\nTicket: T12\nJob: J40\nChanges test: runner/a.test.ts");
     expect(w.pulls[0]!.title).toBe("T12: Use [redacted] here");
-  }, T);
+  });
 
   test("works on a tree whose every file is withheld from the agent", async () => {
     const w = await world();
@@ -315,7 +315,7 @@ describe("a build", () => {
     w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head });
     await w.run();
     expect(w.result).toMatchObject({ failed_step: null, pushed: w.head(BRANCH) });
-  }, T);
+  });
 
   test("takes no .git out of the sandbox [local]", async () => {
     const w = await world();
@@ -325,7 +325,7 @@ describe("a build", () => {
     const pulls = { findOrOpen: () => Promise.resolve(57) };
     expect(await runJob({ ...jobDeps(w, grant, sandboxes, new AbortController().signal), pulls })).toMatchObject({ failed_step: null });
     expect(hasGit).toEqual([false]);
-  }, T);
+  });
 
   test("keeps its own filter on what a sandbox hands back, even one that hands back everything [local]", async () => {
     const w = await world();
@@ -336,7 +336,7 @@ describe("a build", () => {
     expect(existsSync(marker)).toBe(false);
     expect(commitOf(w, (r as { pushed: string }).pushed)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
     expect(show(w, (r as { pushed: string }).pushed, ".mcp.json")).toBe("{\"mcpServers\":{}}");
-  }, T);
+  });
 
   test("opens a new PR when the branch's only PR is closed", async () => {
     const w = await world();
@@ -344,7 +344,7 @@ describe("a build", () => {
     w.grant("build", { write: { "x.txt": "x\n" } });
     await w.run();
     expect(w.result).toMatchObject({ pr_number: 58, failed_step: null });
-  }, T);
+  });
 
   test("ignored build output does not count toward diff limits and is never pushed", async () => {
     const w = await world();
@@ -362,7 +362,7 @@ describe("a build", () => {
     const files = git(w.origin, "ls-tree", "-r", "--name-only", w.result.pushed!).split("\n");
     expect(files).toContain("src/b.ts");
     expect(files.some((f) => f.startsWith("node_modules/"))).toBe(false);
-  }, T);
+  });
 
   test("adding a tracked file to .gitignore cannot hide its changes from diff limits", async () => {
     const w = await world();
@@ -371,7 +371,7 @@ describe("a build", () => {
     }, { max_bytes: 20 });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
-  }, T);
+  });
 });
 
 describe("the bytes a build's change counts", () => {
@@ -389,7 +389,7 @@ describe("the bytes a build's change counts", () => {
         // Grown by more than max_bytes, the file is not read: it counts whole.
         expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is 1 files and ${THOUSAND.length + 11} bytes\n\nappended` });
       }
-    }, T);
+    });
   }
 
   test("a session that rewrites every line of a file counts its whole size", async () => {
@@ -399,7 +399,7 @@ describe("the bytes a build's change counts", () => {
     w.grant("build", { write: { "big.txt": rewritten }, result: "rewrote" }, { max_bytes: 11 });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is 1 files and ${rewritten.length} bytes\n\nrewrote` });
-  }, T);
+  });
 
   test("a conflict build that keeps both sides counts nothing of the lines main brought", async () => {
     const w = await world();
@@ -413,14 +413,14 @@ describe("the bytes a build's change counts", () => {
     expect(w.result.failed_step).toBeNull();
     expect(commitOf(w, w.result.pushed!).parents).toEqual([head, main]);
     expect(show(w, w.result.pushed!, "src/a.ts")).toBe(`ours\n${THOUSAND}`.trimEnd());
-  }, T);
+  });
 
   test("a file of main that comes back as a dangling link counts the link's target, never what it names", async () => {
     const w = await world();
     w.grant("build", { remove: ["src/a.ts"], links: { "src/a.ts": "x".repeat(20) }, result: "linked" }, { max_bytes: 10 });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 1 files and 20 bytes\n\nlinked" });
-  }, T);
+  });
 
   test("a directory of main that comes back as a link out of the tree counts as a link, its file as removed, and nothing outside is read", async () => {
     const w = await world();
@@ -431,7 +431,7 @@ describe("the bytes a build's change counts", () => {
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is 2 files and ${Buffer.byteLength(outside)} bytes\n\nlinked` });
     expect(statSync(join(outside, "c.txt")).atimeMs).toBe(old);
-  }, T);
+  });
 });
 
 // A file outside the job, last read long ago: its access time shows whether the runner read it.
@@ -482,7 +482,7 @@ describe("a work directory that comes back as no directory", () => {
     const old = outsideFile(outside, "secret.txt");
     await refused(w, (work) => symlinkSync(outside, work));
     expect(statSync(join(outside, "secret.txt")).atimeMs).toBe(old);
-  }, T);
+  });
 
   test("a link the sandbox made on the host all the same is refused before anything reads through it [local]", async () => {
     const w = await world();
@@ -499,17 +499,17 @@ describe("a work directory that comes back as no directory", () => {
     const r = await runJob({ ...jobDeps(w, grant, linking, new AbortController().signal), pulls });
     expect(r).toMatchObject({ pushed: null, failed_step: "model", note: "model: step error (ENOTDIR)\n\nreplaced" });
     expect(statSync(join(outside, "secret.txt")).atimeMs).toBe(old);
-  }, T);
+  });
 
   test("a dangling link is refused [local]", async () => {
     const w = await world();
     await refused(w, (work) => symlinkSync(join(w.dir, "nothing-here"), work));
-  }, T);
+  });
 
   test("a regular file is refused [local]", async () => {
     const w = await world();
     await refused(w, (work) => writeFileSync(work, "x\n"));
-  }, T);
+  });
 });
 
 describe("the base a build reports", () => {
@@ -520,7 +520,7 @@ describe("the base a build reports", () => {
     await w.run();
     expect(w.result).toMatchObject({ failed_step: null, base: fresh });
     expect(commitOf(w, w.result.pushed!).parents).toEqual([fresh]);
-  }, T);
+  });
 
   test("a first build that changes nothing reports the main it started from", async () => {
     const w = await world();
@@ -528,7 +528,7 @@ describe("the base a build reports", () => {
     const fresh = w.commit("main", { "m.txt": "after the lease\n" });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: null, base: fresh });
-  }, T);
+  });
 
   test("a conflict build whose main moved after context.main_sha reports the main it merged", async () => {
     const w = await world();
@@ -542,7 +542,7 @@ describe("the base a build reports", () => {
     await w.run();
     expect(w.result).toMatchObject({ failed_step: null, base: fresh });
     expect(commitOf(w, w.result.pushed!).parents).toEqual([head, fresh]);
-  }, T);
+  });
 
   test("a rebuild that keeps the ticket's head reports base: null", async () => {
     const w = await world();
@@ -551,7 +551,7 @@ describe("the base a build reports", () => {
     await w.run();
     expect(w.result).toMatchObject({ failed_step: null, base: null });
     expect(w.result.pushed).not.toBeNull();
-  }, T);
+  });
 
   test("a build that fails in clone has no base", async () => {
     const w = await world();
@@ -560,7 +560,7 @@ describe("the base a build reports", () => {
     await w.run();
     expect(w.result.failed_step).toBe("clone");
     expect(w.result).not.toHaveProperty("base");
-  }, T);
+  });
 
   test("a build that fails in model has no base", async () => {
     const w = await world();
@@ -568,7 +568,7 @@ describe("the base a build reports", () => {
     await w.run();
     expect(w.result.failed_step).toBe("model");
     expect(w.result).not.toHaveProperty("base");
-  }, T);
+  });
 });
 
 describe("failed_step", () => {
@@ -578,7 +578,7 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" } }).inputs.repo = "owner/missing";
     await w.run();
     expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "clone", note: "clone: git fetch failed", usage: null, leak: false, work: expect.anything() });
-  }, T);
+  });
 
   test("clone: the prompt file does not match the hash the job recorded", async () => {
     const w = await world();
@@ -586,14 +586,14 @@ describe("failed_step", () => {
     g.inputs.prompt.hash = "0".repeat(64);
     await w.run();
     expect(w.result.failed_step).toBe("clone");
-  }, T);
+  });
 
   test("clone: a review lease with no head", async () => {
     const w = await world();
     w.grant("review", { job: { "review.json": "{}" } });
     await w.run();
     expect(w.result).toEqual({ sha: "", verdict: null, findings: [], failed_step: "clone", note: "clone: the lease has no head_at_lease", usage: null, leak: false, work: expect.anything() });
-  }, T);
+  });
 
   // The session's output is parsed on the host: one form comes out of a machine.
   const sessionFails = async (
@@ -615,13 +615,13 @@ describe("failed_step", () => {
   };
   test.each([
     ["a non-zero exit", { exit: 1, result: "it broke" }, /^session failed: exit code 1 \(after successful result\)/, "it broke"],
-  ])("model: %s", (_, script, reason, note) => sessionFails((w) => w.run(), script, reason, note), T);
+  ])("model: %s", (_, script, reason, note) => sessionFails((w) => w.run(), script, reason, note));
   test.each([
     ["an error subtype", { subtype: "error_max_turns", result: "out of turns", num_turns: 42 }, /^session failed: result subtype error_max_turns; duration \d+\.\ds; turns 42/, "out of turns"],
     ["no result line", { no_result: true }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
     ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, /^session failed: no result line \(earlier successful result before trailing output\); duration \d+\.\ds; turns 3/, null],
     ["a last line whose type is not result", { type: "assistant" }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
-  ])("model: %s [local]", (_, script, reason, note) => sessionFails((w) => runLocal(w), script, reason, note), T);
+  ])("model: %s [local]", (_, script, reason, note) => sessionFails((w) => runLocal(w), script, reason, note));
 
   // The session's wall clock is 1 s and its agent would sleep an hour, past this
   // bound and the test's. The bound allows a boot for each machine the job
@@ -646,7 +646,7 @@ describe("failed_step", () => {
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
     expect(w.result.note).toMatch(/^session failed: timed out after 1 s \(process outlived successful result\); duration \d+\.\ds; turns 11\n\nall tests passed\n\ncommands: none ran in \d+ s\nlast stdout:/);
     expect(w.log.some((l) => /timed out after 1 s \(process outlived successful result\)/.test(l))).toBe(true);
-  }, T);
+  });
 
   test("model: the session says success but is_error is true", async () => {
     const w = await world();
@@ -655,7 +655,7 @@ describe("failed_step", () => {
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
     expect(w.result.note).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 3\n\nFailed to authenticate\n\nlast stdout:/);
     expect(w.log.some((l) => /session failed: is_error;/.test(l))).toBe(true);
-  }, T);
+  });
 
   test("model: failed session stdout tail redacts the model token in both runner log and job note [local]", async () => {
     const w = await world();
@@ -672,21 +672,21 @@ describe("failed_step", () => {
       expect(line).not.toContain(b64);
     }
     expect(w.log.some((l) => l.includes("[redacted]") && l.includes("exit code 2"))).toBe(true);
-  }, T);
+  });
 
   test("model: the change is over the byte limit", async () => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "0123456789" } }, { max_bytes: 9 });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
-  }, T);
+  });
 
   test("model: removed files count toward the file limit", async () => {
     const w = await world();
     w.grant("build", { remove: ["README.md", "src/a.ts"] }, { max_files: 1 });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
-  }, T);
+  });
 
   test("clone: a prompt file outside the factory, even with the right hash", async () => {
     const w = await world();
@@ -695,14 +695,14 @@ describe("failed_step", () => {
     g.inputs.prompt.file = "../outside.md";
     await w.run();
     expect(w.result.failed_step).toBe("clone");
-  }, T);
+  });
 
   test("model: a link's target counts toward the byte limit", async () => {
     const w = await world();
     w.grant("build", { links: { "l": "x".repeat(20) } }, { max_bytes: 10 });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
-  }, T);
+  });
 
   test("model: the change is over the diff limit", async () => {
     const w = await world();
@@ -710,7 +710,7 @@ describe("failed_step", () => {
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 2 files and 4 bytes\n\ntwo files" });
     expect(w.head(BRANCH)).toBeNull();
-  }, T);
+  });
 
   test("push: the branch moved, so the compare-and-swap loses", async () => {
     const w = await world();
@@ -720,7 +720,7 @@ describe("failed_step", () => {
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, pr_number: 57, failed_step: "push" });
     expect(w.head(BRANCH)).toBe(moved);
-  }, T);
+  });
 
   test("push: the branch moved back to an ancestor, so the compare-and-swap loses", async () => {
     const w = await world();
@@ -731,7 +731,7 @@ describe("failed_step", () => {
     await w.run();
     expect(w.result.failed_step).toBe("push");
     expect(w.head(BRANCH)).toBe(ancestor);
-  }, T);
+  });
 
   test("model: the wall clock kills everything the agent started [local]", async () => {
     const w = await world();
@@ -740,7 +740,7 @@ describe("failed_step", () => {
     await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
     await nothingLeft(w, child);
-  }, T);
+  });
 
   test("clone: a prompt path that climbs out of the factory through a subdirectory", async () => {
     const w = await world();
@@ -749,7 +749,7 @@ describe("failed_step", () => {
     g.inputs.prompt.file = "prompts/../../outside.md";
     await w.run();
     expect(w.result.failed_step).toBe("clone");
-  }, T);
+  });
 
   test("clone: main cannot be merged into the branch", async () => {
     const w = await world();
@@ -761,7 +761,7 @@ describe("failed_step", () => {
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "clone" });
     expect(w.head(BRANCH)).toBe(head);
-  }, T);
+  });
 
   test("push: the lookup of open PRs fails, so no second PR is opened", async () => {
     const w = await world();
@@ -771,7 +771,7 @@ describe("failed_step", () => {
     await w.run();
     expect(w.result).toMatchObject({ pr_number: null, failed_step: "push" });
     expect(w.pulls).toHaveLength(1);
-  }, T);
+  });
 
   test("push: opening the PR fails", async () => {
     const w = await world();
@@ -779,7 +779,7 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" } });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, pr_number: null, failed_step: "push" });
-  }, T);
+  });
 });
 
 // A conflict build: the PR branch and main each change the same files from
@@ -818,29 +818,29 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     refused(c);
     expect(c.w.result.note).toBe(MARKERS_NOTE);
     expect(c.w.result.leak).toBe(false); // a refusal, not the token
-  }, T);
+  });
 
   test("a file left unresolved, and nothing else changed [local]", async () => {
     refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, {}));
-  }, T);
+  });
 
   test("a file resolved", async () => {
     const c = await conflictBuild((w) => w.run(), OURS, THEIRS, { write: { "base.txt": "ours and theirs\n" } });
     pushed(c);
     expect(show(c.w, c.w.result.pushed!, "base.txt")).toBe("ours and theirs");
-  }, T);
+  });
 
   test("a file resolved by deleting it [local]", async () => {
     const c = await conflictBuild((w) => runLocal(w), OURS, THEIRS, { remove: ["base.txt"] });
     pushed(c);
     expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toBe("");
-  }, T);
+  });
 
   test("modify/delete conflict resolved by keeping the file pushes a two-parent merge commit [local]", async () => {
     const c = await conflictBuild((w) => runLocal(w), OURS, { "base.txt": null }, {});
     pushed(c);
     expect(show(c.w, c.w.result.pushed!, "base.txt")).toBe("ours");
-  }, T);
+  });
 
   test("delete/modify conflict lists unmerged path in context.json; reading it and keeping deletion pushes a merge without the file (#282 item 23) [local]", async () => {
     const c = await conflictBuild((w) => runLocal(w), { "base.txt": null }, THEIRS, { keep_deleted_conflicts: true, show: "job" });
@@ -852,7 +852,7 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
       main_sha: c.main,
       conflicts: [{ path: "base.txt", kind: "deleted by us" }],
     });
-  }, T);
+  });
 
   test("context.json lists both modified, deleted by them, and added by both conflicts (#282 item 23) [local]", async () => {
     const c = await conflictBuild(
@@ -869,7 +869,7 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
       { path: "base.txt", kind: "both modified" },
       { path: "del-them.txt", kind: "deleted by them" },
     ]);
-  }, T);
+  });
 
   test("unresolved merge entry left after git add -A fails push with the runner's reason [local]", async () => {
     const w = await world();
@@ -890,7 +890,7 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "push", note: UNRESOLVED_MERGE_NOTE, leak: false });
     expect(w.head(BRANCH)).toBe(head);
-  }, T);
+  });
 
   test("non-conflict rebuild with no changes still reports no-change [local]", async () => {
     const w = await world();
@@ -899,7 +899,7 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, pr_number: 57, failed_step: null });
     expect(w.head(BRANCH)).toBe(head);
-  }, T);
+  });
 
   test("a file that holds marker-like text and was not conflicted, untouched or written by the session [local]", async () => {
     const doc = "How a conflict looks:\n<<<<<<< HEAD\nmine\n=======\nyours\n>>>>>>> topic\n";
@@ -907,43 +907,43 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     const c = await conflictBuild((w) => runLocal(w), OURS, THEIRS, (main) => ({ write: { "base.txt": "resolved\n", "new.md": quote(main) } }), { "docs/git.md": doc });
     pushed(c);
     expect(show(c.w, c.w.result.pushed!, "new.md")).toBe(quote(c.main).trimEnd());
-  }, T);
+  });
 
   test("a resolved file that keeps `=======` as a heading's underline [local]", async () => {
     const c = await conflictBuild((w) => runLocal(w), { "base.txt": "Ours\n" }, { "base.txt": "Theirs\n" }, { write: { "base.txt": "Title\n=======\n\nours and theirs, not <<<<<<< at a line's start\n<<<<<<<< eight, not seven\n" } });
     pushed(c);
-  }, T);
+  });
 
   test("a file whose closing marker the session removed and whose opening marker it kept, bare [local]", async () => {
     refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, { write: { "base.txt": "<<<<<<<\nours\n=======\ntheirs\n" } }));
-  }, T);
+  });
 
   test("a file whose opening marker the session removed and whose closing marker it kept, bare and in CRLF [local]", async () => {
     refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, { write: { "base.txt": "ours\r\n=======\r\ntheirs\r\n>>>>>>>\r\n" } }));
-  }, T);
+  });
 
   test("a file whose closing marker the session shortened, keeping main's label [local]", async () => {
     refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, (main) => ({ write: { "base.txt": `ours\n>>> ${main}\n` } })));
-  }, T);
+  });
 
   test("a file left with a bare marker as its last line, with no newline after it [local]", async () => {
     refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, { write: { "base.txt": "ours\ntheirs\n>>>>>>>" } }));
-  }, T);
+  });
 
   test("a file over 64 KiB left unresolved, its conflict after the prefix [local]", async () => {
     const prefix = "a line of the file before the conflict\n".repeat(4096); // 160 KiB
     refused(await conflictBuild((w) => runLocal(w), { "big.txt": `${prefix}ours\n` }, { "big.txt": `${prefix}theirs\n` }, { write: { "x.txt": "x\n" } }, { "big.txt": `${prefix}base\n` }));
-  }, T);
+  });
 
   test("a file with CRLF line endings left unresolved [local]", async () => {
     const c = await conflictBuild((w) => runLocal(w), { "base.txt": "ours\r\n" }, { "base.txt": "theirs\r\n" }, { write: { "x.txt": "x\n" } }, { "base.txt": "base\r\n" });
     refused(c);
-  }, T);
+  });
 
   test("a conflict the session moved to another file [local]", async () => {
     const block = (main: string) => `<<<<<<< HEAD:base.txt\nours\n=======\ntheirs\n>>>>>>> ${main}:moved.txt\n`;
     refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, (main) => ({ write: { "moved.txt": block(main) }, remove: ["base.txt"] })));
-  }, T);
+  });
 
   test("a size-32 file resolved to text with seven-character markers, and one left with its own markers [local]", async () => {
     const attrs = { ".gitattributes": "*.adoc conflict-marker-size=32\n", "a.adoc": "base\n" };
@@ -951,20 +951,20 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     pushed(await conflictBuild((w) => runLocal(w), { "a.adoc": "ours\n" }, { "a.adoc": "theirs\n" }, { write: { "a.adoc": doc } }, attrs));
     const left = `${"<".repeat(32)} HEAD\nours\n${"=".repeat(32)}\ntheirs\n`;
     refused(await conflictBuild((w) => runLocal(w), { "a.adoc": "ours\n" }, { "a.adoc": "theirs\n" }, { write: { "a.adoc": left } }, attrs));
-  }, T);
+  });
 
   test("a binary file git did not mark, though it holds marker-like bytes [local]", async () => {
     const bin = (side: string) => `\0<<<<<<< HEAD\n${side}\n>>>>>>> x\n`;
     const c = await conflictBuild((w) => runLocal(w), { "b.bin": bin("ours") }, { "b.bin": bin("theirs") }, { write: { "x.txt": "x\n" } }, { "b.bin": bin("base") });
     pushed(c);
-  }, T);
+  });
 
   test("a conflicted file the session replaced by a link, which is not followed to the text it names [local]", async () => {
     const doc = "<<<<<<< HEAD\nan example\n>>>>>>> topic\n";
     const c = await conflictBuild((w) => runLocal(w), OURS, THEIRS, { remove: ["base.txt"], links: { "base.txt": "docs/git.md" } }, { "docs/git.md": doc });
     pushed(c);
     expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toMatch(/^120000 blob /);
-  }, T);
+  });
 
   test("a conflicted file whose directory the session replaced by a link out of the tree, which is not followed [local]", async () => {
     const outside = tempDir("runner-outside-");
@@ -975,11 +975,11 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     const c = await conflictBuild((w) => runLocal(w), ours, theirs, script, { "dir/c.txt": "base\n" });
     pushed(c);
     expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "dir")).toMatch(/^120000 blob /);
-  }, T);
+  });
 
   test("a withheld file, which the session cannot see, left unresolved [local]", async () => {
     refused(await conflictBuild((w) => runLocal(w), { ".mcp.json": "{\"ours\":1}\n" }, { ".mcp.json": "{\"theirs\":1}\n" }, { write: { "x.txt": "x\n" } }));
-  }, T);
+  });
 });
 
 describe("the sandbox's .git", () => {
@@ -997,7 +997,7 @@ describe("the sandbox's .git", () => {
       "CLAUDE.md", "README.md", "src/a.ts", "src/b.ts", "sub/CLAUDE.md",
     ]);
     expect(show(w, sha, ".gitattributes")).toBe("* filter=planted");
-  }, T);
+  });
 });
 
 describe("a review", () => {
@@ -1013,7 +1013,7 @@ describe("a review", () => {
     w.grant("review", { job: { "review.json": JSON.stringify(review) }, result: "two findings" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toEqual({ sha: head, ...review, failed_step: null, note: "two findings", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 }, leak: false, work: expect.anything() });
-  }, T);
+  });
 
   test.each([
     ["a line outside the diff", { verdict: "changes", findings: [{ path: "src/a.ts", line: 2, text: "unchanged line" }] }],
@@ -1026,7 +1026,7 @@ describe("a review", () => {
     w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model" });
-  }, T);
+  });
 
   test("with a bad line in its second finding names the rule and the finding, in the note and the log line", async () => {
     const { w, head } = await reviewWorld();
@@ -1036,14 +1036,14 @@ describe("a review", () => {
     const line = "model: review.json is invalid: finding 2: its line is not one the change adds";
     expect(w.result).toMatchObject({ verdict: null, findings: [], failed_step: "model", note: `${line}\n\nmy note` });
     expect(w.log).toContain(`runner: J${grant.job}: step failed: ${line}`);
-  }, T);
+  });
 
   test("with no findings file is a failed session", async () => {
     const { w, head } = await reviewWorld();
     w.grant("review", {}, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toMatchObject({ verdict: null, failed_step: "model" });
-  }, T);
+  });
 
   test("whose findings file is a symlink is a failed session: the host never follows it", async () => {
     const { w, head } = await reviewWorld();
@@ -1052,7 +1052,7 @@ describe("a review", () => {
     w.grant("review", { links: { "../job/review.json": outside }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: `${NO_FILE}\n\nmy note`, usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
-  }, T);
+  });
 
   test("judges the diff from where the branch left main, however far main has moved", async () => {
     const { w, head } = await reviewWorld();
@@ -1062,7 +1062,7 @@ describe("a review", () => {
     w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toMatchObject({ sha: head, verdict: null, failed_step: "model" });
-  }, T);
+  });
 
   test("whose findings file is a link once copied out is a failed session: the host never reads through it [local]", async () => {
     const { w, head } = await reviewWorld();
@@ -1081,7 +1081,7 @@ describe("a review", () => {
     expect(r).toMatchObject({ verdict: null, failed_step: "model" });
     expect(r.note).toMatch(/^model: review\.json is invalid/);
     expect(statSync(target).atimeMs).toBe(old);
-  }, T);
+  });
 
   test("hands the agent the ticket and the diff from the merge base", async () => {
     const { w, head } = await reviewWorld();
@@ -1091,7 +1091,7 @@ describe("a review", () => {
     expect(Object.keys(files)).toEqual(["diff.patch", "ticket.md"]);
     expect(files["diff.patch"]!.trimEnd()).toBe(git(w.origin, "-c", "core.quotePath=false", "diff", w.main_sha, head));
     expect(files["ticket.md"]).toBe("# T12: Add a feature\n\nThe body.\n");
-  }, T);
+  });
 
   test("whose findings file is over 1 MiB is a failed session", async () => {
     const { w, head } = await reviewWorld();
@@ -1099,7 +1099,7 @@ describe("a review", () => {
     w.grant("review", { job: { "review.json": review }, job_pad: (1 << 20) + 1 - review.length, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: `${NO_FILE}\n\nmy note`, usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
-  }, T);
+  });
 
   test("whose findings file is a directory is a failed session, and the directory is not copied [local]", async () => {
     const { w, head } = await reviewWorld();
@@ -1109,7 +1109,7 @@ describe("a review", () => {
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal)))
       .toMatchObject({ verdict: null, failed_step: "model", note: `${NO_FILE}\n\nmy note`, usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
     expect(copied).toEqual([[]]);
-  }, T);
+  });
 
   test("approves with no findings and pushes nothing", async () => {
     const { w, head } = await reviewWorld();
@@ -1117,7 +1117,7 @@ describe("a review", () => {
     await w.run();
     expect(w.result).toMatchObject({ sha: head, verdict: "approve", findings: [], failed_step: null });
     expect(w.head(BRANCH)).toBe(head);
-  }, T);
+  });
   test("can ask for changes on a deletion-only diff with line: null", async () => {
     const w = await world();
     git(w.seed, "checkout", "-q", "-B", BRANCH, w.main_sha);
@@ -1129,7 +1129,7 @@ describe("a review", () => {
     w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toMatchObject({ sha: head, ...review, failed_step: null });
-  }, T);
+  });
 
   test("accepts findings on files with spaces or characters git quotes", async () => {
     const w = await world();
@@ -1144,7 +1144,7 @@ describe("a review", () => {
     w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toMatchObject({ sha: head, ...review, failed_step: null });
-  }, T);
+  });
 });
 
 // macOS's CoreFoundation adds this to every process's own environment at start-up; the runner does not pass it.
@@ -1192,7 +1192,7 @@ describe("what the agent sees", () => {
     expect(seen.home).toEqual([]);
     expect(relative(seen.cwd, seen.env["HOME"]!).startsWith("..")).toBe(true);
     expect(seen.stdin_null).toBe(true);
-  }, T);
+  });
 
   test("a build's sandbox has no settings or MCP file, and the agent's environment is exactly nine variables", async () => {
     const w = await world();
@@ -1207,7 +1207,7 @@ describe("what the agent sees", () => {
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "LANG", "PATH", "TERM",
       ...(LIMA ? ["TLA2TOOLS"] : []),
     ]);
-  }, T);
+  });
 
   test("a review's sandbox has no CLAUDE.md and no .claude/ directory", async () => {
     const w = await world();
@@ -1217,7 +1217,7 @@ describe("what the agent sees", () => {
     const seen = listing(w);
     expect(seen.tree).toEqual(["README.md", "deep/", "src/", "src/a.ts", "sub/"]);
     expect(seen.job).toEqual(["diff.patch", "ticket.md"]);
-  }, T);
+  });
 
   test("a build that edits a withheld file changes nothing", async () => {
     const w = await world();
@@ -1226,7 +1226,7 @@ describe("what the agent sees", () => {
     });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: null });
-  }, T);
+  });
 
   test("a build that removes everything else keeps the withheld files", async () => {
     const w = await world();
@@ -1234,7 +1234,7 @@ describe("what the agent sees", () => {
     await w.run();
     const files = git(w.origin, "ls-tree", "-r", "--name-only", w.result.pushed!).split("\n");
     expect(files).toEqual([".claude/settings.json", ".claude/settings.local.json", ".mcp.json", "only.txt"]);
-  }, T);
+  });
 
   test("a ci-failed build receives failing job logs via redirect without forwarding auth, capped, scrubbed, and tolerating errors", async () => {
     const w = await world();
@@ -1266,7 +1266,7 @@ describe("what the agent sees", () => {
     expect(text).not.toContain("ghs_first");
     expect(text).toContain("[REDACTED]");
     expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024);
-  }, T);
+  });
 
   test("a ci-failed build with no recorded failing runs still writes a clear ci-logs.txt", async () => {
     const w = await world();
@@ -1281,7 +1281,7 @@ describe("what the agent sees", () => {
     expect(w.result.pushed).not.toBeNull();
     const text = execFileSync("git", ["show", `${w.result.pushed!}:seen-empty-ci-logs.txt`], { cwd: w.origin, encoding: "utf8" });
     expect(text).toBe("CI logs could not be fetched: no failing runs recorded.\n");
-  }, T);
+  });
 });
 
 
@@ -1344,7 +1344,7 @@ describe("a session's shell commands", () => {
     const r = await runJob(jobDeps(w, grant, keepsAgentEnv(local(w), envs), new AbortController().signal));
     expect(r).toMatchObject({ verdict: "approve", failed_step: null });
     expect(limits(envs)).toEqual([["300000", "300000"]]);
-  }, T);
+  });
 
   test("in a build keep 900 s by default and up to 1500 s [local]", async () => {
     const w = await world();
@@ -1354,7 +1354,7 @@ describe("a session's shell commands", () => {
     const r = await runJob({ ...jobDeps(w, grant, keepsAgentEnv(local(w), envs), new AbortController().signal), pulls });
     expect(r).toMatchObject({ failed_step: null });
     expect(limits(envs)).toEqual([["900000", "1500000"]]);
-  }, T);
+  });
 
   const GH = "ghp_" + "Zq7".repeat(12);
   const FIRST = `echo first\ncurl -H "Authorization: token ${GH}" https://example.invalid`;
@@ -1386,11 +1386,11 @@ describe("a session's shell commands", () => {
     expect(log.join("\n")).not.toContain(GH);
     const sent = JSON.stringify(r);
     for (const part of ["echo first", "example.invalid", GH, "sleep 999", "never answered"]) expect(sent).not.toContain(part);
-  }, T);
+  });
 
   test("that ran less than two minutes are not named [local]", async () => {
     const { r, long } = await longRun();
     expect(r).toMatchObject({ verdict: "approve", failed_step: null });
     expect(long).toEqual([]);
-  }, T);
+  });
 });

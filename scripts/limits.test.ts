@@ -37,3 +37,7 @@ describe("vitest.config.ts", () => {
     });
   });
 });
+
+describe("vitest.setup.ts", () => {
+  test.fails("a test with a shorter limit of its own fails", () => {}, 100);
+});

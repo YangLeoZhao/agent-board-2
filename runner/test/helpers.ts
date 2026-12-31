@@ -35,7 +35,6 @@ export function runLocal(w: World, opts: Omit<NonNullable<Parameters<World["run"
   return w.run({ ...opts, env: { RUNNER_UNSAFE_LOCAL: "1" } });
 }
 
-export const T = 30_000 + BOOT;
 export const BRANCH = "factory/T12-1";
 
 // Author, committer, parents and the whole message of a pushed commit.

@@ -64,12 +64,12 @@ describe("a job's report (T271)", () => {
       "runner: J9: report: TypeError: fetch failed",
       "runner: J9: report accepted",
     ]);
-  }, 20_000);
+  });
 
   test("each try names the same job and lease token", async () => {
     const { leases } = await deliver([new TypeError("fetch failed"), { accepted: true }]);
     expect(leases).toStrictEqual([{ job: 9, token: 3 }, { job: 9, token: 3 }]);
-  }, 20_000);
+  });
 
   test("a try that is repeated has one line, with the status and nothing of the answer's own text", async () => {
     let notJson: unknown;
@@ -82,7 +82,7 @@ describe("a job's report (T271)", () => {
       "runner: J9: report: SyntaxError: the answer is not JSON",
       "runner: J9: report accepted",
     ]);
-  }, 20_000);
+  });
 
   test("a 400 is final: the report is sent once, base included", async () => {
     const { sent, lines } = await deliver([new ServerHttpError("report", 400, "bad")]);

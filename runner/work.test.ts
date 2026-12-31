@@ -9,7 +9,7 @@ import { WORK_DROPPED, type Work } from "../core/work.ts";
 import { TIMING_LINE_MAX } from "./agent.ts";
 import { runJob, type JobDeps } from "./job.ts";
 import type { ExecOptions, ExecResult, Sandbox, Sandboxes } from "./sandbox.ts";
-import { BRANCH, jobDeps, local, T, type Local } from "./test/helpers.ts";
+import { BRANCH, jobDeps, local, type Local } from "./test/helpers.ts";
 import { FAKE_AGENT, world, type World } from "./test/world.ts";
 import { exitOf, WORK_COMMAND_MS, WORK_READ_MAX, workLabel, WorkLog } from "./work.ts";
 
@@ -243,7 +243,7 @@ describe("a job's work", () => {
     const sent = JSON.stringify(r.work);
     for (const part of [GH, "curl", "example.invalid", "refused", "--changed"]) expect(sent).not.toContain(part);
     expect(w.log.some((line) => line.includes(GH))).toBe(false);
-  }, T);
+  });
 
   // T410: the note says which commands ran, each by its first words, the job's secrets taken out.
   test.each(["build", "review"] as const)("of a %s stopped at its limit: its note tells its commands, the job's GitHub token not among them [local]", async (kind) => {
@@ -269,7 +269,7 @@ describe("a job's work", () => {
     expect(r.note).not.toContain(w.githubToken);
     expect(r.note).not.toContain("was refused");
     expect(w.log.some((line) => line.includes(w.githubToken))).toBe(false);
-  }, T);
+  });
 
   test("of a review ends a command whose answer is too long to read when the model's next message comes [local]", async () => {
     const w = await world();
@@ -289,7 +289,7 @@ describe("a job's work", () => {
     expect(work).toMatchObject({ clone_s: expect.any(Number), vm_s: expect.any(Number), session_s: expect.any(Number) });
     expect(work.session_s).toBeGreaterThanOrEqual(1);
     expect(work.commands).toEqual([{ what: "test-file", s: 0, exit: null, ended: true }]);
-  }, T);
+  });
 
   test("tells two commands of one message, each with its own exit code [local]", async () => {
     const w = await world();
@@ -310,7 +310,7 @@ describe("a job's work", () => {
       { what: "install", s: 0, exit: 0, ended: true },
       { what: "types", s: 0, exit: 2, ended: true },
     ]);
-  }, T);
+  });
 
   test("ends a subagent's command at that subagent's next message, not another's [local]", async () => {
     const w = await world();
@@ -334,7 +334,7 @@ describe("a job's work", () => {
       { what: "suite", exit: null, ended: true },
     ]);
     expect(commands[1]!.s).toBeGreaterThanOrEqual(1);
-  }, T);
+  });
 
   test("of a job whose machine outlives its limit tells the session as it stands [local]", async () => {
     const w = await world();
@@ -346,7 +346,7 @@ describe("a job's work", () => {
     const work = workOf(r);
     expect(work).toMatchObject({ clone_s: expect.any(Number), vm_s: expect.any(Number), commands: [{ what: "install", s: 0, exit: 0, ended: true }] });
     expect(work.session_s).toBeGreaterThanOrEqual(2);
-  }, T);
+  });
 
   test("keeps no command shorter than workCommandMs [local]", async () => {
     const w = await world();
@@ -357,7 +357,7 @@ describe("a job's work", () => {
     });
     const r = await runJob(deps(w, reviewGrant(w), l, { workCommandMs: 60_000 }));
     expect(workOf(r)).toMatchObject({ commands: [], more: 0 });
-  }, T);
+  });
 
   test("of a job that failed in its clone tells the clone alone [local]", async () => {
     const w = await world();
@@ -367,7 +367,7 @@ describe("a job's work", () => {
     expect(workOf(r)).toEqual({
       clone_s: expect.any(Number), vm_s: null, session_s: null, load: [expect.any(Number), expect.any(Number)], more: 0, commands: [],
     });
-  }, T);
+  });
 
   test("is not in a leak's result [local]", async () => {
     const w = await world();
@@ -375,5 +375,5 @@ describe("a job's work", () => {
     const r = await runJob(deps(w, grant, local(w)));
     expect(r).toMatchObject({ failed_step: "model", leak: true });
     expect(Object.hasOwn(r, "work")).toBe(false);
-  }, T);
+  });
 });
