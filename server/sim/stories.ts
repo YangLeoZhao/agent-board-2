@@ -19,6 +19,8 @@ export interface Stage {
   ci(outcome: "pass" | "fail" | "error"): Promise<void>;
   outside(act: Act): Promise<void>;
   resume(): Promise<void>;
+  halt(): Promise<void>; // the owner's
+  resumeUnlessRed(): Promise<void>; // the owner's, judged as it is answered (world.ts)
   until(what: string, met: (t: TicketRow, f: FactoryRow) => boolean): Promise<void>;
 }
 
@@ -88,6 +90,23 @@ export const STORIES = {
       await s.review("approve");
       await s.until("the ticket's head is another", moved());
       s.github.loseUpdates = false;
+      await s.ci("pass");
+      await s.review("approve");
+    },
+  },
+  // T425: a resume unless main is red, refused for the red main's halt, hands the owner's halt to the red main, and the
+  // factory ends it by itself once main is green (spec/Halt.tla ResumeUnlessRed, GreenEnds).
+  "handed-over": {
+    outside: false,
+    async tell(s) {
+      await s.build();
+      s.github.setMainCi("fail");
+      await s.until("the factory is halted for the reason baseline", (_t, f) => f.halted && f.halt_reason === "baseline");
+      await s.resumeUnlessRed(); // refused: the halt is not the owner's
+      await s.halt();
+      await s.resumeUnlessRed(); // handed over
+      s.github.setMainCi("pass");
+      await s.until("the factory runs", (_t, f) => !f.halted); // the stage resumes only the owner's halt, and this is not
       await s.ci("pass");
       await s.review("approve");
     },

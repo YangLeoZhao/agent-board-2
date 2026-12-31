@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { countProblems, readFloor, readReports } from "../../scripts/test-count.ts";
-import { DOOR_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
+import { DOOR_ACTIONS, HALT_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
 import { RARE, STORIES } from "./stories.ts";
 
 const STARTS = [1, 251, 501, 751] as const;
@@ -148,7 +148,7 @@ export function checkAggregate(dir: string, expectedChunkSeeds: number = parseEx
   // The floor of a rare action rests on the stories alone, every other on the seeds alone.
   const rare: ReadonlySet<string> = new Set(RARE);
   const unseen: string[] = [];
-  for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS]) {
+  for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS, ...HALT_ACTIONS]) {
     const name = (TICKET_ACTIONS as readonly string[]).includes(a) ? `Ticket action ${a}` : a;
     const seen = (fired.get(a) ?? 0) > 0;
     if (rare.has(a)) {

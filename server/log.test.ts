@@ -257,7 +257,8 @@ test("cleaning takes time in proportion to the length", async () => {
     "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,\n", "-----END PRIVATE KEY-----",
     `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\nA'`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}${" ".repeat(1000)}`,
     `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\\n${" ".repeat(1000)}`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\n${" ".repeat(1000)}`,
-    "\u{200B}", "a\u{200B}", "\x1b[31m", "\x1b[0", "Bearer\u{200B}", "ghp_a\u{200B}", "x@a.co\u{AD}", "-----BEGIN PRIVATE KEY-----\rA\r"];
+    "\u{200B}", "a\u{200B}", "\x1b[31m", "\x1b[0", "Bearer\u{200B}", "ghp_a\u{200B}", "x@a.co\u{AD}", "-----BEGIN PRIVATE KEY-----\rA\r",
+    "xghp_", "xgithub_pat_", "ask-ant-", "recog_", `xghs_${"a".repeat(41)}`, `xghs_${"a".repeat(40)}1 `];
   for (const n of [128_000, 1_000_000]) {
     const plain = await words(n);
     for (const unit of units) expect(await best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * plain);
@@ -267,6 +268,15 @@ test("cleaning takes time in proportion to the length", async () => {
     ["cog_ half a million times", "cog_".repeat(500_000)],
     ["a million CSI starts", "\x1b[".repeat(1_000_000)],
     ["a million CSI parameter digits", `\x1b[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
+    ["a million OSC starts", "\x1b]".repeat(500_000)],
+    ["a million 8-bit OSC starts", "\x9d".repeat(1_000_000)],
+    ["titles", filled("\x1b]0;t\x07", 1_000_000)],
+    ["token starts between titles", filled("ghp_a\x1b]0;b\x07", 1_000_000)],
+    ["titles with no end, one a line", filled("\x1b]0;t\n", 1_000_000)],
+    ["a letter and ESC ( B", filled("a\x1b(B", 1_000_000)],
+    ["8-bit colours", filled("\x9b1;31m", 1_000_000)],
+    ["a title of a million letters with no end", `\x1b]0;${"a".repeat(1_000_000)}`],
+    ["a million 8-bit CSI parameter digits", `\x9b${"1".repeat(1_000_000)}${GH}`],
   ] as const) {
     expect(await best(text), name).toBeLessThanOrEqual(50 * await words(text.length));
   }
@@ -402,14 +412,13 @@ test.each(BEGINNINGS)("a token beginning %s goes after a terminal sequence, whic
   }
 });
 
-test("a token at the start goes, but not after a word character", () => {
+test("a token at the start goes, and after a word character, which stays", () => {
   const token = `ghp_${PARTS.join("")}`;
   expect(scrubText(token)).toBe("[redacted]");
   for (const before of ["x", "1"]) {
-    expect(scrubText(before + token)).toBe(before + token);
+    expect(scrubText(before + token)).toBe(`${before}[redacted]`);
   }
-  const word = `recog_${PARTS.join("")}`;
-  expect(scrubText(word)).toBe(word);
+  expect(scrubText(`recog_${PARTS.join("")}`)).toBe("re[redacted]");
 });
 
 test.each(BEGINNINGS)("a token beginning %s goes after a written escape or underscore, which stays", (begin) => {
@@ -425,14 +434,12 @@ test.each(BEGINNINGS)("a token beginning %s goes after a written escape or under
   }
 });
 
-test("a token beginning stays after an incomplete percent escape or an unrelated written escape", () => {
+test("a token goes after an incomplete percent escape or an unrelated written escape, which stays", () => {
   const token = `ghp_${PARTS.join("")}`;
   for (const before of ["%2", "%2G", "\\v"]) {
-    const text = `token${before}${token} ok`;
-    expect(scrubText(text)).toBe(text);
+    expect(scrubText(`token${before}${token} ok`)).toBe(`token${before}[redacted] ok`);
   }
-  const word = `task-ant-${PARTS.join("")}`;
-  expect(scrubText(word)).toBe(word);
+  expect(scrubText(`task-ant-${PARTS.join("")}`)).toBe("ta[redacted]");
 });
 
 test("written newlines, colours and encoded spaces stay when their tokens go", () => {
@@ -440,6 +447,42 @@ test("written newlines, colours and encoded spaces stay when their tokens go", (
   expect(scrubText(JSON.stringify({ text: `line\n${token} \x1b[32m${token}` })))
     .toBe(JSON.stringify({ text: "line\n[redacted] \x1b[32m[redacted]" }));
   expect(scrubText(encodeURIComponent(`space ${token}`))).toBe(`${encodeURIComponent("space ")}[redacted]`);
+});
+
+// A rest made at random has a digit or a capital among its first 41 characters: the token goes whatever stands before it.
+const LONG = `${"1;".repeat(20)}32m`; // a colour longer than a window
+const BEFORE_ANY: readonly string[] = [
+  "x", "Z", "7",
+  "\x1bc", "\x1b7", "\x1bM", "\x1b*B", "\x1b(0", "\x9b31m", "\x9b1;32m", "\x9b1",
+  "\x1b]0;t", "\x1b]0;a title", "\x1b]8;;https://h.example/a", "\x9d0;t", "\x1bPq", "\x90q", "\x1bXa", "\x98a", "\x1b^a",
+  "\x9ea", "\x1b_a", "\x9fa",
+  "\\u000a", "\\u0020", "\\u000A", "\\x0a", "\\x2F", "\\u00a", "\\u00g0", "\\x0", "\\xg0", "\\N", "%2g",
+  "[32m", "[m", "[1;32m", "^[[32m", "%1b[32m", "\\E[32m", "[32", "[3m2", "2m", "32m", "1;32m", "0;t",
+  `\x1b[${LONG}`, `\\u001b[${LONG}`, `\x9b${LONG}`, `[${LONG}`, LONG.slice(7), `\x1b[${"1;".repeat(2500)}32m`,
+];
+test.each(BEGINNINGS)("a token beginning %s with a rest made at random goes after anything, which stays", (begin) => {
+  const token = begin + PARTS.join("");
+  for (const before of BEFORE_ANY) for (const after of ["", "\x07", "\x1b\\", "\x9c"]) {
+    const name = `${JSON.stringify(before.slice(0, 40))} ${JSON.stringify(after)}`;
+    expect(scrubText(`token${before}${token}${after} ok`), name).toBe(`token${before}[redacted]${after} ok`);
+  }
+});
+
+test.each(BEGINNINGS)("after a word character, a written newline or a colour, %s goes with a digit or a capital at place 1 or 41, and stays with it at 42", (begin) => {
+  for (const before of ["x", "7", "\\n", "[32m"]) for (const mark of ["1", "A"]) {
+    const token = (place: number) => `${begin}${"a".repeat(place - 1)}${mark}${"a".repeat(20)}`;
+    for (const place of [1, 41]) {
+      expect(scrubText(`key ${before}${token(place)} ok`), `${before} ${mark} at ${place}`).toBe(`key ${before}[redacted] ok`);
+    }
+    expect(scrubText(`key ${before}${token(42)} ok`), `${before} ${mark} at 42`).toBe(`key ${before}${token(42)} ok`);
+  }
+});
+
+test.each([
+  "highs_and_lows_per_day_count", "weighs_more_than_the_expected_value", "desk-ant-farm-observation-notes", "incog_mode_is_off_by_default_here",
+  ...BEGINNINGS.flatMap((begin) => ["\\n", "%20", "[32m"].map((before) => `token${before}${begin}${"a".repeat(30)}`)),
+])("%s, with no digit and no capital after its beginning, comes back the same", (text) => {
+  expect(scrubText(text)).toBe(text);
 });
 
 test.each(["cog_teeth_per_revolution_max", "is_cog_wheel_diameter_in_millimetres"])("the name %s, in small letters, stays", (name) => {
@@ -476,5 +519,53 @@ test.each([
   ["colours", "\x1b[1;31mred\x1b[0m \x1b[38;5;208morange\x1b[0m \x1b[48;2;10;20;30mbg\x1b[0m"],
   ["right-to-left marks", "\u{200F}\u{5E9}\u{5DC}\u{5D5}\u{5DD}\u{200F}"],
 ])("%s stays", (_, text) => {
+  expect(scrubText(text)).toBe(text);
+});
+
+// A terminal's sequences other than `ESC [` (TERMINAL_SEQUENCE), each with a character no token has.
+const SEQUENCES: readonly string[] = [
+  "\x9b1;31m", "\x1b(B", "\x1b>", "\x1b]0;window title\x07", "\x1b]8;;https://h.example/a\x1b\\", "\x9d0;t\x9c", "\x1bPq#0;2;0\x1b\\",
+  "\x90q#0\x9c", "\x1bXa b\x1b\\", "\x1b^a b\x07", "\x1b_Ga=q;\x1b\\", "\x9fa;\x9c",
+];
+const GH = `ghp_${"Ab9".repeat(12)}`;
+
+test.each(SEQUENCES)("after the terminal sequence %j: a bearer value, a basic value and a token go, and the sequence stays; with an address, all go", (c) => {
+  expect(scrubText(`auth Bearer${c}${BEARER_VALUE} ok`)).toBe(`auth Bearer${c}[redacted] ok`);
+  expect(scrubText(`auth${c}Bearer ${BEARER_VALUE} ok`)).toBe(`auth${c}Bearer [redacted] ok`);
+  expect(scrubText(`auth Basic${c}${BASIC_VALUE} ok`)).toBe(`auth Basic${c}[redacted] ok`);
+  expect(scrubText(`token${c}${TOKEN} ok`)).toBe(`token${c}[redacted] ok`);
+  expect(scrubText(`from${c}${ADDRESS} ok`)).toBe("[redacted] ok");
+});
+
+test.each(SEQUENCES)("the terminal sequence %j at every place inside a token or a bearer value: all of it goes, the sequence too", (c) => {
+  for (let i = 1; i < TOKEN.length; i++) {
+    expect(scrubText(`token ${TOKEN.slice(0, i)}${c}${TOKEN.slice(i)} ok`), `at ${i}`).toBe("token [redacted] ok");
+  }
+  for (let i = 1; i < BEARER_VALUE.length; i++) {
+    expect(scrubText(`auth Bearer ${BEARER_VALUE.slice(0, i)}${c}${BEARER_VALUE.slice(i)} ok`), `at ${i}`).toBe("auth Bearer [redacted] ok");
+  }
+});
+
+test("a terminal string with no end ends at its line's end or at the next escape", () => {
+  expect(scrubText(`\x1b]0;t\nsee ${GH.slice(0, 10)}\x1b(B${GH.slice(10)} ok`)).toBe("\x1b]0;t\nsee [redacted] ok");
+  for (let i = 1; i < GH.length; i++) {
+    expect(scrubText(`see ${GH.slice(0, i)}\x1b]0;t\x1b[0m${GH.slice(i)} ok`), `at ${i}`).toBe("see [redacted] ok");
+  }
+  expect(scrubText(`\x9d0;title ${GH} ok`)).toBe("\x9d0;title [redacted] ok");
+  expect(scrubText(`\x9d0;title ${GH}\n${GH} ok`)).toBe("\x9d0;title [redacted]\n[redacted] ok");
+  const parted = `${GH.slice(0, 12)}\x1b]0;t\n${GH.slice(12)} ok`;
+  expect(scrubText(parted)).toBe(parted);
+});
+
+test("a credential in a terminal string's text is found as before", () => {
+  expect(scrubText(`\x1b]0;mail ${ADDRESS}\x07 ok`)).toBe("\x1b]0;mail [redacted]\x07 ok");
+  expect(scrubText(`\x1b]8;;https://x-access-token:${GH}@github.com/o/r\x1b\\link\x1b]8;;\x1b\\`))
+    .toBe("\x1b]8;;https://x-access-token:[redacted]@github.com/o/r\x1b\\link\x1b]8;;\x1b\\");
+  expect(scrubText(`\x1b]0;see ${GH.slice(0, 10)}\u{200B}${GH.slice(10)}\x07 ok`)).toBe("\x1b]0;see [redacted]\x07 ok");
+  expect(scrubText(`\x1b]0;auth Bearer\u{200B}${BEARER_VALUE}\x07 ok`)).toBe("\x1b]0;auth Bearer\u{200B}[redacted]\x07 ok");
+});
+
+test("a text with no credential, with each terminal sequence, a title after Bearer and a title with no end, comes back the same", () => {
+  const text = `${SEQUENCES.map((c) => `w${c}w`).join(" ")} Bearer\x1b]0;t\x07short \x1b]0;no end`;
   expect(scrubText(text)).toBe(text);
 });

@@ -30,6 +30,15 @@ function makeScratchRepo(): string {
   copyFileSync(join(ROOT, "scripts", "hang-reporter.ts"), join(repo, "scripts", "hang-reporter.ts"));
   chmodSync(join(repo, "scripts", "test.sh"), 0o755);
   chmodSync(join(repo, "scripts", "vitest-tmp.sh"), 0o755);
+  copyFileSync(join(ROOT, "scripts", "configs.ts"), join(repo, "scripts", "configs.ts"));
+  copyFileSync(join(ROOT, "scripts", "spec-modules.ts"), join(repo, "scripts", "spec-modules.ts"));
+  // Stand-ins for the model checker and its download: each says what it was asked for. TLC_FAIL fails the check.
+  writeFileSync(
+    join(repo, "scripts", "tlc.sh"),
+    `#!/usr/bin/env bash\nprintf 'stand-in tlc.sh: [%s]\\n' "$*"\nif [[ -n \${TLC_FAIL-} ]]; then echo "FAIL \${1-all}: expect 'pass', exit 12"; exit 1; fi\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(repo, "scripts", "fetch-tlc.sh"), `#!/usr/bin/env bash\necho "stand-in fetch-tlc.sh"\n`, { mode: 0o755 });
 
   writeFileSync(
     join(repo, "package.json"),
@@ -680,6 +689,153 @@ exec "${realGit}" "$@"
     const r = runChanged(repo, [], { PATH: `${binDir}:${process.env.PATH ?? ""}` });
     expect(r.status).toBe(2);
     expect(r.markers).toEqual([]);
+  });
+});
+
+describe("scripts/test.sh --changed model check", () => {
+  const CFG = "\\* expect: pass\nSPECIFICATION Spec\n";
+  const tla = (name: string, ...lines: string[]) => [`---- MODULE ${name} ----`, ...lines, "===="].join("\n") + "\n";
+  const ONLY_BASE = "test.sh: model check of Base, User, changed or using what changed; CI checks every config\n";
+
+  /**
+   * The scratch repository with spec/Base, spec/User, which extends Base, and spec/Lone, each with a config.
+   * With stop, a committed type error ends the fallback after the text budget, before any test.
+   */
+  function specRepo(stop = true): string {
+    const repo = makeScratchRepo();
+    mkdirSync(join(repo, "spec"));
+    for (const [file, text] of [
+      ["Base.tla", tla("Base", "EXTENDS Naturals")],
+      ["Base.cfg", CFG],
+      ["User.tla", tla("User", "EXTENDS Naturals,", "  \\* the module it checks", "  Base")],
+      ["User.cfg", CFG],
+      ["Lone.tla", tla("Lone")],
+      ["Lone.cfg", CFG],
+      ["Lone.small.cfg", CFG],
+    ] as const) writeFileSync(join(repo, "spec", file), text);
+    if (stop) writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "specs");
+    return repo;
+  }
+
+  function edit(repo: string, file: string): void {
+    writeFileSync(join(repo, file), readFileSync(join(repo, file), "utf8") + "\\* edited\n");
+  }
+
+  function runSpecs(repo: string, args: string[] = [], env: Record<string, string> = {}) {
+    return runChanged(repo, args, { TLA2TOOLS: "/jar/tla2tools.jar", TLC_FAIL: "", ...env });
+  }
+
+  /** The model check's line and the stand-in's, then the fallback after them; no test ran. */
+  function expectChecked(r: ReturnType<typeof runSpecs>, line: string, asked: string, name: string): void {
+    const checked = `${line}stand-in tlc.sh: [${asked}]\n`;
+    expect(r.stdout, name).toContain(checked);
+    expect(r.stdout.indexOf(checked), name).toBeLessThan(r.stdout.indexOf("test.sh: reduced ("));
+    expect(r.markers, name).toEqual(["full:text-budget"]);
+    expect(r.stdout, name).not.toContain("stand-in fetch-tlc.sh");
+  }
+
+  test("a changed spec is model-checked with its users, before the tests, and so is a config", () => {
+    const repo = specRepo();
+    edit(repo, "spec/Base.tla");
+    expectChecked(runSpecs(repo), ONLY_BASE, "Base User", "Base.tla");
+    git(repo, "checkout", "-q", "--", "spec");
+    edit(repo, "spec/Lone.small.cfg");
+    expectChecked(runSpecs(repo), "test.sh: model check of Lone, changed or using what changed; CI checks every config\n", "Lone", "Lone.small.cfg");
+  });
+
+  test("a model check runs the tests after it when it passes", () => {
+    const repo = specRepo(false);
+    edit(repo, "spec/User.tla");
+    const r = runSpecs(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: model check of User, changed or using what changed; CI checks every config\nstand-in tlc.sh: [User]\n");
+    expect(r.markers).toContain("test:a");
+  });
+
+  test("a committed change to a spec is model-checked against a base", () => {
+    const repo = specRepo();
+    edit(repo, "spec/User.tla");
+    git(repo, "commit", "-q", "-am", "edit User");
+    expectChecked(runSpecs(repo, ["HEAD~1"]), "test.sh: model check of User, changed or using what changed; CI checks every config\n", "User", "HEAD~1");
+    expect(runSpecs(repo).stdout).not.toContain("model check");
+  });
+
+  test("with no change under spec/ no model check runs", () => {
+    const repo = specRepo(false);
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    const r = runSpecs(repo, [], { TLA2TOOLS: "" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain("model check");
+    expect(r.stdout).not.toContain("stand-in");
+    expect(r.markers).toEqual(["test:a"]);
+  });
+
+  test("a new, a deleted and a renamed module are model-checked, and who uses the old name", () => {
+    const repo = specRepo();
+    writeFileSync(join(repo, "spec", "New.tla"), tla("New"));
+    writeFileSync(join(repo, "spec", "New.cfg"), CFG);
+    expectChecked(runSpecs(repo), "test.sh: model check of New, changed or using what changed; CI checks every config\n", "New", "new");
+    rmSync(join(repo, "spec", "New.tla"));
+    rmSync(join(repo, "spec", "New.cfg"));
+
+    rmSync(join(repo, "spec", "Base.tla"));
+    expectChecked(runSpecs(repo), ONLY_BASE, "Base User", "deleted, a config left");
+    rmSync(join(repo, "spec", "Base.cfg"));
+    expectChecked(runSpecs(repo), "test.sh: model check of User, changed or using what changed; CI checks every config\n", "User", "deleted");
+    git(repo, "checkout", "-q", "--", "spec");
+
+    git(repo, "mv", "spec/Base.tla", "spec/Basis.tla");
+    git(repo, "mv", "spec/Base.cfg", "spec/Basis.cfg");
+    expectChecked(runSpecs(repo), "test.sh: model check of Basis, User, changed or using what changed; CI checks every config\n", "Basis User", "renamed");
+  });
+
+  test("another file under spec/, or a spec it cannot read, model-checks every config", () => {
+    const repo = specRepo();
+    const every = "test.sh: model check of every config, as it cannot tell what changed; CI checks every config\n";
+    writeFileSync(join(repo, "spec", "notes.txt"), "one\n");
+    expectChecked(runSpecs(repo), every, "", "another file");
+    rmSync(join(repo, "spec", "notes.txt"));
+    writeFileSync(join(repo, "spec", "Lone.tla"), tla("Lone", "EXTENDS"));
+    expectChecked(runSpecs(repo), every, "", "no name after EXTENDS");
+  });
+
+  test("a failing model check fails the command with its output, and no test runs", () => {
+    const repo = specRepo(false);
+    edit(repo, "spec/Base.tla");
+    const r = runSpecs(repo, [], { TLC_FAIL: "1" });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain(`${ONLY_BASE}stand-in tlc.sh: [Base User]\nFAIL Base: expect 'pass', exit 12\n`);
+    expect(r.stdout).not.toContain("test.sh: reduced");
+    expect(r.markers).toEqual([]);
+  });
+
+  test("a module that no config checks fails the command, and nothing runs", () => {
+    const repo = specRepo(false);
+    writeFileSync(join(repo, "spec", "New.tla"), tla("New"));
+    const r = runSpecs(repo);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("spec/New.tla: no config checks it: give it a spec/New.cfg\n");
+    expect(r.stdout).not.toContain("stand-in");
+    expect(r.stdout).not.toContain("test.sh: reduced");
+    expect(r.markers).toEqual([]);
+  });
+
+  test("the model checker is fetched first only when there is none", () => {
+    const repo = specRepo();
+    edit(repo, "spec/Base.tla");
+    const fetched = runSpecs(repo, [], { TLA2TOOLS: "" });
+    expect(fetched.stdout).toContain(`${ONLY_BASE}stand-in fetch-tlc.sh\nstand-in tlc.sh: [Base User]\n`);
+    expectChecked(runSpecs(repo), ONLY_BASE, "Base User", "TLA2TOOLS");
+
+    git(repo, "stash", "-q");
+    mkdirSync(join(repo, ".tools"));
+    writeFileSync(join(repo, ".tools", "tla2tools.jar"), "jar\n");
+    git(repo, "add", "-f", ".tools/tla2tools.jar");
+    git(repo, "commit", "-q", "-m", "a jar");
+    git(repo, "stash", "pop", "-q");
+    expectChecked(runSpecs(repo, [], { TLA2TOOLS: "" }), ONLY_BASE, "Base User", ".tools/tla2tools.jar");
   });
 });
 

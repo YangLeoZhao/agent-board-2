@@ -71,7 +71,7 @@ const DEFINITION = /^([A-Za-z_][A-Za-z0-9_]*)(\([^)]*\))?\s*==/;
 
 // The text with each comment character made a space, line ends kept: \* to the end of the line
 // and (* *), which nest; neither starts inside a "..." string. With strings, their text too.
-function blank(text: string, strings: boolean): string {
+export function blank(text: string, strings: boolean): string {
   let out = "";
   let depth = 0;
   let line = false;

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the full test check, identical locally (`npm test`) and in CI (issue #218),
 # or `--changed [base]` for type check + vitest related on changed `.ts` files (#310) and, for any
-# other changed file, on the `.ts` files that name it and the tests beside it.
+# other changed file, on the `.ts` files that name it and the tests beside it; first, a model check
+# of the specs it changed and those that use them (T407).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -65,6 +66,39 @@ add_related() {
   related_args+=("$arg")
 }
 
+# Model-checks, before any test, the modules whose files under spec/ are the paths given and those that
+# use them (scripts/spec-modules.ts), or every config when it cannot tell; with no path, nothing (T407).
+# A failing check or a module that no config checks fails the command with its own output.
+check_specs() {
+  if [[ $# -eq 0 ]]; then
+    return 0
+  fi
+  local out m
+  local -a modules=()
+  out=$(printf '%s\0' "$@" | node scripts/spec-modules.ts) || return
+  while IFS= read -r m; do
+    if [[ -n $m ]]; then
+      modules+=("$m")
+    fi
+  done <<<"$out"
+  if [[ ${#modules[@]} -eq 0 ]]; then
+    echo "test.sh: no model check: no config is left of what changed; CI checks every config"
+    return 0
+  fi
+  if [[ ${modules[*]} == all ]]; then
+    modules=()
+    echo "test.sh: model check of every config, as it cannot tell what changed; CI checks every config"
+  else
+    local list
+    list=$(printf ', %s' "${modules[@]}")
+    echo "test.sh: model check of ${list:2}, changed or using what changed; CI checks every config"
+  fi
+  if [[ -z ${TLA2TOOLS-} && ! -f .tools/tla2tools.jar ]]; then
+    scripts/fetch-tlc.sh || return
+  fi
+  scripts/tlc.sh ${modules[@]+"${modules[@]}"}
+}
+
 run_changed() {
   if [[ $# -gt 1 ]]; then
     echo "usage: scripts/test.sh --changed [base]" >&2
@@ -112,6 +146,14 @@ run_changed() {
       need_full=1
     fi
   done <"$list_dir/untracked"
+
+  local -a specs=()
+  for p in ${changed[@]+"${changed[@]}"} ${renamed_from[@]+"${renamed_from[@]}"}; do
+    if [[ $p == spec/* ]]; then
+      specs+=("$p")
+    fi
+  done
+  check_specs ${specs[@]+"${specs[@]}"} || return
 
   if [[ ${#changed[@]} -eq 0 ]]; then
     echo "test.sh: changed (0 files): nothing to run"
