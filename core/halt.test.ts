@@ -41,6 +41,9 @@ const c = <K extends EventKind>(x: Case<K>): Case => x as unknown as Case;
 const CASES: readonly Case[] = [
   c({ name: "the owner's resume", kind: "Resumed", payload: {}, actor: "owner:leo", model: H.Resume }),
   c({ name: "the owner's resume unless main is red", kind: "Resumed", payload: { unless_red: true }, actor: "owner:leo", model: H.ResumeUnlessRed }),
+  // A rollout's: the server has found no Halt of the owner's since, which `step` cannot see.
+  c({ name: "a rollout's resume of its own halt", kind: "Resumed", payload: { unless_red: true, if_halt: BEGAN }, actor: "owner:leo", model: (s) => H.RolloutEnds(s, false) }),
+  c({ name: "a rollout's resume of another halt", kind: "Resumed", payload: { unless_red: true, if_halt: BEGAN + 1 }, actor: "owner:leo", model: () => null }),
   c({ name: "the factory's own resume on the newest commit", kind: "Resumed", payload: { main: MAIN }, actor: "server", model: H.Go }),
   c({ name: "the factory's own resume on another commit", kind: "Resumed", payload: { main: OLDER }, actor: "server", model: () => null }),
   c({ name: "the owner's halt", kind: "Halted", payload: { reason: "owner", note: null }, actor: "owner:leo", model: H.Press }),
@@ -92,6 +95,22 @@ describe("step against core/halt.ts, from each of the 32 rows", () => {
     });
     expect(takes).toEqual([{ baseline: "green", at: true, red: false, reason: "baseline" }]);
     expect(ROWS.filter((r) => run(stateOf(r), elsewhere).rejected === null)).toEqual([]);
+  });
+
+  test("a rollout's resume is refused, and changes nothing, without unless_red, of a halt that is no event's, or of an earlier one", () => {
+    for (const r of ROWS) {
+      const s = stateOf(r);
+      const seq = s.factory.halt_seq ?? BEGAN; // no halt: the number the others would have
+      const refusals: [EventPayloads["Resumed"], string][] = [
+        [{ if_halt: seq }, "invalid"],
+        [{ unless_red: true, if_halt: seq + 0.5 }, "invalid"],
+        [{ unless_red: true, if_halt: seq - 1 }, "not-enabled"],
+      ];
+      for (const [payload, why] of refusals) {
+        const res = run(s, c({ name: "", kind: "Resumed", payload, actor: "owner:leo", model: () => null }));
+        expect([res.rejected, res.actions, res.state], `${label(r)}, ${JSON.stringify(payload)}`).toEqual([why, [], s]);
+      }
+    }
   });
 
   test("the owner's resume unless main is red takes the owner's halt alone, and starts no factory whose main is red", () => {

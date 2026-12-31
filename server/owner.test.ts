@@ -1025,6 +1025,11 @@ describe("a body that is not the command's is refused before any event", () => {
     ["a resume unless main is red that is false", "POST", "/factory/resume", JSON.stringify({ unless_red: false })],
     ["a resume unless main is red that is not a flag", "POST", "/factory/resume", JSON.stringify({ unless_red: "true" })],
     ["a resume with another field", "POST", "/factory/resume", JSON.stringify({ unless_red: true, main: "x" })],
+    ["a resume of a halt without unless_red", "POST", "/factory/resume", JSON.stringify({ if_halt: 1 })],
+    ["a resume of a halt that is no event", "POST", "/factory/resume", JSON.stringify({ unless_red: true, if_halt: 0 })],
+    ["a resume of a halt whose number is text", "POST", "/factory/resume", JSON.stringify({ unless_red: true, if_halt: "3" })],
+    ["a resume of a halt whose number is not whole", "POST", "/factory/resume", JSON.stringify({ unless_red: true, if_halt: 1.5 })],
+    ["a resume of a halt whose number is past the safe integers", "POST", "/factory/resume", JSON.stringify({ unless_red: true, if_halt: 9007199254740992 })],
   ])("%s", async (_, method, path, raw) => {
     const w = await world();
     await w.create();
@@ -1667,6 +1672,94 @@ describe("GET /factory says when each switch was last set (T305)", () => {
     // An invariant's halt: refused.
     await w.send("InvariantViolated", { invariant: "OneJob", ticket: null, event: 1 }, "server");
     await refusedNow(NOW + 80_000);
+  });
+
+  test("POST /factory/resume {unless_red, if_halt}: a rollout's resume ends the halt its event made, and not once the owner has set one (T418)", async () => {
+    const HALTED = "main is red: the factory stays halted, and resumes by itself once main is green";
+    const halt = async (w: World) => {
+      expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
+      return lastEvent(w).seq;
+    };
+    const ends = (w: World, seq: number, key?: string) =>
+      call(w, "POST", "/factory/resume", { body: { unless_red: true, if_halt: seq }, ...(key === undefined ? {} : { key }) });
+    // Refused before any event: nothing is logged, and the factory is as it was.
+    const refused = async (w: World, seq: number) => {
+      const before = [w.events().length, w.state.factory];
+      expect(await ends(w, seq)).toEqual({ status: 409, body: { why: "halted-since" } });
+      expect([w.events().length, w.state.factory]).toEqual(before);
+    };
+
+    // Alone, it resumes, and its event names the halt. A repeat gets its first answer, though nothing is halted now.
+    let w = await world();
+    let rollout = await halt(w);
+    const r = await ends(w, rollout, "rollout-ends");
+    expect(r).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(lastEvent(w)).toMatchObject({ kind: "Resumed", actor: "owner:cli", payload: { unless_red: true, if_halt: rollout }, rejected: null, actions: ["Resume"] });
+    expect(w.state.factory).toMatchObject({ halted: false, halt_reason: null, halt_seq: null });
+    const seq = lastEvent(w).seq;
+    expect(await ends(w, rollout, "rollout-ends")).toEqual(r);
+    expect(lastEvent(w).seq).toBe(seq);
+
+    // The owner's Halt after it changes nothing in the factory, and the rollout's resume is refused; his own ends it.
+    w = await world();
+    rollout = await halt(w);
+    await halt(w);
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: rollout });
+    await refused(w, rollout);
+    expect((await call(w, "POST", "/factory/resume", { body: { unless_red: true } })).status).toBe(200);
+    expect(w.state.factory.halted).toBe(false);
+
+    // The owner's Halt before it: the halt in force is his, from his event.
+    w = await world();
+    const his = await halt(w);
+    rollout = await halt(w);
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: his });
+    await refused(w, rollout);
+
+    // Over a red main, alone: the rollout's halt took over the red main's, and its resume hands it back. A repeat gets
+    // its first answer, though the owner has set a Halt since.
+    w = await world();
+    await w.send("MainObserved", { main_sha: sha("m1"), ci: "fail" }, "github");
+    rollout = await halt(w);
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: rollout });
+    const red = await ends(w, rollout, "rollout-ends-red");
+    expect(red).toEqual({ status: 200, body: { seq: lastEvent(w).seq, halted: HALTED } });
+    expect(lastEvent(w)).toMatchObject({ payload: { unless_red: true, if_halt: rollout }, rejected: null, actions: [] });
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", halt_seq: lastEvent(w).seq });
+    await halt(w);
+    expect(await ends(w, rollout, "rollout-ends-red")).toEqual(red);
+
+    // Over a red main, with the owner's Halt since: refused.
+    w = await world();
+    rollout = await halt(w);
+    await w.send("MainObserved", { main_sha: sha("m1"), ci: "fail" }, "github");
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: rollout, main_red: true });
+    await halt(w);
+    await refused(w, rollout);
+
+    // Under an invariant's halt: refused, though `halt_seq` is still the rollout's.
+    w = await world();
+    rollout = await halt(w);
+    await w.send("InvariantViolated", { invariant: "OneJob", ticket: null, event: 1 }, "server");
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "invariant", halt_seq: rollout });
+    await refused(w, rollout);
+  });
+
+  test("POST /factory/resume {unless_red, if_halt}: the log is looked at in the step that would resume, so an owner's Halt that comes between the request and its step is seen (T418)", async () => {
+    const w = await world();
+    expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
+    const rollout = lastEvent(w).seq;
+    // For one call: the owner's Halt is logged after the request was read, and before its step.
+    const real = w.factory.submit.bind(w.factory) as (given: unknown) => Promise<unknown>;
+    vi.spyOn(w.factory, "submit").mockImplementationOnce((async (given: unknown) => {
+      await real({ ts: w.clock.now(), actor: "owner:cli", ticket_id: null, dedup: "owner:between", kind: "Halted", payload: { reason: "owner", note: null } });
+      return real(given);
+    }) as typeof w.factory.submit);
+    expect(await call(w, "POST", "/factory/resume", { body: { unless_red: true, if_halt: rollout } })).toEqual({ status: 409, body: { why: "halted-since" } });
+    const after = w.events().filter((e) => e.seq > rollout);
+    expect(after.map((e) => [e.kind, e.payload])).toEqual([["Halted", { reason: "owner", note: null }]]);
+    expect(w.events("Resumed")).toEqual([]);
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: rollout });
   });
 
   test("the factory's own resume, from readings of main, gives its time; a later one of the owner's replaces it", async () => {

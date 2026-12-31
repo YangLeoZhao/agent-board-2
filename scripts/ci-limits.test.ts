@@ -13,7 +13,7 @@ function limit(job: string): number {
 test("the conformance and model-check jobs have time for a run without their caches, and the checks for a slow machine", () => {
   expect(limit("conformance")).toBeGreaterThanOrEqual(30);
   expect(limit("model-check")).toBeGreaterThanOrEqual(55);
-  expect(limit("checks")).toBeGreaterThanOrEqual(10);
+  for (const job of ["checks", "test-shard", "test-lima"]) expect(limit(job), job).toBeGreaterThanOrEqual(15);
 });
 
 // Main's red halts the factory, so what a pull request passes is what main runs. The one difference left makes a pull
