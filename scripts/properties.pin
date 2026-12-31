@@ -179,7 +179,7 @@ TypeOK ==
     /\ after \in [Tickets -> SUBSET Tickets]
     /\ told \in [Tickets -> BOOLEAN]
 Spec == Init /\ [][Next]_vars /\ FactoryFair /\ \A t \in Tickets: WF_vars(Tell(t))
-SpecSilent == Init /\ [][Owner \/ Factory \/ Done]_vars /\ FactoryFair
+SpecSilent == Init /\ [][Owner \/ Factory \/ Door \/ Done]_vars /\ FactoryFair
 ChainSpec == /\ ChainInit /\ [][(\E t \in Tickets: Start(t) \/ Merge(t)) \/ Done]_vars
              /\ \A t \in Tickets: WF_vars(Start(t)) /\ WF_vars(Merge(t))
 Ordered == \A t \in Tickets: st[t] \in {"work", "merged"} =>
@@ -192,6 +192,9 @@ NeverForgotten ==
         \/ Blockers(t) # {}
         \/ \E d \in Waits(t): st[d] \in {"wait", "work"}
 OnlyApproved == [][\A t \in Tickets: st[t] # "work" /\ st'[t] = "work" => st[t] = "wait"]_vars
+FixFirst == [][\A t \in Tickets: st[t] # "merged" /\ st'[t] = "merged" =>
+                   \/ st[t] = "work"
+                   \/ st[t] = "parked" /\ \E c \in Tickets: c > t /\ st[c] = "merged"]_vars
 Starts == \A t \in Tickets: (st[t] = "wait" /\ Ready(t)) ~> (st[t] # "wait")
 Tells == \A t \in Tickets: Blocked(t) ~> (told[t] \/ ~Blocked(t))
 Untells == \A t \in Tickets: (told[t] /\ ~Blocked(t)) ~> (~told[t] \/ Blocked(t))

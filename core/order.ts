@@ -24,7 +24,7 @@ export interface OrderState {
 // What the rules read.
 export type Names = Pick<OrderState, "st" | "after">;
 
-// Only the owner moves a ticket on from these.
+// Only the owner moves a ticket on from these; the door closes a parked one (Supersede).
 const OWNER_MOVES: ReadonlySet<St> = new Set(["idle", "hold", "parked", "archived"]);
 
 function at<V>(f: Readonly<Record<Ticket, V>>, t: Ticket): V {
@@ -128,6 +128,15 @@ export function Merge(_k: OrderConst, s: OrderState, t: Ticket): OrderState | nu
 
 export function Park(_k: OrderConst, s: OrderState, t: Ticket): OrderState | null {
   return move(s, t, ["work"], "parked");
+}
+
+// The door.
+
+// The door closes a parked ticket once a later one, its fix, has merged: for the
+// order it has merged. Only one all of whose names have merged.
+export function Supersede(k: OrderConst, s: OrderState, t: Ticket): OrderState | null {
+  if (!(ready(s, t) && tickets(k).some((c) => c > t && s.st[c] === "merged"))) return null;
+  return move(s, t, ["parked"], "merged");
 }
 
 // The alarm follows Blocked: raised while t is blocked, lowered once it is not.
