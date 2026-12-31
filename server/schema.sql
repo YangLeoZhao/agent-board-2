@@ -289,6 +289,8 @@ CREATE INDEX account_reports ON events (json_extract(payload, '$.runner'), seq D
 -- the tickets a failed job parked on a budget (server/diagnose.ts FAILED_JOB_PARK)
 CREATE INDEX failed_job_parks ON events (seq) WHERE kind IN ('JobReported', 'LeaseExpired') AND rejected IS NULL AND json_extract(ticket_after, '$.park_reason') IN ('budget-work', 'budget-env') AND (instr(actions, '"BuildFail"') > 0 OR instr(actions, '"BuildEnvFail"') > 0 OR instr(actions, '"ReviewEnvFail"') > 0);
 CREATE INDEX runner_recoveries ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'RunnerRecovered' AND rejected IS NULL;
+-- the failed CI readings of pull requests, by their time: the flaky-test alarm is raised from the last week's
+CREATE INDEX ci_failures ON events (ts) WHERE kind = 'PrObserved' AND rejected IS NULL AND json_extract(payload, '$.ci.state') = 'fail';
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
@@ -349,10 +351,10 @@ CREATE TABLE faults (
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);
 CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults
-  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after')
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after', 'flaky-test')
   BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
 CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults
-  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after')
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after', 'flaky-test')
   BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
 
 -- The doctor's proposals (#406): core/types.ts ProposalRow, spec Door. Its text is never changed.
