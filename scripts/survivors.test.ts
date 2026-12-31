@@ -321,6 +321,7 @@ interface Scenario {
   status?: number;
   stays?: boolean;
   deaf?: boolean;
+  limit?: boolean; // the limit of 200, not the clock, is to stop it
   child?: boolean;
 }
 interface Notes {
@@ -380,6 +381,8 @@ function changeRepository(): string {
 
 // Plants with the stand-in in a scenario, on a clock of the test's own: sleep() moves it on by a minute only
 // while the stand-in stays, once it is ready, and while it is under the deadline or the stand-in was told to end.
+// Where the limit is to stop it, the clock waits until the stand-in has noted that it was told, however late; it
+// moves under the deadline by itself only after 1000 looks, so that a plant that never tells it fails and does not hang.
 async function planted(scenario: Scenario | null, change?: (repo: string) => void) {
   const repo = changeRepository();
   change?.(repo);
@@ -393,12 +396,15 @@ async function planted(scenario: Scenario | null, change?: (repo: string) => voi
   vi.stubEnv("GITHUB_ACTIONS", "true");
   vi.stubEnv("GITHUB_STEP_SUMMARY", join(repo, "summary.md"));
   let now = 1_000_000;
+  let looks = 0;
   const deadline = now + LIMIT_MS;
   const clock: Clock = {
     now: () => now,
     sleep: async () => {
       await new Promise((r) => setTimeout(r, 10));
-      if (scenario?.stays === true && existsSync(join(tool, "ready")) && (now < deadline || existsSync(join(tool, "term")))) now += 60_000;
+      if (scenario?.stays !== true || !existsSync(join(tool, "ready"))) return;
+      const early = now < deadline && (scenario.limit !== true || ++looks > 1000);
+      if (early || existsSync(join(tool, "term"))) now += 60_000;
     },
   };
   const outcome = await plant(repo, plan(repo, "main"), deadline, clock, tool);
@@ -534,7 +540,7 @@ describe("scripts/survivors.ts plant", () => {
 
   for (const stays of [true, false]) {
     test(`past ${PLANTED_MAX} faults tried the rest are untried, the tool ${stays ? "staying and told to end" : "ending by itself"}`, async () => {
-      const { outcome, termed, left } = await planted({ events: MANY_EVENTS, stays });
+      const { outcome, termed, left } = await planted({ events: MANY_EVENTS, stays, limit: true });
       const count = (s: string) => outcome.faults.filter((f) => f.state === s).length;
       expect([count("unrun"), count("caught"), count("left"), count("untried")]).toEqual([10, 100, 100, 50]);
       expect(outcome.faults.findIndex((f) => f.state === "untried")).toBe(210);
