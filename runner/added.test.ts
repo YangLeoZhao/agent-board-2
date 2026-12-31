@@ -79,7 +79,7 @@ describe("addedBytes", () => {
     `;
     const out = execFileSync(process.execPath, ["--max-old-space-size=256", "--no-warnings", "--input-type=module", "-e", program, line, String(mb)], { encoding: "utf8" });
     expect(Number(out)).toBe(mb - line.length);
-  }, 120_000);
+  });
 });
 
 describe("addedSizes", () => {

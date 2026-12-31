@@ -30,7 +30,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 // The git processes the runner started: not the agent, not the test's git server.
 const hostGits = () => spawned.filter((s) => s.cmd === "git" && s.args[0] !== "http-backend");
 
-const T = 30_000;
 
 test("each host git gets exactly this argv, environment and nothing else of the host's", async () => {
   const w = await world();
@@ -76,7 +75,7 @@ test("each host git gets exactly this argv, environment and nothing else of the 
   };
   const cwd = join(w.work, "job-40-91", "clone");
   for (const s of hostGits()) expect(s.opts, s.args.join(" ")).toStrictEqual({ cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
-}, T);
+});
 
 function hostGit(dir: string, url: string, signal = new AbortController().signal, timeoutMs = 60_000): Git {
   return new Git(dir, { url, token: () => "ghs_refused", signal, timeoutMs });
@@ -86,7 +85,7 @@ test("a refused token fails at once instead of asking on a terminal", async () =
   const w = await world();
   w.gitHttp.refuse = true;
   await expect(hostGit(join(w.dir, "clone"), `${w.gitHttp.url}/${REPO}.git`).clone()).rejects.toThrow(/terminal prompts disabled/);
-}, T);
+});
 
 test("the clone's .git has no hooks: the machine's template directory is not copied in", async () => {
   const w = await world();
@@ -94,7 +93,7 @@ test("the clone's .git has no hooks: the machine's template directory is not cop
   await hostGit(dir, `${w.gitHttp.url}/${REPO}.git`).clone();
   expect(existsSync(join(dir, ".git", "HEAD"))).toBe(true);
   expect(existsSync(join(dir, ".git", "hooks"))).toBe(false);
-}, T);
+});
 
 test("a remote that redirects is not followed, so the token never reaches another server", async () => {
   const w = await world();
@@ -109,7 +108,7 @@ test("a remote that redirects is not followed, so the token never reaches anothe
   const url = `http://127.0.0.1:${(redirect.address() as AddressInfo).port}/${REPO}.git`;
   await expect(hostGit(join(w.dir, "clone"), url).clone()).rejects.toThrow(/git fetch/);
   expect(target.requests).toEqual([]);
-}, T);
+});
 
 test("a git asked for after the lease is lost never starts", async () => {
   const w = await world();
@@ -118,7 +117,7 @@ test("a git asked for after the lease is lost never starts", async () => {
   spawned.length = 0;
   await expect(hostGit(join(w.dir, "clone"), await stalled(), lost.signal).run(["ls-remote", "origin"])).rejects.toThrow(/aborted/);
   expect(hostGits()).toEqual([]);
-}, T);
+});
 
 test("a PR GitHub answers with is used only if its number is a whole number of at least 1", async () => {
   let number: unknown = 0;
@@ -198,7 +197,7 @@ test.each([
   await expect(git.clone()).rejects.toThrow(reason);
   const fetch = hostGits().find((s) => s.args[0] === "fetch")!;
   expect(await groupGone(fetch.pid!)).toBe(true);
-}, T);
+});
 
 test("a git whose output passes 64 MiB is ended", async () => {
   const w = await world();
@@ -206,7 +205,7 @@ test("a git whose output passes 64 MiB is ended", async () => {
   execFileSync("git", ["init", "-q", dir]);
   const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, input: Buffer.alloc((64 << 20) + 1, 0x61), encoding: "utf8" }).trim();
   await expect(hostGit(dir, "unused").run(["cat-file", "blob", blob])).rejects.toThrow(/more than 67108864 bytes of output/);
-}, T);
+});
 
 test("stderr counts toward the 64 MiB", async () => {
   const w = await world();
@@ -215,7 +214,7 @@ test("stderr counts toward the 64 MiB", async () => {
   // One error line on stderr for each path that matches nothing.
   const paths = Array.from({ length: 23_000 }, (_, i) => `${"p".repeat(3000)}${i}\n`).join("");
   await expect(hostGit(dir, "unused").run(["checkout", "--pathspec-from-file=-"], paths)).rejects.toThrow(/more than 67108864 bytes of output/);
-}, T);
+});
 
 // The group id of a git that has ended may belong to another process by now.
 test("no git's group is killed after the git has ended: not by its timer, nor by a later lease loss", async () => {
@@ -229,7 +228,7 @@ test("no git's group is killed after the git has ended: not by its timer, nor by
   await new Promise((r) => setTimeout(r, 300));
   lost.abort();
   expect(kill.mock.calls.filter(([p]) => p === -pid)).toEqual([]);
-}, T);
+});
 
 test("a CI log asked for with no signal of its own is given up when the job's lease is lost", async () => {
   const sockets: Socket[] = [];
@@ -243,7 +242,7 @@ test("a CI log asked for with no signal of its own is given up when the job's le
   const pulls = new GitHubPulls(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`, REPO, "main", () => "ghs_t", lost.signal, 60_000);
   setTimeout(() => lost.abort(), 200);
   await expect(pulls.jobLog(1, { timeoutMs: 60_000 })).rejects.toThrow(/abort/);
-}, T);
+});
 
 test("a CI log redirect to a data: URL is not followed, so it cannot supply the log text", async () => {
   const github = createHttpServer((_req, res) => {

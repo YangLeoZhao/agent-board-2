@@ -7,13 +7,13 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { hold, HOUR_MS, STUCK_MS } from "../core/test/load.ts";
+import { hold, HOUR_MS, STUCK_MS, waits } from "../core/test/load.ts";
 import type { BuildResult, JobContext, ReviewResult } from "../core/types.ts";
 import { LEAK_NOTE } from "./account.ts";
 import { main } from "./devin-main.ts";
 import { Git } from "./git.ts";
 import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
-import { adapterTag, askQuota, DevinApi, DevinApiError, endStray, NUDGE, OUTPUT_SCHEMA, promptText, QUOTA_ASK_MS, QUOTA_PROMPT, QUOTA_WAIT_MS, REVIEW_SCHEMA, reviewPromptText } from "./devin.ts";
+import { adapterTag, askQuota, DevinApi, DevinApiError, endStray, NUDGE, OUTPUT_SCHEMA, POLL_MS, promptText, QUOTA_ASK_MS, QUOTA_PROMPT, QUOTA_WAIT_MS, REVIEW_SCHEMA, reviewPromptText } from "./devin.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { stalling } from "./test/stalling.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
@@ -23,7 +23,6 @@ import { WORKFLOW_NOTE_DEVIN } from "./devin.ts";
 const BRANCH = "factory/T12-1";
 const SCRATCH = "factory-devin/devin/T12-j40";
 const TAG = adapterTag("owner/name", "devin");
-const T = 30_000;
 
 const blobRead = vi.hoisted(() => vi.fn<(sha: string) => void>());
 vi.mock("node:child_process", async (importOriginal) => {
@@ -40,7 +39,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-async function until(cond: () => boolean, ms = 20_000): Promise<void> {
+async function until(cond: () => boolean, ms = 240_000): Promise<void> {
   for (const end = Date.now() + ms; !cond(); await new Promise((r) => setTimeout(r, 10))) {
     if (Date.now() > end) throw new Error("timed out waiting");
   }
@@ -72,7 +71,7 @@ async function stand(plan: Step[], name = "devin", shared?: World): Promise<Stan
 async function run(s: Stand, done: () => boolean = () => s.w.reports.length > 0, quotaMs?: number): Promise<number> {
   const stop = new AbortController();
   onTestFinished(() => stop.abort());
-  void until(done, T).finally(() => stop.abort());
+  void until(done).finally(() => stop.abort());
   return main([s.config], new FakeOs(), stop.signal, (l) => s.w.log.push(l), 20, quotaMs);
 }
 
@@ -89,7 +88,7 @@ function keyKept(s: Stand): void {
   expect(JSON.stringify(s.devin.created)).not.toContain(s.w.githubToken);
 }
 
-test("finished with a push: handed in, pull request opened, session ended, scratch deleted", { timeout: T }, async () => {
+test("finished with a push: handed in, pull request opened, session ended, scratch deleted", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished("Added src/b.ts.")]);
   s.w.grant("build", {});
   expect(await run(s)).toBe(0);
@@ -108,14 +107,14 @@ test("finished with a push: handed in, pull request opened, session ended, scrat
   keyKept(s);
 });
 
-test("the factory's commit carries the ticket's \"Changes test:\" line after the Job line", { timeout: T }, async () => {
+test("the factory's commit carries the ticket's \"Changes test:\" line after the Job line", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
   s.w.grant("build", {}, { body: "The body.\nChanges test: src/b.test.ts" });
   await run(s);
   expect(git(s.w.origin, "log", "-1", "--format=%B", s.w.head(BRANCH)!)).toBe("T12: Add a feature\n\nTicket: T12\nJob: J40\nChanges test: src/b.test.ts");
 });
 
-test("the settings file's devin_mode is the mode the session is created in", { timeout: T }, async () => {
+test("the settings file's devin_mode is the mode the session is created in", async () => {
   const s = await stand([finished()]);
   writeFileSync(join(s.w.dir, "devin-settings.json"), JSON.stringify({ org_id: ORG, max_acu_limit: 7, devin_mode: "ultra" }));
   s.w.grant("build", {});
@@ -127,7 +126,7 @@ test("the settings file's devin_mode is the mode the session is created in", { t
 test.each([
   ["a hard ticket is created in ultra", true, "ultra"],
   ["a ticket marked not hard is created in the ordinary mode", false, "fusion"],
-] as const)("%s", { timeout: T }, async (_name, hard, mode) => {
+] as const)("%s", async (_name, hard, mode) => {
   const s = await stand([finished()]);
   s.w.grant("build", {}, { hard });
   await run(s);
@@ -135,7 +134,7 @@ test.each([
   expect(s.w.log).toContain(`devin: started, org ${ORG}, max_acu_limit 7, mode fusion, hard mode ultra`);
 });
 
-test("the settings file's devin_mode_hard is the mode a hard ticket's session is created in", { timeout: T }, async () => {
+test("the settings file's devin_mode_hard is the mode a hard ticket's session is created in", async () => {
   const s = await stand([finished()]);
   writeFileSync(join(s.w.dir, "devin-settings.json"), JSON.stringify({ org_id: ORG, max_acu_limit: 7, devin_mode_hard: "swe-2-max" }));
   s.w.grant("build", {}, { hard: true });
@@ -144,7 +143,7 @@ test("the settings file's devin_mode_hard is the mode a hard ticket's session is
   expect(s.w.log).toContain(`devin: started, org ${ORG}, max_acu_limit 7, mode fusion, hard mode swe-2-max`);
 });
 
-test("finished with no change: nothing pushed, the note is his", { timeout: T }, async () => {
+test("finished with no change: nothing pushed, the note is his", async () => {
   const s = await stand([{ detail: "finished", output: { outcome: "no-change", note: "Already done." } }]);
   s.w.grant("build", {});
   await run(s);
@@ -153,7 +152,7 @@ test("finished with no change: nothing pushed, the note is his", { timeout: T },
   expect(s.w.head(SCRATCH)).toBeNull();
 });
 
-test("his claim decides nothing: says pushed, pushed nothing, is no change; no answer takes his last message", { timeout: T }, async () => {
+test("his claim decides nothing: says pushed, pushed nothing, is no change; no answer takes his last message", async () => {
   const s = await stand([{ status: "exit", detail: null, output: null }]);
   s.devin.lastMessage = "I pushed it all.";
   s.w.grant("build", {});
@@ -162,7 +161,7 @@ test("his claim decides nothing: says pushed, pushed nothing, is no change; no a
   expect(s.devin.deleted).toEqual([]); // it had ended
 });
 
-test("a turn that ends waiting, with a push and no answer: the turn is over and the push is handed in, no nudge", { timeout: T }, async () => {
+test("a turn that ends waiting, with a push and no answer: the turn is over and the push is handed in, no nudge", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, { detail: "waiting_for_user" }]);
   s.w.grant("build", {});
   await run(s);
@@ -171,7 +170,7 @@ test("a turn that ends waiting, with a push and no answer: the turn is over and 
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("a turn that ends waiting with no answer and nothing pushed: one nudge, then no change with his note", { timeout: T }, async () => {
+test("a turn that ends waiting with no answer and nothing pushed: one nudge, then no change with his note", async () => {
   const s = await stand([{ detail: "waiting_for_user" }, { detail: "working" }, { detail: "waiting_for_user" }]);
   s.w.grant("build", {});
   await run(s);
@@ -181,7 +180,7 @@ test("a turn that ends waiting with no answer and nothing pushed: one nudge, the
   expect(s.w.head(SCRATCH)).toBeNull();
 });
 
-test("a build's answer ends its turn while the session still says working: a later one is not waited for", { timeout: T }, async () => {
+test("a build's answer ends its turn while the session still says working: a later one is not waited for", async () => {
   const s = await stand([{ detail: "working", output: { outcome: "no-change", note: "First." } }, finished("Later.")]);
   s.w.grant("build", {});
   await run(s);
@@ -190,7 +189,7 @@ test("a build's answer ends its turn while the session still says working: a lat
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("a build whose session a person suspended is measured: its push is handed in", { timeout: T }, async () => {
+test("a build whose session a person suspended is measured: its push is handed in", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, { status: "suspended", detail: "user_request" }]);
   s.w.grant("build", {});
   await run(s);
@@ -200,7 +199,7 @@ test("a build whose session a person suspended is measured: its push is handed i
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("waiting with a structured answer is a finished turn: no nudge", { timeout: T }, async () => {
+test("waiting with a structured answer is a finished turn: no nudge", async () => {
   const s = await stand([{ detail: "waiting_for_user", output: { outcome: "cannot", note: "The ticket contradicts itself." } }]);
   s.w.grant("build", {});
   await run(s);
@@ -208,7 +207,7 @@ test("waiting with a structured answer is a finished turn: no nudge", { timeout:
   expect(result(s)).toMatchObject({ pushed: null, failed_step: null, note: "The ticket contradicts itself." });
 });
 
-test("the hand-in uses the GitHub token a heartbeat refreshed", { timeout: T }, async () => {
+test("the hand-in uses the GitHub token a heartbeat refreshed", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, { detail: "working" }, { detail: "working" }, finished()]);
   s.w.heartbeat = () => ({ live: true, github: { token: "ghs_second", expires: Date.now() + 3_600_000 } });
   s.w.grant("build", {}, { heartbeat_s: 1 });
@@ -219,7 +218,7 @@ test("the hand-in uses the GitHub token a heartbeat refreshed", { timeout: T }, 
 });
 
 for (const [name, step] of [["an error", { status: "error", detail: "error" }], ["out of credits", { status: "suspended", detail: "out_of_credits" }]] as const) {
-  test(`${name}: the account's failure, the session ended, the adapter limited`, { timeout: T }, async () => {
+  test(`${name}: the account's failure, the session ended, the adapter limited`, async () => {
     const s = await stand([step]);
     s.w.grant("build", {});
     await run(s);
@@ -230,7 +229,7 @@ for (const [name, step] of [["an error", { status: "error", detail: "error" }], 
 }
 
 for (const status of [401, 402, 403]) {
-  test(`a session read answered ${status}: the account's failure, the adapter limited`, { timeout: T }, async () => {
+  test(`a session read answered ${status}: the account's failure, the adapter limited`, async () => {
     const s = await stand([{ detail: "working" }]);
     s.devin.glitches = [{ status, body: JSON.stringify({ title: "refused", status }) }];
     s.w.grant("build", {});
@@ -241,7 +240,7 @@ for (const status of [401, 402, 403]) {
   });
 }
 
-test("the wall time passes: the session is ended, a failed model step, timed out", { timeout: T }, async () => {
+test("the wall time passes: the session is ended, a failed model step, timed out", async () => {
   const s = await stand([{ detail: "working" }]);
   s.w.grant("build", {}, { wall_s: 1 });
   await run(s);
@@ -249,7 +248,7 @@ test("the wall time passes: the session is ended, a failed model step, timed out
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("the lease is lost: the session is ended, the scratch deleted, nothing reported", { timeout: T }, async () => {
+test("the lease is lost: the session is ended, the scratch deleted, nothing reported", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "x\n" } }]);
   s.w.heartbeat = () => ({ live: false });
   s.w.grant("build", {}, { heartbeat_s: 1 });
@@ -264,7 +263,7 @@ const refused: [string, Step, Partial<Parameters<World["grant"]>[2]>, RegExp, st
   ["a workflow file", { detail: "finished", push: { ".github/workflows/ci.yml": "on: push\n" } }, {}, /^Devin's change touches a file under \.github\/workflows\//, "workflow"],
 ];
 for (const [name, step, over, note, failed] of refused) {
-  test(`${name}: nothing reaches the ticket's branch`, { timeout: T }, async () => {
+  test(`${name}: nothing reaches the ticket's branch`, async () => {
     const s = await stand([step]);
     s.w.grant("build", {}, over);
     await run(s);
@@ -284,7 +283,7 @@ function rework(w: World): { b: string; m: string } {
   return { b, m };
 }
 
-test("a conflict job without main merged: nothing reaches the ticket's branch", { timeout: T }, async () => {
+test("a conflict job without main merged: nothing reaches the ticket's branch", async () => {
   const s = await stand([{ detail: "finished", push: { "src/t.ts": "fixed\n" } }]);
   const { b, m } = rework(s.w);
   const context: JobContext = { cause: "conflict", main_sha: m };
@@ -296,7 +295,7 @@ test("a conflict job without main merged: nothing reaches the ticket's branch", 
   expect(s.w.head(BRANCH)).toBe(b);
 });
 
-test("a rework round starts from the ticket branch's head and fast-forwards it", { timeout: T }, async () => {
+test("a rework round starts from the ticket branch's head and fast-forwards it", async () => {
   const s = await stand([{ detail: "finished", push: { "src/t.ts": "reworked\n" } }]);
   const { b, m } = rework(s.w);
   const context: JobContext = { cause: "review-changes", review_job: 39, findings: [{ path: "src/t.ts", line: 1, text: "Say more." }] };
@@ -310,7 +309,7 @@ test("a rework round starts from the ticket branch's head and fast-forwards it",
   expect(s.devin.created[0]!.prompt).toContain("address exactly those and keep the rest:\n- src/t.ts:1: Say more.");
 });
 
-test("the API key never leaves: in his note it is a leak, and the note is not sent", { timeout: T }, async () => {
+test("the API key never leaves: in his note it is a leak, and the note is not sent", async () => {
   const s = await stand([{ detail: "finished", push: { "src/b.ts": "x\n" }, output: { outcome: "pushed", note: `my key is ${KEY}` } }]);
   s.w.grant("build", {});
   await run(s);
@@ -319,7 +318,7 @@ test("the API key never leaves: in his note it is a leak, and the note is not se
   keyKept(s);
 });
 
-test("the API key in a pushed file is a leak: nothing reaches the ticket's branch", { timeout: T }, async () => {
+test("the API key in a pushed file is a leak: nothing reaches the ticket's branch", async () => {
   const s = await stand([{ detail: "finished", push: { "src/b.ts": `const k = "${KEY}";\n` } }]);
   s.w.grant("build", {});
   await run(s);
@@ -328,7 +327,7 @@ test("the API key in a pushed file is a leak: nothing reaches the ticket's branc
   keyKept(s);
 });
 
-test("the API key written into a file that was there before is a leak", { timeout: T }, async () => {
+test("the API key written into a file that was there before is a leak", async () => {
   const s = await stand([{ detail: "finished", push: { "src/a.ts": `line 1\nconst k = "${KEY}";\n` } }]);
   s.w.grant("build", {});
   await run(s);
@@ -337,7 +336,7 @@ test("the API key written into a file that was there before is a leak", { timeou
   keyKept(s);
 });
 
-test("the API key in a file whose mode alone changed is a leak", { timeout: T }, async () => {
+test("the API key in a file whose mode alone changed is a leak", async () => {
   const s = await stand([{ detail: "finished", push: "mode" }]);
   const main_sha = s.w.commit("main", { "src/a.ts": `const k = "${KEY}";\n` });
   s.w.grant("build", {}, { main_sha });
@@ -347,7 +346,7 @@ test("the API key in a file whose mode alone changed is a leak", { timeout: T },
   keyKept(s);
 });
 
-test("the API key in his commit message never reaches the ticket's branch: his commits are not pushed", { timeout: T }, async () => {
+test("the API key in his commit message never reaches the ticket's branch: his commits are not pushed", async () => {
   const s = await stand([{ detail: "finished", push: { "src/b.ts": "x\n" }, message: `key ${KEY}` }]);
   s.w.grant("build", {});
   await run(s);
@@ -356,7 +355,7 @@ test("the API key in his commit message never reaches the ticket's branch: his c
   keyKept(s);
 });
 
-test("after a restart, this adapter's stray session is ended before any lease, and its stray scratch branch with the next job; Devin's own are left", { timeout: T }, async () => {
+test("after a restart, this adapter's stray session is ended before any lease, and its stray scratch branch with the next job; Devin's own are left", async () => {
   const s = await stand([finished()]);
   s.devin.leftOver("devin-old", "running", ["factory", TAG, "T9", "J33"]);
   s.devin.leftOver("devin-done", "exit", ["factory", TAG, "T8", "J32"]);
@@ -377,7 +376,7 @@ test("after a restart, this adapter's stray session is ended before any lease, a
   expect(s.devin.deleted).toEqual(["devin-old", "devin-1"]);
 });
 
-test("the sweep says so when the session list is cut short at the page limit, and only then", { timeout: T }, async () => {
+test("the sweep says so when the session list is cut short at the page limit, and only then", async () => {
   const s = await stand([]);
   const api = new DevinApi(s.devin.url, ORG, KEY);
   const log: string[] = [];
@@ -415,7 +414,7 @@ const withheld: [string, Step, RegExp][] = [
   ["a submodule", { detail: "finished", push: "gitlink" }, /^model: the change touches a submodule/],
 ];
 for (const [name, step, note] of withheld) {
-  test(`a change to ${name} is refused: nothing reaches the ticket's branch`, { timeout: T }, async () => {
+  test(`a change to ${name} is refused: nothing reaches the ticket's branch`, async () => {
     const s = await stand([step]);
     s.w.grant("build", {}, { max_files: 1 });
     await run(s);
@@ -426,7 +425,7 @@ for (const [name, step, note] of withheld) {
   });
 }
 
-test("only the measured tree is handed in: a key and a workflow file added then removed never reach the ticket's branch", { timeout: T }, async () => {
+test("only the measured tree is handed in: a key and a workflow file added then removed never reach the ticket's branch", async () => {
   const s = await stand([
     { detail: "working", push: { "src/k.ts": `const k = "${KEY}";\n`, ".github/workflows/x.yml": "on: push\n", "src/b.ts": "b\n" } },
     { detail: "finished", push: { "src/k.ts": null, ".github/workflows/x.yml": null }, output: { outcome: "pushed", note: "Added b." } },
@@ -444,7 +443,7 @@ test("only the measured tree is handed in: a key and a workflow file added then 
   expect(s.w.head(SCRATCH)).toBeNull();
 });
 
-test("a scratch head with an extra, unrelated parent hands in only its tree, on the start", { timeout: T }, async () => {
+test("a scratch head with an extra, unrelated parent hands in only its tree, on the start", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, { detail: "finished", push: "merge-unrelated" }]);
   s.w.grant("build", {});
   await run(s);
@@ -455,7 +454,7 @@ test("a scratch head with an extra, unrelated parent hands in only its tree, on 
   expect(git(s.w.origin, "show", `${head}:other/x.txt`)).toBe("x");
 });
 
-test("two adapters on one repository: neither ends the other's session nor deletes the other's branch", { timeout: T }, async () => {
+test("two adapters on one repository: neither ends the other's session nor deletes the other's branch", async () => {
   const a = await stand([finished()]);
   const b = await stand([finished()], "devin-two", a.w);
   b.devin.leftOver("devin-b", "running", ["factory", adapterTag("owner/name", "devin-two"), "T9", "J33"]);
@@ -468,7 +467,7 @@ test("two adapters on one repository: neither ends the other's session nor delet
   expect(a.w.head("factory-devin/devin-two/T9-j33")).toBe(theirs);
 });
 
-test("a create that makes the session but loses the answer: the session is adopted, never a second", { timeout: T }, async () => {
+test("a create that makes the session but loses the answer: the session is adopted, never a second", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
   s.devin.createDrops = 1;
   s.w.grant("build", {});
@@ -479,7 +478,7 @@ test("a create that makes the session but loses the answer: the session is adopt
   expect(s.w.log.some((l) => l.includes("made session devin-1: adopted"))).toBe(true);
 });
 
-test("a lost create answer and a failed reconciliation read: no second create while the state is unknown, one session", { timeout: T }, async () => {
+test("a lost create answer and a failed reconciliation read: no second create while the state is unknown, one session", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
   s.devin.createDrops = 1;
   s.devin.failListsAfterCreate = [500];
@@ -495,7 +494,8 @@ for (const [name, fails, step, note] of [
   ["keeps failing: the environment's failure, state unknown, no second create", [500, 503, 502], "clone", "clone: the state of the job's Devin session is unknown"],
   ["is refused: the account's failure, no second create", [403], "account", "account: Devin GET sessions: 403"],
 ] as const) {
-  test(`after a lost create answer the reconciliation read ${name}`, { timeout: T }, async () => {
+  test(`after a lost create answer the reconciliation read ${name}`, async () => {
+    const asked = waits();
     const s = await stand([{ detail: "working" }]);
     s.devin.createDrops = 1;
     s.devin.failListsAfterCreate = [...fails];
@@ -508,10 +508,11 @@ for (const [name, fails, step, note] of [
     expect(s.devin.deleted).toEqual(["devin-1"]);
     expect(result(s).note).toMatch(new RegExp(`^${note.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
     expect(s.w.head(SCRATCH)).toBeNull();
+    expect(asked).not.toContain(POLL_MS);
   });
 }
 
-test("a lost create answer and refused reads: the limited adapter's probe ends the stray session", { timeout: T }, async () => {
+test("a lost create answer and refused reads: the limited adapter's probe ends the stray session", async () => {
   const s = await stand([{ detail: "working" }]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.devin.createDrops = 1;
@@ -531,7 +532,7 @@ test("a lost create answer and refused reads: the limited adapter's probe ends t
   expect(ended).toBeLessThan(s.w.log.indexOf(passed));
 });
 
-test("a created session not yet visible to the first read is found by the re-read before the repeat create", { timeout: T }, async () => {
+test("a created session not yet visible to the first read is found by the re-read before the repeat create", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
   s.devin.createDrops = 1;
   s.devin.hideCreatedReads = 1;
@@ -541,7 +542,7 @@ test("a created session not yet visible to the first read is found by the re-rea
   expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
 });
 
-test("the key inside a withheld file is reported as a leak, not only refused", { timeout: T }, async () => {
+test("the key inside a withheld file is reported as a leak, not only refused", async () => {
   const s = await stand([{ detail: "finished", push: { ".mcp.json": `{"k":"${KEY}"}\n` } }]);
   s.w.grant("build", {});
   await run(s);
@@ -549,7 +550,7 @@ test("the key inside a withheld file is reported as a leak, not only refused", {
   keyKept(s);
 });
 
-test("the conflict-marker size comes from git's attributes, as the runner reads it", { timeout: T }, async () => {
+test("the conflict-marker size comes from git's attributes, as the runner reads it", async () => {
   const s = await stand([{ detail: "finished", push: { "doc.txt": "x\n<<<<<<<<<<<< ours\ny\n" } }]);
   const b = s.w.commit(BRANCH, { ".gitattributes": "doc.txt conflict-marker-size=12\n" }, "ticket");
   git(s.w.seed, "checkout", "-q", "-B", "main", s.w.main_sha);
@@ -564,7 +565,7 @@ test("the conflict-marker size comes from git's attributes, as the runner reads 
   expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: "the runner found conflict markers left in the tree: nothing was committed or pushed" });
 });
 
-test("the size is measured from git: a deleted file counts, and bytes are the new blobs'", { timeout: T }, async () => {
+test("the size is measured from git: a deleted file counts, and bytes are the new blobs'", async () => {
   const s = await stand([{ detail: "finished", push: { "README.md": null, "src/b.ts": "12345\n" } }]);
   s.w.grant("build", {}, { max_files: 2, max_bytes: 5 });
   await run(s);
@@ -578,7 +579,7 @@ test.each([
   ["an append that grows past the limit counts the whole file", `${largeFile}0123456789\n`, 10, largeFile.length + 11],
   ["a rewrite over the limit counts every rewritten line", "new line\n".repeat(1_000), 11, 9_000],
   ["removing lines in place adds no bytes", "original line\n", 1, null],
-] as const)("%s", { timeout: T }, async (_name, contents, max_bytes, refusedBytes) => {
+] as const)("%s", async (_name, contents, max_bytes, refusedBytes) => {
   const s = await stand([{ detail: "finished", push: { "large.txt": contents } }]);
   const main_sha = s.w.commit("main", { "large.txt": largeFile });
   s.w.grant("build", {}, { main_sha, max_bytes });
@@ -601,7 +602,7 @@ function failBlobReads(): void {
 test.each([
   ["too many files", { "large.txt": "old\nx\n", "new.txt": "y\n" }, { max_files: 1 }, 2, 8],
   ["a file grew by more than max_bytes", { "large.txt": "old\n0123456789\n" }, { max_bytes: 10 }, 1, 15],
-] as const)("%s: refused from sizes alone", { timeout: T }, async (_name, push, limits, files, bytes) => {
+] as const)("%s: refused from sizes alone", async (_name, push, limits, files, bytes) => {
   const s = await stand([{ detail: "finished", push }]);
   const main_sha = s.w.commit("main", { "large.txt": "old\n" });
   failBlobReads();
@@ -615,7 +616,7 @@ test.each([
   expect(s.w.head(BRANCH)).toBeNull();
 });
 
-test("a blob read failure fails the model step without handing in a change", { timeout: T }, async () => {
+test("a blob read failure fails the model step without handing in a change", async () => {
   const s = await stand([{ detail: "finished", push: { "a.txt": "old\nx\n" } }]);
   const main_sha = s.w.commit("main", { "a.txt": "old\n" });
   failBlobReads();
@@ -641,7 +642,7 @@ function editScratch(w: World, edit: () => void): void {
 test.each([
   ["text", "text long enough to exceed the limit\n"],
   ["NUL bytes", "\0\0\n"],
-] as const)("a mode change alone counts zero without reading the blob (%s)", { timeout: T }, async (_name, contents) => {
+] as const)("a mode change alone counts zero without reading the blob (%s)", async (_name, contents) => {
   const s = await stand([{ detail: "finished", push: {} }]);
   const main_sha = s.w.commit("main", { "a.txt": contents });
   editScratch(s.w, () => chmodSync(join(s.w.seed, "a.txt"), 0o755));
@@ -655,7 +656,7 @@ test.each([
   expect(blobRead).not.toHaveBeenCalled();
 });
 
-test("two modified files and one added file all count toward the byte limit", { timeout: T }, async () => {
+test("two modified files and one added file all count toward the byte limit", async () => {
   const s = await stand([{ detail: "finished", push: { "a.txt": "old\nx\n", "b.txt": "old\nyy\n", "c.txt": "zzz\n" } }]);
   const main_sha = s.w.commit("main", { "a.txt": "old\n", "b.txt": "old\n" });
   s.w.grant("build", {}, { main_sha, max_bytes: 8 });
@@ -664,7 +665,7 @@ test("two modified files and one added file all count toward the byte limit", { 
   expect(s.w.head(BRANCH)).toBeNull();
 });
 
-test("different invalid UTF-8 bytes count as a new line of two bytes", { timeout: T }, async () => {
+test("different invalid UTF-8 bytes count as a new line of two bytes", async () => {
   const s = await stand([{ detail: "finished", push: {} }]);
   const path = join(s.w.seed, "a.txt");
   writeFileSync(path, Buffer.from([0xff, 0x0a]));
@@ -676,7 +677,7 @@ test("different invalid UTF-8 bytes count as a new line of two bytes", { timeout
   expect(s.w.head(BRANCH)).toBeNull();
 });
 
-test("the API key in a Devin error answer or a bad body reaches no log line", { timeout: T }, async () => {
+test("the API key in a Devin error answer or a bad body reaches no log line", async () => {
   const s = await stand([finished()]);
   s.devin.glitches = [{ status: 500, body: `{"detail":"${KEY}"}` }, { status: 200, body: `not json ${KEY}` }];
   s.w.grant("build", {});
@@ -687,7 +688,8 @@ test("the API key in a Devin error answer or a bad body reaches no log line", { 
   keyKept(s);
 });
 
-test("a busy API on create is tried again, and then fails as the environment's, never the work budget's", { timeout: T }, async () => {
+test("a busy API on create is tried again, and then fails as the environment's, never the work budget's", async () => {
+  const asked = waits();
   const s = await stand([finished()]);
   s.devin.createFails = [503, 429];
   s.w.grant("build", {});
@@ -701,9 +703,11 @@ test("a busy API on create is tried again, and then fails as the environment's, 
   expect(t.devin.creates).toBe(3);
   expect(result(t)).toMatchObject({ pushed: null, failed_step: "clone", note: "clone: Devin POST sessions: 502" });
   expect(t.w.head(SCRATCH)).toBeNull();
+  expect(asked).not.toContain(POLL_MS);
 });
 
-test("a DELETE answered 409 is tried again until the session is ended", { timeout: T }, async () => {
+test("a DELETE answered 409 is tried again until the session is ended", async () => {
+  const asked = waits();
   const s = await stand([{ detail: "working" }]);
   s.devin.deleteConflicts = 2;
   s.w.grant("build", {}, { wall_s: 1 });
@@ -715,9 +719,11 @@ test("a DELETE answered 409 is tried again until the session is ended", { timeou
   t.w.grant("build", {}, { wall_s: 1 });
   await run(t);
   expect(t.w.log).toContain("runner: J40: could not end Devin session devin-1: Devin DELETE sessions/{id}: 409; the sweep at the next job or start ends it");
+  expect(asked).not.toContain(5_000);
 });
 
-test("a build's DELETE that fails is asked again until the session is ended, and only then is the push handed in", { timeout: T }, async () => {
+test("a build's DELETE that fails is asked again until the session is ended, and only then is the push handed in", async () => {
+  const asked = waits();
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
   s.devin.deleteFails = [503, 429, 409, 500];
   const atEnd: (string | null)[] = [];
@@ -730,13 +736,14 @@ test("a build's DELETE that fails is asked again until the session is ended, and
   expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), pr_number: 57, failed_step: null });
   expect(result(s).pushed).not.toBeNull();
   expect(s.w.log).not.toContain(LIMITED);
+  expect(asked).not.toContain(5_000);
 });
 
 test.each([
   ["with a push", [{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()], {}, null, "Done."],
   ["with no change", [{ detail: "finished", output: { outcome: "no-change", note: "Already done." } }], {}, null, "Already done."],
   ["past its time", [{ detail: "working", push: { "src/b.ts": "new\n" } }], { wall_s: 1 }, "model: timed out", "my last message"],
-] as const)("a build whose session cannot be ended (%s): nothing handed in, the account's failure, back at work once the sweep ended it", { timeout: T }, async (_name, plan, limits, first, note) => {
+] as const)("a build whose session cannot be ended (%s): nothing handed in, the account's failure, back at work once the sweep ended it", async (_name, plan, limits, first, note) => {
   const s = await stand(plan.map((p) => ({ ...p })));
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.devin.deleteFails = Array.from({ length: 9 }, () => 500); // the job's eight tries and the first probe's
@@ -757,7 +764,7 @@ test.each([
   expect(s.w.limitedFlags.indexOf(false, s.w.limitedFlags.indexOf(true))).toBeGreaterThan(0);
 });
 
-test.each(["exit", "error"])("a build's DELETE answered 409 while the session reads %s: it is over, and handed in", { timeout: T }, async (status) => {
+test.each(["exit", "error"])("a build's DELETE answered 409 while the session reads %s: it is over, and handed in", async (status) => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished(), { status }]);
   s.devin.deleteFails = Array.from({ length: 8 }, () => 409);
   s.w.grant("build", {});
@@ -767,7 +774,7 @@ test.each(["exit", "error"])("a build's DELETE answered 409 while the session re
   expect(result(s).pushed).not.toBeNull();
 });
 
-test("a build's DELETE refused (403) is not asked again: nothing handed in, the account's failure", { timeout: T }, async () => {
+test("a build's DELETE refused (403) is not asked again: nothing handed in, the account's failure", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
   s.devin.deleteFails = [403, 403];
   s.w.grant("build", {});
@@ -778,7 +785,7 @@ test("a build's DELETE refused (403) is not asked again: nothing handed in, the 
   expect(s.w.log).toContain(LIMITED);
 });
 
-test("a leak whose session cannot be ended is still a leak, and the adapter is limited", { timeout: T }, async () => {
+test("a leak whose session cannot be ended is still a leak, and the adapter is limited", async () => {
   const s = await stand([{ detail: "finished", push: { "src/b.ts": "x\n" }, output: { outcome: "pushed", note: `my key is ${KEY}` } }]);
   s.devin.deleteFails = Array.from({ length: 20 }, () => 500);
   s.w.grant("build", {});
@@ -795,7 +802,7 @@ test.each([
   ["in a file", [{ detail: "working", push: { "src/b.ts": keyed } }, finished()], {}],
   ["in a path", [{ detail: "working", push: { [`src/${KEY}.ts`]: "x\n" } }, finished()], {}],
   ["in a file of a build past its time", [{ detail: "working", push: { "src/b.ts": keyed } }], { wall_s: 1 }],
-] as const)("the API key %s of a build whose session cannot be ended: a leak, nothing handed in, limited once, back at work once the sweep ended it", { timeout: T }, async (_name, plan, limits) => {
+] as const)("the API key %s of a build whose session cannot be ended: a leak, nothing handed in, limited once, back at work once the sweep ended it", async (_name, plan, limits) => {
   const s = await stand(plan.map((p) => ({ ...p })));
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.devin.deleteFails = Array.from({ length: 9 }, () => 500); // the job's eight tries and the first probe's
@@ -816,7 +823,7 @@ test.each([
 test.each([
   ["a build past its time with the key in a file", [{ detail: "working", push: { "src/b.ts": keyed } }], { wall_s: 1 }],
   ["a build with the key in his note", [{ detail: "finished", push: { "src/b.ts": "x\n" }, output: { outcome: "pushed", note: `my key is ${KEY}` } }], {}],
-] as const)("%s, its session ended: a leak, not limited", { timeout: T }, async (_name, plan, limits) => {
+] as const)("%s, its session ended: a leak, not limited", async (_name, plan, limits) => {
   const s = await stand(plan.map((p) => ({ ...p })));
   s.w.grant("build", {}, limits);
   await run(s);
@@ -827,7 +834,7 @@ test.each([
   keyKept(s);
 });
 
-test("what a build pushed cannot be searched, its scratch branch gone: the account's failure, and the log says so", { timeout: T }, async () => {
+test("what a build pushed cannot be searched, its scratch branch gone: the account's failure, and the log says so", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": keyed } }, finished()]);
   s.devin.deleteFails = Array.from({ length: 8 }, () => 500);
   const end = DevinApi.prototype.end;
@@ -844,7 +851,7 @@ test("what a build pushed cannot be searched, its scratch branch gone: the accou
   keyKept(s);
 });
 
-test.each(["answered 500", "not answered at all"])("a build's DELETE %s, and the read after it fails: not taken for ended, asked again, handed in only then", { timeout: T }, async (how) => {
+test.each(["answered 500", "not answered at all"])("a build's DELETE %s, and the read after it fails: not taken for ended, asked again, handed in only then", async (how) => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
   const atEnd: (string | null)[] = [];
   s.devin.onDelete = () => void atEnd.push(s.w.head(BRANCH));
@@ -869,7 +876,7 @@ test.each(["answered 500", "not answered at all"])("a build's DELETE %s, and the
   expect(result(s).pushed).not.toBeNull();
 });
 
-test("a conflict job with main merged cleanly is handed in, main's change counted as the base's", { timeout: T }, async () => {
+test("a conflict job with main merged cleanly is handed in, main's change counted as the base's", async () => {
   const s = await stand([{ detail: "finished", push: "merge-main" }]);
   const { b, m } = rework(s.w);
   s.w.grant("build", {}, { pr_number: 57, head_at_lease: b, main_sha: m, context: { cause: "conflict", main_sha: m }, max_files: 1 });
@@ -879,7 +886,7 @@ test("a conflict job with main merged cleanly is handed in, main's change counte
   expect(git(s.w.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([b, m]);
 });
 
-test("a change to a file from merged main counts only the lines Devin added", { timeout: T }, async () => {
+test("a change to a file from merged main counts only the lines Devin added", async () => {
   const s = await stand([
     { detail: "working", push: "merge-main" },
     { detail: "finished", push: { "README.md": "main moved\nx\n" } },
@@ -893,7 +900,7 @@ test("a change to a file from merged main counts only the lines Devin added", { 
   expect(git(s.w.origin, "show", `${pushed}:README.md`)).toBe("main moved\nx");
 });
 
-test("a conflict job whose merge left conflict markers: nothing reaches the ticket's branch", { timeout: T }, async () => {
+test("a conflict job whose merge left conflict markers: nothing reaches the ticket's branch", async () => {
   const s = await stand([{ detail: "finished", push: "merge-main" }]);
   const b = s.w.commit(BRANCH, { "README.md": "the ticket's line\n" }, "ticket");
   git(s.w.seed, "checkout", "-q", "-B", "main", s.w.main_sha);
@@ -909,7 +916,7 @@ test.each([
   ["approve", "approve", [], "Looks good."],
   ["approve with a remark", "approve", [{ path: "src/a.ts", line: 6, text: "Optional remark." }], "Minor remark."],
   ["changes with a finding", "changes", [{ path: "src/a.ts", line: 7, text: "Handle empty input." }], "One issue."],
-] as const)("review %s: report, schema, prompt, no nudge, no push, session ended", { timeout: T }, async (_name, verdict, findings, note) => {
+] as const)("review %s: report, schema, prompt, no nudge, no push, session ended", async (_name, verdict, findings, note) => {
   const s = await stand([{ detail: "finished", output: { verdict, findings: [...findings], note } }]);
   const head = reviewBranch(s.w);
   const gitPush = vi.spyOn(Git.prototype, "push");
@@ -933,7 +940,7 @@ test.each([
   ["a file not touched", { verdict: "changes", findings: [{ path: "README.md", line: null, text: "wrong file" }], note: "Checked." }, "model: review.json is invalid: finding 1: its path is not in the change\n\nChecked."],
   ["changes with no finding", { verdict: "changes", findings: [], note: "Checked." }, "model: review.json is invalid: it asks for changes with no finding\n\nChecked."],
   ["a key more", { verdict: "approve", findings: [], note: "Checked.", extra: 1 }, "model: review.json is invalid: its keys are not exactly verdict and findings\n\nChecked."],
-] as const)("review broken rule (%s): fails with the runner's own line", { timeout: T }, async (_name, output, note) => {
+] as const)("review broken rule (%s): fails with the runner's own line", async (_name, output, note) => {
   const s = await stand([{ detail: "finished", output }]);
   const head = reviewBranch(s.w);
   s.w.grant("review", {}, { head_at_lease: head });
@@ -942,7 +949,7 @@ test.each([
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("review with no answer at all: one nudge, then fails with the runner's own line", { timeout: T }, async () => {
+test("review with no answer at all: one nudge, then fails with the runner's own line", async () => {
   const s = await stand([{ detail: "waiting_for_user" }, { detail: "working" }, { detail: "waiting_for_user" }]);
   const head = reviewBranch(s.w);
   s.w.grant("review", {}, { head_at_lease: head });
@@ -956,7 +963,7 @@ test("review with no answer at all: one nudge, then fails with the runner's own 
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("review where he pushes and answers approve: failed, no verdict", { timeout: T }, async () => {
+test("review where he pushes and answers approve: failed, no verdict", async () => {
   const s = await stand([
     { detail: "working", push: { "src/a.ts": "edited\n" } },
     { detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } },
@@ -972,7 +979,7 @@ test("review where he pushes and answers approve: failed, no verdict", { timeout
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("review where the branch moved and another branch, whose name ends in its full name, is at the leased head: failed, no verdict", { timeout: T }, async () => {
+test("review where the branch moved and another branch, whose name ends in its full name, is at the leased head: failed, no verdict", async () => {
   const s = await stand([
     { detail: "working", push: { "src/a.ts": "edited\n" } },
     { detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } },
@@ -989,7 +996,7 @@ test("review where the branch moved and another branch, whose name ends in its f
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("review where the branch moves just as the session is ended: failed, no verdict", { timeout: T }, async () => {
+test("review where the branch moves just as the session is ended: failed, no verdict", async () => {
   const s = await stand([{ detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } }]);
   const head = reviewBranch(s.w);
   const realEnd = DevinApi.prototype.end;
@@ -1012,7 +1019,7 @@ test.each([
   ["409 each time", [409], 10, []],
   ["500 each time", [500], 2, []],
   ["500 once, then the real end", [500, 0], 2, ["devin-1"]],
-] as const)("review whose session cannot be ended (%s): failed, no verdict", { timeout: T }, async (_name, statuses, calls, deleted) => {
+] as const)("review whose session cannot be ended (%s): failed, no verdict", async (_name, statuses, calls, deleted) => {
   const s = await stand([{ detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } }]);
   const head = reviewBranch(s.w);
   const realEnd = DevinApi.prototype.end;
@@ -1041,7 +1048,7 @@ test.each([
   ["suspended with inactivity", { status: "suspended", detail: "inactivity" }, "changes", null],
   ["suspended with user_request", { status: "suspended", detail: "user_request" }, null, "model: Devin suspended the session: user_request"],
   ["working for ever", { detail: "working" }, null, "model: timed out"],
-] as const)("review with a verdict while he works, then %s: only the answer at the turn's end counts", { timeout: T }, async (_name, then, verdict, failed) => {
+] as const)("review with a verdict while he works, then %s: only the answer at the turn's end counts", async (_name, then, verdict, failed) => {
   const finding = { path: "src/a.ts", line: 6, text: "Handle empty input." };
   const keeps = verdict === null;
   const s = await stand([
@@ -1064,7 +1071,7 @@ test.each([
 test.each([
   ["in a finding", { verdict: "changes", findings: [{ path: "src/a.ts", line: 6, text: `leak ${KEY}` }], note: "Checked." }],
   ["in the note", { verdict: "approve", findings: [], note: `leak ${KEY}` }],
-] as const)("review with the API key %s: the leak report, and the key nowhere", { timeout: T }, async (_name, output) => {
+] as const)("review with the API key %s: the leak report, and the key nowhere", async (_name, output) => {
   const s = await stand([{ detail: "finished", output }]);
   const head = reviewBranch(s.w);
   s.w.grant("review", {}, { head_at_lease: head });
@@ -1074,7 +1081,7 @@ test.each([
   keyKept(s);
 });
 
-test("review past its time, out of credits, and a lease with no head: the reason a build gives, no session left", { timeout: T }, async () => {
+test("review past its time, out of credits, and a lease with no head: the reason a build gives, no session left", async () => {
   const t1 = await stand([{ detail: "working" }]);
   const h1 = reviewBranch(t1.w);
   t1.w.grant("review", {}, { head_at_lease: h1, wall_s: 1 });
@@ -1097,7 +1104,7 @@ test("review past its time, out of credits, and a lease with no head: the reason
   expect(t3.devin.created).toEqual([]);
 });
 
-test("review where the integration branch is not called main: the findings and the prompt's commit are where the branch left it", { timeout: T }, async () => {
+test("review where the integration branch is not called main: the findings and the prompt's commit are where the branch left it", async () => {
   const findings = [{ path: "src/a.ts", line: 5, text: "Handle empty input." }];
   const s = await stand([{ detail: "finished", output: { verdict: "changes", findings, note: "One issue." } }]);
   s.w.config((c) => void (c.repo.main = "trunk"));
@@ -1141,7 +1148,7 @@ Handle empty input.
   );
 });
 
-test("refuses to start on a key file others can read, or a wrong key", { timeout: T }, async () => {
+test("refuses to start on a key file others can read, or a wrong key", async () => {
   const s = await stand([finished()]);
   chmodSync(join(s.w.dir, "devin-api-key"), 0o644);
   expect(await main([s.config], new FakeOs(), new AbortController().signal, (l) => s.w.log.push(l))).toBe(1);
@@ -1152,7 +1159,7 @@ test("refuses to start on a key file others can read, or a wrong key", { timeout
   expect(s.w.log.at(-1)).toBe("devin: refusing to start: the Devin API refused the key (401)");
 });
 
-test("the adapter never asks for a proposal to check, with one open", { timeout: T }, async () => {
+test("the adapter never asks for a proposal to check, with one open", async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
   s.w.proposals = [{ id: 1, parent: { id: 9, title: "t", body: "b", park_reason: "budget-work" }, failure: [], proposal: { title: "f", body: "b", then: "retry" } }];
   s.w.grant("build", {});
@@ -1177,7 +1184,7 @@ test("the launchd job for the adapter: its own label and program, beside the run
   expect(() => parseArgs(["--worker", "claude"])).toThrow("--worker: runner or devin");
 });
 
-test("every end the adapter names itself is a reason the server reads: the note's first line", { timeout: 10 * T }, async () => {
+test("every end the adapter names itself is a reason the server reads: the note's first line", async () => {
   const ends: [string, Step[], "build" | "review", Partial<Parameters<World["grant"]>[2]>, string, ((s: Stand) => void)?][] = [
     ["a session gone", [{ detail: "working" }], "build", {}, "model: the Devin session is gone", (s) => void (s.devin.glitches = [{ status: 404, body: "{}" }])],
     ["ended in error", [{ status: "error", detail: "error" }], "build", {}, "account: the Devin session ended in error"],
@@ -1225,7 +1232,7 @@ test("the quota session: once an hour, its prompt and limits", () => {
   expect(QUOTA_WAIT_MS).toBe(300_000);
 });
 
-test("out of quota: a session an hour until one finishes, each ended, then no longer limited once and back at work", { timeout: T }, async () => {
+test("out of quota: a session an hour until one finishes, each ended, then no longer limited once and back at work", async () => {
   const s = await stand([OUT]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.devin.asks = [OUT, { status: "suspended", detail: "error" }, { detail: "finished" }];
@@ -1245,7 +1252,7 @@ test("out of quota: a session an hour until one finishes, each ended, then no lo
   keyKept(s);
 });
 
-test("out of quota: within the hour no session is made, over four looks at the account", { timeout: T }, async () => {
+test("out of quota: within the hour no session is made, over four looks at the account", async () => {
   const s = await stand([OUT]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   let listsAtReport = -1;
@@ -1261,7 +1268,7 @@ test("out of quota: within the hour no session is made, over four looks at the a
   expect(s.w.limitedFlags.at(-1)).toBe(true);
 });
 
-test("out of quota, suspended again: the time between two sessions is the whole wait", { timeout: T }, async () => {
+test("out of quota, suspended again: the time between two sessions is the whole wait", async () => {
   const s = await stand([OUT]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.devin.asks = [{ status: "suspended", detail: "out_of_quota" }, { detail: "finished" }];
@@ -1272,7 +1279,7 @@ test("out of quota, suspended again: the time between two sessions is the whole 
   expect(s.devin.deleted).toEqual(["devin-1", "devin-2", "devin-3"]);
 });
 
-test("a suspension error: no quota session, and the list of sessions passes as before; the same after a session ran", { timeout: T }, async () => {
+test("a suspension error: no quota session, and the list of sessions passes as before; the same after a session ran", async () => {
   const s = await stand([{ status: "suspended", detail: "error" }]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.w.grant("build", {});
@@ -1316,7 +1323,7 @@ test.each([
   ["suspended for user_request", { status: "suspended", detail: "user_request" }, null],
   ["ended in error", { status: "error", detail: "error" }, null],
   ["working past the wait", { detail: "working" }, null],
-] as const)("askQuota, %s: %s", { timeout: T }, async (_name, step, answer) => {
+] as const)("askQuota, %s: %s", async (_name, step, answer) => {
   const { s, d, log } = await quotaStand(step);
   expect(await askQuota(d, new AbortController().signal)).toBe(answer);
   expect(s.devin.created).toEqual([QUOTA_BODY]);
@@ -1329,7 +1336,7 @@ test.each([
   ["a create lost (503)", (s: Stand): void => void (s.devin.createFails = [503]), null],
   ["a session read refused (403)", (s: Stand): void => void (s.devin.glitches = [{ status: 403, body: "{}" }]), false],
   ["a session gone (404)", (s: Stand): void => void (s.devin.glitches = [{ status: 404, body: "{}" }]), null],
-] as const)("askQuota, %s", { timeout: T }, async (_name, setUp, answer) => {
+] as const)("askQuota, %s", async (_name, setUp, answer) => {
   const { s, d, log } = await quotaStand({ detail: "finished" });
   setUp(s);
   expect(await askQuota(d, new AbortController().signal)).toBe(answer);
@@ -1348,7 +1355,7 @@ test("askQuota stopped: null at once, the session ended", async () => {
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test("askQuota stopped before it starts: no session made", { timeout: T }, async () => {
+test("askQuota stopped before it starts: no session made", async () => {
   const { s, d, log } = await quotaStand({ detail: "finished" });
   const stop = new AbortController();
   stop.abort();
@@ -1358,7 +1365,7 @@ test("askQuota stopped before it starts: no session made", { timeout: T }, async
   expect(log.filter((l) => l.startsWith("runner: Devin: the quota session"))).toEqual(["runner: Devin: the quota session stopped: still limited"]);
 });
 
-test("askQuota, a finished session read after the wait: null, the session ended", { timeout: T }, async () => {
+test("askQuota, a finished session read after the wait: null, the session ended", async () => {
   const { s, d } = await quotaStand({ detail: "finished" });
   s.devin.slowReads = [800];
   expect(await askQuota(d, new AbortController().signal)).toBeNull();
@@ -1366,7 +1373,7 @@ test("askQuota, a finished session read after the wait: null, the session ended"
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
-test.each([402, 403])("a job's session refused at its create (%i): limited until a quota session has run, though the sessions are listed", { timeout: T }, async (status) => {
+test.each([402, 403])("a job's session refused at its create (%i): limited until a quota session has run, though the sessions are listed", async (status) => {
   const s = await stand([finished()]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.devin.createFails = [status, status];
@@ -1383,7 +1390,7 @@ test.each([402, 403])("a job's session refused at its create (%i): limited until
   expect(s.w.log).toContain(`runner: Devin: the quota session create refused (${status}): still limited`);
 });
 
-test("a job's session refused for the key (401): no quota session, and the list of sessions passes as before", { timeout: T }, async () => {
+test("a job's session refused for the key (401): no quota session, and the list of sessions passes as before", async () => {
   const s = await stand([finished()]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.devin.createFails = [401];
@@ -1400,7 +1407,7 @@ test("a job's session refused for the key (401): no quota session, and the list 
 const quotaFile = (s: Stand) => join(s.w.work, "quota-devin");
 const HAD_NOTHING = /^devin: the account had nothing left: limited, asking /;
 
-test("started again within the hour: limited from the first lease request, no session made and no job taken, over four looks at the account", { timeout: 2 * T }, async () => {
+test("started again within the hour: limited from the first lease request, no session made and no job taken, over four looks at the account", async () => {
   const s = await stand([OUT]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   s.w.grant("build", {});
@@ -1427,7 +1434,7 @@ test("started again within the hour: limited from the first lease request, no se
   expect(Number(readFileSync(quotaFile(s), "utf8").trim())).toBe(askAt);
 });
 
-test("started again beside another adapter's quota file: not limited, and the file stays", { timeout: T }, async () => {
+test("started again beside another adapter's quota file: not limited, and the file stays", async () => {
   const s = await stand([], "other");
   const text = `${Date.now() + QUOTA_ASK_MS}\n`;
   writeFileSync(quotaFile(s), text, { mode: 0o600 });
@@ -1469,14 +1476,14 @@ test.each([
   ["started again after the hour", (): string => `${Date.now() - 1_000}\n`, "at once"],
   ["started again with a file that holds no time", (): string => "soon\n", "at once"],
   ["started again with a time beyond the hour", (): string => `${Date.now() + 10 * QUOTA_ASK_MS}\n`, "at 2"],
-] as const)("%s: one tiny session, then back at work", { timeout: 2 * T }, async (_name, text, asking) => {
+] as const)("%s: one tiny session, then back at work", async (_name, text, asking) => {
   const s = await stand([{ detail: "finished", output: { outcome: "no-change", note: "Already done." } }]);
   writeFileSync(quotaFile(s), text(), { mode: 0o600 });
   await startedAgain(s);
   expect(s.w.log.find((l) => HAD_NOTHING.test(l))).toMatch(new RegExp(`^devin: the account had nothing left: limited, asking ${asking}`));
 });
 
-test("started again with a quota file that cannot be read or written: nothing left, asked at once, and each failure one log line", { timeout: 2 * T }, async () => {
+test("started again with a quota file that cannot be read or written: nothing left, asked at once, and each failure one log line", async () => {
   const s = await stand([]);
   s.w.config((c) => void (c.agent.probe_s = 1));
   mkdirSync(quotaFile(s));

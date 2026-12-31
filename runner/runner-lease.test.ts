@@ -16,9 +16,9 @@ import { STDOUT_KEEP, type Keep, type Sandbox, type Sandboxes } from "./sandbox.
 import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, tarOut, type RunCmd } from "./sandbox-lima.ts";
 import { packTar, unpackTar, writeTree } from "./tar.ts";
 import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, REPO, world, world as makeWorld, type World } from "./test/world.ts";
-import { HOUR_MS } from "../core/test/load.ts";
+import { HOUR_MS, waits } from "../core/test/load.ts";
 import { tempDir } from "../core/test/temp.ts";
-import { BRANCH, commitOf, dies, FACTORY, jobDeps, LIMA, local, LOCAL_MARK, MESSAGE, nothingLeft, type Local, runLocal, show, T, waitFor, watched } from "./test/helpers.ts";
+import { BRANCH, commitOf, dies, FACTORY, jobDeps, LIMA, local, LOCAL_MARK, MESSAGE, nothingLeft, type Local, runLocal, show, waitFor, watched } from "./test/helpers.ts";
 
 describe("the lease", () => {
   // The agent would sleep past the test's own timeout: only the lease's loss can end it.
@@ -45,7 +45,7 @@ describe("the lease", () => {
     else await nothingLeft(w, pidfile, child);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
-  }, T);
+  });
 
   // The local job unwinds well inside a heartbeat; this sandbox's destroy
   // takes longer than two, as a machine's teardown can.
@@ -77,7 +77,7 @@ describe("the lease", () => {
     expect(w.heartbeats).toBe(beatsAtLoss);
     expect(w.reports).toEqual([]);
     await nothingLeft(w, child);
-  }, T);
+  });
 
   test("a lease lost while the report is retried ends the retries", async () => {
     const w = await world();
@@ -92,7 +92,7 @@ describe("the lease", () => {
     await w.run({ until: waitFor(() => w.leases > 1 || w.reports.length > 0) });
     expect(w.failReports).toBe(0);
     expect(w.reports).toEqual([]);
-  }, T);
+  });
 
   // The pause is 5 s: the test looks well inside it.
   test("a lease request that fails is not repeated at once", async () => {
@@ -100,7 +100,7 @@ describe("the lease", () => {
     w.failLeases = 1;
     await w.run({ until: waitFor(() => w.log.some((l) => l.startsWith("runner: lease:"))).then(() => new Promise((r) => setTimeout(r, 300))) });
     expect(w.leases).toBe(1);
-  }, T);
+  });
 
   test.each(["build", "review"] as const)("a %s whose lease is lost ends in LeaseLost, never in a result [local]", async (kind) => {
     const w = await world();
@@ -111,7 +111,7 @@ describe("the lease", () => {
     void waitFor(() => existsSync(pidfile)).then(() => lost.abort());
     await expect(runJob(jobDeps(w, grant, local(w), lost.signal))).rejects.toBeInstanceOf(LeaseLost);
     await nothingLeft(w, pidfile);
-  }, T);
+  });
 
   test("a job leaves no listener on its signal, which lives on with the runner's stop [local]", async () => {
     const w = await world();
@@ -119,7 +119,7 @@ describe("the lease", () => {
     const signal = AbortSignal.any([new AbortController().signal, new AbortController().signal]);
     expect(await runJob(jobDeps(w, grant, local(w), signal))).toMatchObject({ failed_step: null });
     expect(getEventListeners(signal, "abort")).toEqual([]);
-  }, T);
+  });
 
   // The lookup is answered only once the runner is back for its next lease:
   // a runner still waiting on it after the loss never comes back.
@@ -133,7 +133,7 @@ describe("the lease", () => {
     expect(w.githubAuth).toHaveLength(1); // the lookup, and no POST after it
     expect(w.pulls).toEqual([]);
     expect(w.reports).toEqual([]);
-  }, T);
+  });
 
   test("a lease lost while the PR is being opened ends in LeaseLost [local]", async () => {
     const w = await world();
@@ -141,14 +141,14 @@ describe("the lease", () => {
     const lost = new AbortController();
     const pulls = { findOrOpen: () => (lost.abort(), Promise.resolve(99)) };
     await expect(runJob({ ...jobDeps(w, grant, local(w), lost.signal), pulls })).rejects.toBeInstanceOf(LeaseLost);
-  }, T);
+  });
 
   test("a lease lost as the agent's work is copied out ends in LeaseLost, even when nothing changed [local]", async () => {
     const w = await world();
     const grant = w.grant("build", {});
     const lost = new AbortController();
     await expect(runJob(jobDeps(w, grant, watched(local(w), { copiedOut: () => lost.abort() }), lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-  }, T);
+  });
 
   test("heartbeats that fail leave the job running, and nothing goes unhandled", async () => {
     const w = await world();
@@ -162,7 +162,7 @@ describe("the lease", () => {
     expect(w.result.failed_step).toBeNull();
     expect(w.heartbeats).toBeGreaterThan(0);
     expect(unhandled).toEqual([]);
-  }, T);
+  });
 
   test("a heartbeat that fails is logged with its error, and the job runs on", async () => {
     const w = await world();
@@ -174,7 +174,7 @@ describe("the lease", () => {
     expect(beats.length).toBeGreaterThan(0);
     // the error alone: no request body, no token
     expect(new Set(beats)).toEqual(new Set([`runner: J${g.job}: heartbeat: ServerHttpError: server heartbeat: 500`]));
-  }, T);
+  });
 
   test("stopping the runner stops the job in flight: nothing is pushed or reported [local]", async () => {
     const w = await world();
@@ -185,7 +185,7 @@ describe("the lease", () => {
     await nothingLeft(w, pidfile, child);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
-  }, T);
+  });
 
   // A job whose lease is lost neither waits for a turn to start its machine nor goes on starting it.
   test("runJob gives create a signal that the job's own aborts [local]", async () => {
@@ -205,7 +205,7 @@ describe("the lease", () => {
     for (const s of given) expect(s?.aborted).toBe(false);
     job.abort();
     for (const s of given) expect(s?.aborted).toBe(true);
-  }, T);
+  });
 
   test("a sandbox made after the lease is lost runs nothing [local]", async () => {
     const w = await world();
@@ -215,7 +215,7 @@ describe("the lease", () => {
     const sandboxes = watched(local(w), { created: () => lost.abort(), ran });
     await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
     expect(ran).toEqual([]);
-  }, T);
+  });
 
   test("a sandbox that cannot yet be destroyed when the lease is lost is destroyed after, and the runner lives on [local]", async () => {
     const w = await world();
@@ -241,9 +241,10 @@ describe("the lease", () => {
     expect(unhandled).toEqual([]);
     expect(destroys).toBe(2);
     await nothingLeft(w);
-  }, T);
+  });
 
   test("the report is sent again until it is answered, heartbeating meanwhile", async () => {
+    const asked = waits();
     const w = await world();
     w.failReports = 2;
     w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 1 });
@@ -251,7 +252,8 @@ describe("the lease", () => {
     expect(w.reportAttempts).toBe(3);
     expect(w.result.failed_step).toBeNull();
     expect(w.heartbeats).toBeGreaterThan(0);
-  }, T);
+    expect(asked).toContain(2_000);
+  });
 });
 
 describe("failed_step, from the job alone", () => {
@@ -260,7 +262,7 @@ describe("failed_step, from the job alone", () => {
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
     const sandboxes = watched(local(w), { exec: (argv) => (argv[0] === "sh" ? { code: 1, timedOut: false, stdout: "" } : undefined) });
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "clone" });
-  }, T);
+  });
 
   // A machine that does not start: the report carries the runner's one-line reason, never the error's own text.
   const url = "https://internal.example.com/owner/repo.git";
@@ -289,7 +291,7 @@ describe("failed_step, from the job alone", () => {
       for (const secret of [url, "internal.example.com", token, path, "disk.img", "iptables", "OUTPUT policy", "build-image"]) {
         expect(text).not.toContain(secret);
       }
-    }, T);
+    });
   }
 });
 
@@ -301,7 +303,7 @@ describe("host git, when a commit the lease names is on no branch any more", () 
     git(w.origin, "update-ref", `refs/heads/${BRANCH}`, w.main_sha);
     await w.run();
     expect(w.result).toMatchObject({ sha: head, verdict: "approve", failed_step: null });
-  }, T);
+  });
 
   test("a review whose main was force-pushed back", async () => {
     const w = await world();
@@ -313,7 +315,7 @@ describe("host git, when a commit the lease names is on no branch any more", () 
     git(w.origin, "update-ref", "refs/heads/main", old);
     await w.run();
     expect(w.result).toMatchObject({ sha: head, verdict: "approve", failed_step: null });
-  }, T);
+  });
 
   test("a conflict build whose main was force-pushed back, and merges cleanly, commits on both parents", async () => {
     const w = await world();
@@ -326,7 +328,7 @@ describe("host git, when a commit the lease names is on no branch any more", () 
     await w.run();
     expect(w.result.failed_step).toBeNull();
     expect(commitOf(w, w.result.pushed!).parents).toEqual([head, main]);
-  }, T);
+  });
 });
 
 describe("start-up", () => {
@@ -363,7 +365,7 @@ describe("start-up", () => {
       w.grant("build", {});
       await w.run({ runner: { credential_file: file } });
       expect(w.result.failed_step).toBeNull();
-    }, T);
+    });
 
   test.each([["empty", ""], ["only a newline", "\n"]])("refuses a credential file that is %s", async (_, text) => {
     const w = await world();
@@ -410,7 +412,7 @@ describe("start-up", () => {
     expect(awakeDuringJob).toEqual([process.pid]);
     expect(releasedDuringJob).toBe(0);
     expect(os.released).toBe(1);
-  }, T);
+  });
 });
 
 
@@ -437,7 +439,7 @@ describe("local sandbox under RUNNER_SANDBOX=lima", () => {
     expect(after.agent.review[0]).toBe(FAKE_AGENT);
     expect(after.agent.probe[0]).toBe(FAKE_AGENT);
     expect(w.result.failed_step).toBeNull();
-  }), T);
+  }));
 
   test("local(w) uses the host agent even when RUNNER_SANDBOX=lima is set [local]", () => withLimaEnv(async () => {
     const w = await world();
@@ -446,7 +448,7 @@ describe("local sandbox under RUNNER_SANDBOX=lima", () => {
     const l = local(w);
     for (const c of [onDisk(w), l.config]) expect([c.agent.build[0], c.agent.review[0], c.agent.probe[0]]).toEqual([FAKE_AGENT, FAKE_AGENT, FAKE_AGENT]);
     expect(await runJob(jobDeps(w, grant, l, new AbortController().signal))).toMatchObject({ failed_step: null });
-  }), T);
+  }));
 
   const RUNNER_TEST_FILES = ["runner.test.ts", "runner-account.test.ts", "runner-account-probe.test.ts", "runner-lease.test.ts"] as const;
 
@@ -543,7 +545,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
     const { result } = await limaJob(w, cut);
     expect(result).toMatchObject({ pushed: null, failed_step: "model", note: "model: tar: an entry's data runs past the end of the archive\n\nedited a" });
     expect(w.head(BRANCH)).toBeNull();
-  }, T);
+  });
 
   test("cut short fails a review as the session's [local]", async () => {
     const w = await world();
@@ -553,7 +555,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
     expect(result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid: the file is missing, not a regular file, too large, or could not be copied\n\nreviewed" });
     // review.json is fetched under a bound near its own limit, not the whole-archive one.
     expect(bounds).toEqual([fileArchiveBound(REVIEW_MAX)]);
-  }, T);
+  });
 });
 
 describe("workflow-file push refusal (#90, probe 17)", () => {
@@ -593,7 +595,7 @@ describe("workflow-file push refusal (#90, probe 17)", () => {
       note: WORKFLOW_NOTE,
     });
     expect(w.head(BRANCH)).toBeNull();
-  }, T);
+  });
 
   test("an ordinary remote push rejection still reports failed_step: push [local]", async () => {
     const w = await world();
@@ -601,7 +603,7 @@ describe("workflow-file push refusal (#90, probe 17)", () => {
     w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "edited a" });
     const result = await runJob(jobDeps(w, w.grants.at(-1)!, local(w), new AbortController().signal));
     expect(result).toMatchObject({ pushed: null, pr_number: null, failed_step: "push" });
-  }, T);
+  });
 });
 
 describe("runner report 4xx finality (#203)", () => {
@@ -654,7 +656,7 @@ describe("runner report 4xx finality (#203)", () => {
     expect(reportCalls).toBe(1);
     expect(logs.some((l) => l.includes("its base"))).toBe(false);
     expect(logs.some((l) => l.includes("report rejected (400: body does not have this call's fields); not retrying"))).toBe(true);
-  }, T);
+  });
 
   // Runs one lease of `g` against a server whose /runner/report answers with
   // `answer` for each report it is sent; returns the reports and the log.
@@ -717,7 +719,7 @@ describe("runner report 4xx finality (#203)", () => {
     expect(reports[0]).toMatchObject({ failed_step: "clone" });
     expect(reports[0]).not.toHaveProperty("base");
     expect(logs.some((l) => l.includes("report rejected (400: body does not have this call's fields); not retrying"))).toBe(true);
-  }, T);
+  });
 
   test("retryable 429 on /runner/report is retried and succeeds on the next attempt [local]", async () => {
     const { createServer } = await import("node:http");
@@ -771,7 +773,7 @@ describe("runner report 4xx finality (#203)", () => {
     }
     expect(reportCalls).toBe(2);
     expect(logs.some((l) => l.includes("report accepted"))).toBe(true);
-  }, T);
+  });
 });
 
 describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut stdout tail", () => {
@@ -847,7 +849,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/app.ts`], { encoding: "utf8" })).toBe("export const v = 2;\n");
     const tree = execFileSync("git", ["-C", w.origin, "ls-tree", "-r", "--name-only", sha], { encoding: "utf8" }).trim().split("\n");
     expect(tree.some((p) => p.startsWith("node_modules"))).toBe(false);
-  }, T);
+  });
 
   test("keeps tracked files under ignored patterns while pruning untracked ignored siblings [local]", async () => {
     const w = await world();
@@ -880,7 +882,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:tracked.log`], { encoding: "utf8" })).toBe("l2\n");
     const tree = execFileSync("git", ["-C", w.origin, "ls-tree", "-r", "--name-only", sha], { encoding: "utf8" }).trim().split("\n");
     expect(tree).not.toContain("dist/big.bin");
-  }, T);
+  });
 
   test("guest rewriting .gitignore to ignore everything loses nothing tracked [local]", async () => {
     const w = await world();
@@ -906,7 +908,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     const sha = "pushed" in res ? res.pushed! : "";
     expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/tracked.ts`], { encoding: "utf8" })).toBe("new\n");
     expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:.gitignore`], { encoding: "utf8" })).toBe("*\n");
-  }, T);
+  });
 
   test("new untracked unignored file is still copied out and committed [local]", async () => {
     const w = await world();
@@ -932,7 +934,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(res.failed_step).toBeNull();
     const sha = "pushed" in res ? res.pushed! : "";
     expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/brand-new.ts`], { encoding: "utf8" })).toBe("export const fresh = true;\n");
-  }, T);
+  });
 
   test("failing copyOut logs its scrubbed StepFailed message and puts it at the start of the note [local]", async () => {
     const w = await world();
@@ -978,7 +980,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(res.note).toMatch(/^model: copyOut: tar in the sandbox failed \(exit 141\)/);
     expect(res.note).toContain("All done, tests pass!");
     expect(res.note).not.toContain(secret);
-  }, T);
+  });
 
   test("stdout over 4 MiB drops the cut first line so an encoded token across the cut never reaches the note or log [local]", async () => {
     const w = await world();
@@ -1017,7 +1019,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     for (let i = 0; i + 16 <= b64.length; i += 16) {
       expect(combined).not.toContain(b64.slice(i, i + 16));
     }
-  }, T);
+  });
 
   test("prepending a StepFailed reason never truncates an encoded model token past sealed() [local]", async () => {
     const w = await world();
@@ -1044,7 +1046,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(res.leak).toBe(true);
     expect(res.note).toBe(LEAK_NOTE);
     expect(res.failed_step).toBe("model");
-  }, T);
+  });
 
   test("a failing listDirs falls back to copyOut so valid archives still succeed [local]", async () => {
     const w = await world();
@@ -1081,7 +1083,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(res.failed_step).toBeNull();
     const sha = "pushed" in res ? res.pushed! : "";
     expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/ok.ts`], { encoding: "utf8" })).toBe("export const ok = 1;\n");
-  }, T);
+  });
 
   test("arbitrary subprocess error text in StepFailed is not persisted to log or note [local]", async () => {
     const w = await world();
@@ -1123,7 +1125,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     const combined = `${res.note ?? ""}\n${logs.join("\n")}`;
     expect(combined).not.toContain("untrusted subprocess stderr");
     expect(combined).not.toContain("/tmp/foo");
-  }, T);
+  });
 
   test("Lima archive size-limit error (ssh: output exceeds N bytes) is preserved in log and note [local]", async () => {
     const w = await world();
@@ -1162,7 +1164,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(res.failed_step).toBe("model");
     expect(logs.some((m) => m.includes("step failed: model: ssh: output exceeds 268435456 bytes"))).toBe(true);
     expect(res.note).toContain("model: ssh: output exceeds 268435456 bytes");
-  }, T);
+  });
 
   test("known tar: errors with guest-provided archive text emit only fixed labels (never guest text) [local]", async () => {
     const w = await world();
@@ -1203,5 +1205,5 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(res.note).toMatch(/^model: tar: unsafe path\n\n/);
     const combined = `${res.note ?? ""}\n${logs.join("\n")}`;
     expect(combined).not.toContain("guest-injected-payload");
-  }, T);
+  });
 });
