@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
 
@@ -8,6 +9,7 @@ const ROOT = resolve(new URL("..", import.meta.url).pathname);
 
 // scripts/vitest-tmp.sh in a scratch project of this repository's configuration, with one test file and
 // a limit of 3 s. A test there that must not be hurried, on a busy machine, has 300_000 of its own.
+// In CI vitest prints in colour, so the colour codes are taken out of what it prints.
 function run(tests: string, ci: boolean) {
   const repo = tempDir("hang-reporter-");
   mkdirSync(join(repo, "scripts"));
@@ -22,7 +24,7 @@ function run(tests: string, ci: boolean) {
   if (ci) env["GITHUB_ACTIONS"] = "true";
   else delete env["GITHUB_ACTIONS"];
   const r = spawnSync("bash", ["scripts/vitest-tmp.sh", "--testTimeout=3000"], { cwd: repo, encoding: "utf8", env });
-  return { status: r.status, out: r.stdout + r.stderr };
+  return { status: r.status, out: stripVTControlCharacters(r.stdout + r.stderr) };
 }
 
 const TWO_HANG = `import { expect, test } from "vitest";
