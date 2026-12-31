@@ -1031,15 +1031,10 @@ describe("scripts/test.sh --changed model check", () => {
 
   // T434: a build's model check stops a config that has not ended in time and leaves it to CI.
   test("the model check gets its limits from LIMIT_CONFIG and LIMIT_MODEL_CHECK, or scripts/test.sh's own", () => {
-    const text = readFileSync(join(ROOT, "scripts", "test.sh"), "utf8");
-    const each = /\$\{LIMIT_CONFIG:-(\d+)\}/.exec(text)?.[1];
-    const all = /\$\{LIMIT_MODEL_CHECK:-(\d+)\}/.exec(text)?.[1];
-    expect(each).toBeDefined();
-    expect(all).toBeDefined();
     const repo = specRepo();
     edit(repo, "spec/Base.tla");
     const own = runSpecs(repo, [], { LIMIT_CONFIG: undefined, LIMIT_MODEL_CHECK: undefined });
-    expect(own.stderr).toContain(`stand-in tlc.sh: TLC_LIMITS [${each} ${all}]\n`);
+    expect(own.stderr).toContain("stand-in tlc.sh: TLC_LIMITS [45 240]\n");
     const given = runSpecs(repo, [], { LIMIT_CONFIG: "7", LIMIT_MODEL_CHECK: "11" });
     expect(given.stderr).toContain("stand-in tlc.sh: TLC_LIMITS [7 11]\n");
   });

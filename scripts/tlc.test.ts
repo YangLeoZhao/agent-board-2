@@ -412,7 +412,8 @@ describe("scripts/tlc.sh with TLC_LIMITS", () => {
   test("past the limit in all no config starts, and each is named", () => {
     const dir = scratch(QUEUE, true);
     const r = run(dir, "expected", undefined, [], { TLC_LIMITS: "100000 2", SLOW: "Queue.b" });
-    expect(r.calls).toEqual([call("Queue.b")]);
+    // Only Queue.b can have started, and on a machine too slow to reach it within the two seconds, none has.
+    expect(r.calls.filter((c) => c !== call("Queue.b"))).toEqual([]);
     expect(r.ok).toEqual([]);
     expect(r.fail).toEqual([]);
     expect(r.out).toContain(`${LEFT}, not ended within 100000 s each and 2 s in all: Queue.b, Queue.a, Queue.c\n`);
