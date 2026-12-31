@@ -267,6 +267,7 @@ test("cleaning takes time in proportion to the length", async () => {
     ["cog_ half a million times", "cog_".repeat(500_000)],
     ["a million CSI starts", "\x1b[".repeat(1_000_000)],
     ["a million CSI parameter digits", `\x1b[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
+    ["a bracket and a million digits", `[${"1".repeat(1_000_000)}ghs_${"a".repeat(20)}`],
   ] as const) {
     expect(await best(text), name).toBeLessThanOrEqual(50 * await words(text.length));
   }
@@ -422,6 +423,26 @@ test.each(BEGINNINGS)("a token beginning %s goes after a written escape or under
       const before = `${escape}[1;32${end}`;
       expect(scrubText(`token${before}${token} ok`), JSON.stringify(before)).toBe(`token${before}[redacted] ok`);
     }
+  }
+});
+
+test.each(BEGINNINGS)("a token beginning %s goes after any terminal escape, a written \\u or \\x, or a colour without its escape, which stays", (begin) => {
+  const token = begin + PARTS.join("");
+  const befores = [
+    "\x1bc", "\x1b7", "\x1bM", "\x1b*B", "\x1b(B", "\x1b ~", "\x1b#8",
+    "\\u000a", "\\u0020", "\\uFfFf", "\\x0a", "\\xA0",
+    "[32m", "[m", "[1;32m", "^[[32m", "%1b[32m", "\\E[32m",
+  ];
+  for (const before of befores) {
+    expect(scrubText(`token${before}${token} ok`), JSON.stringify(before)).toBe(`token${before}[redacted] ok`);
+  }
+});
+
+test("a token beginning stays after a colour without its m, or a written \\u or \\x short of its digits", () => {
+  const token = `ghp_${PARTS.join("")}`;
+  for (const before of ["[32", "\\u00a", "\\x0", "\\u12g4"]) {
+    const text = `token${before}${token} ok`;
+    expect(scrubText(text), JSON.stringify(before)).toBe(text);
   }
 });
 

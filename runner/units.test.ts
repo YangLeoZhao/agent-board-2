@@ -355,6 +355,14 @@ describe("runAgent", () => {
     expect(words("é".repeat(300))).toBe("é".repeat(120));
   });
 
+  test("commandWords takes out a token after a letter and a colour, and one a colour splits", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const words = (command: string) => commandWords(command, [token], token);
+    const gh = "ghp_" + "Ab9".repeat(12);
+    expect(words(`echo a\x1b[32m${gh} done`)).toBe("echo a[REDACTED] done");
+    expect(words(`echo ${gh.slice(0, 10)}\x1b[0m${gh.slice(10)} done`)).toBe("echo [REDACTED] done");
+  });
+
   test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
     expect((await ran({ code: 0, timedOut: false, stdout: line() })).ok).toBe(true);
     expect((await ran({ code: 0, timedOut: true, stdout: line() })).ok).toBe(false);
@@ -477,6 +485,20 @@ describe("runAgent", () => {
     expect(straddle.failure).toContain("last stdout:\n[redacted]");
     expect(straddle.failure).not.toContain(b64.slice(0, 10));
     expect(straddle.note).not.toContain(b64.slice(0, 10));
+  });
+
+  test("a failed session's note has no token that stood after a letter and a colour, or that a colour split", async () => {
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const ranWith = (stdout: string) => runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve({ code: 1, timedOut: false, stdout }),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    for (const stdout of [`see a\x1b[32m${gh} here\n`, `see ${gh.slice(0, 10)}\x1b[0m${gh.slice(10)} here\n`]) {
+      const r = await ranWith(stdout);
+      expect(r.ok).toBe(false);
+      expect(r.note, JSON.stringify(stdout)).toMatch(/\nlast stdout:\nsee a?\[REDACTED\] here$/);
+      expect(r.note).not.toContain(gh.slice(10));
+    }
   });
 
   test("a failed session's note stays within NOTE_MAX however long the message and output (T73)", async () => {
@@ -987,6 +1009,30 @@ describe("CI log streaming, scrubbing, and caps", () => {
       const out = await read([line], limit);
       expect(out, `cut at ${limit}`).toBe(expected);
       expect(out).not.toContain(shortest);
+    }
+  });
+
+  test("readScrubbedTail cuts a long line before an escape a token follows, wherever the cut falls", async () => {
+    const enc = new TextEncoder();
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const lead = `${"x".repeat(65_400)} `;
+    const long = `${"1;".repeat(20)}32m`; // a colour longer than 32 characters
+    const longer = [2000, 2500].map((n) => `${"1;".repeat(n)}32m`); // and longer than the 4096 characters looked back for a cut
+    const colours = [long, ...longer].flatMap((c) => [`\x1b[${c}`, `\\u001b[${c}`]);
+    for (const before of ["\\n", "%20", "\x1b[32m", "\\u001b[32m", ...colours]) {
+      for (let after = 180; after <= 320; after++) {
+        const rest = ` ${"z".repeat(after - 1)}`;
+        const out = await readScrubbedTail(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(enc.encode(lead + before + gh + rest));
+              c.close();
+            },
+          }),
+          { maxReadBytes: 256 * 1024, tailBytes: 128 * 1024, secrets: [] },
+        );
+        expect(out === `${lead}${before}[REDACTED]${rest}`, `${JSON.stringify(before)}, ${after} after`).toBe(true);
+      }
     }
   });
 
