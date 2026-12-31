@@ -65,6 +65,11 @@ class SettledRules(unittest.TestCase):
         for use in ("Exalted Orb", "Orb of Annulment", "Vaal Orb"):
             self.assertEqual(self.answer(hidden, use), "yes")
         self.assertEqual(self.answer(Item(RARE.kind, 82, "rare", hidden.mods, corrupted=1), "reveal"), "yes")
+        hidden = Item(RARE.kind, 82, "rare", (hidden.mods[0], mod("5042@80")))
+        whittled = CHECK(hidden, "Chaos Orb", ["Omen of Whittling"])
+        self.assertEqual(whittled.answer, "yes")
+        click = Checker(TABLES).click(hidden, "Chaos Orb", ["Omen of Whittling"])
+        self.assertEqual(click._removable(hidden.mods), [hidden.mods[0]])
         fractured = Item("Amulet", 82, "rare", (mod("5042@1", "fractured"), mod("5043@1"), mod("5037@1")))
         self.assertEqual(self.answer(fractured, "Essence of the Breach"), "yes")
         self.assertEqual(self.answer(fractured, "Fracturing Orb"), "no")

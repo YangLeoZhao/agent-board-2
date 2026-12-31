@@ -49,6 +49,7 @@ class Mod:
 # Ids of mods that are not a named mod yet: "?prefix" unrevealed, "#prefix" a Forgemark, "*prefix" some other mod.
 UNNAMED = ("?", "#", "*")
 UNREVEALED = {side: Mod("?" + side, desecrated=True) for side in SIDES}
+UNREVEALED_LEVEL = 1  # Whittling removes it first: tested in game by Leo (2026-12-31)
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,7 @@ class Bench:
         return self.data.mods[mod.id]["name"]
 
     def level(self, mod):
-        return self._tier(mod)[0]
+        return UNREVEALED_LEVEL if mod.id[0] == "?" else self._tier(mod)[0]
 
     def _tier(self, mod):
         """[level, weight, values]. Mods from runes, Bloodvials and so on are not in the base's own table."""
@@ -313,8 +314,8 @@ class Bench:
         among = lambda mod: True
         if whittling:
             loose = [m for m in item.mods if not m.fractured and side in (None, self.side(m))]
-            if any(m.id[0] in UNNAMED for m in loose):
-                raise CraftError("reveal the desecrated mod before using Whittling")
+            if any(m.id[0] in UNNAMED and m.id[0] != "?" for m in loose):
+                raise CraftError("nobody knows what level a Forgemark counts as for Whittling")
             lowest = min((self.level(m) for m in loose), default=None)
             among = lambda m: m in loose and self.level(m) == lowest
         return then(self.remove(item, side, among), lambda i: self.roll(i, floor))

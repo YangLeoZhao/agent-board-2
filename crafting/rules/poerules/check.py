@@ -299,8 +299,8 @@ class Click:
         filters = [*self.rules["remove which"]["filters"], *extra]
         found = [m for m in mods if self._fits(m, filters)]
         if "lowest level" in filters:
-            known = [self.t.mods[m.tier]["level"] for m in found if m.tier]
-            found = [m for m in found if not m.tier or self.t.mods[m.tier]["level"] == min(known)]
+            level = {m: self.t.mods[m.tier]["level"] if m.tier else self.number("level of an unrevealed mod") for m in found}
+            found = [m for m in found if level[m] == min(level.values())]
         return found
 
     def _open(self, mods, side, rarity=None):

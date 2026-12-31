@@ -1,0 +1,39 @@
+{
+ "title": "Melee crit gloves: +2 Melee, 30% crit chance, crit damage, three flat damage mods",
+ "kind": "Gloves (STR/DEX)",
+ "item_level": 82,
+ "mods": {
+  "crit": {
+   "mods": [
+    "#% increased Critical Hit Chance"
+   ],
+   "tier": "T1"
+  },
+  "melee": {
+   "mods": [
+    "+# to Level of all Melee Skills"
+   ],
+   "tier": "T1"
+  },
+  "crit damage": {
+   "mods": [
+    "#% increased Critical Damage Bonus"
+   ],
+   "tier": "any"
+  },
+  "flat": {
+   "mods": [
+    "Adds # to # Physical Damage to Attacks",
+    "Adds # to # Fire damage to Attacks",
+    "Adds # to # Cold damage to Attacks",
+    "Adds # to # Lightning damage to Attacks"
+   ],
+   "tier": "T4"
+  }
+ },
+ "must": "crit = 1; melee = 1; crit damage = 1; flat = 3",
+ "sold_by": [
+  "flat"
+ ],
+ "approved": "Leo's own craft, described by him on 2026-12-30"
+}

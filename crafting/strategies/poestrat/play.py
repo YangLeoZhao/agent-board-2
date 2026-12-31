@@ -16,9 +16,18 @@ from .strategy import SIDES, StrategyError
 from .translate import Translator
 
 # What this version can play. In all of these the tier of a mod without a name changes nothing.
-ACTIONS = {"transmute", "augment", "regal", "exalt", "annul", "chaos", "fracture", "essence", "essence swap", "desecrate", "reveal"}
+ACTIONS = {"transmute", "augment", "regal", "exalt", "annul", "chaos", "fracture", "essence", "essence swap", "desecrate"}
 OMENS = {"Greater Exaltation", "Light", "Abyssal Echoes", *(f"{side} {kind}" for side in ("Sinistral", "Dextral")
          for kind in ("Exaltation", "Annulment", "Erasure", "Crystallisation", "Necromancy", "Coronation"))}
+
+
+def limit(name, currency):
+    """Why a strategy cannot use this currency yet, or nothing. `currency` is its row in the rules tables."""
+    if currency["action"] not in ACTIONS:
+        return f"strategies cannot use {name} yet"
+    if currency["action"] == "desecrate" and not name.startswith("Ancient "):
+        return "strategies can only use Ancient bones for now"
+    return ""
 
 
 @dataclass
@@ -64,16 +73,16 @@ class Player:
                 continue
             if row.use not in self.tables.currencies and row.use != "reveal":
                 raise StrategyError(f"{row.step}: no currency called {row.use!r}")
-            action = "reveal" if row.use == "reveal" else self.tables.currencies[row.use]["action"]
-            if action not in ACTIONS:
-                raise StrategyError(f"{row.step}: strategies cannot use {row.use} yet")
-            if action == "desecrate" and not row.use.startswith("Ancient "):
-                raise StrategyError(f"{row.step}: strategies can only use Ancient bones for now")
+            problem = "" if row.use == "reveal" else limit(row.use, self.tables.currencies[row.use])
+            if problem:
+                raise StrategyError(f"{row.step}: {problem}")
             for omen in row.omens:
                 if omen.removeprefix("Omen of ") not in OMENS:
                     raise StrategyError(f"{row.step}: strategies cannot use {omen} yet" if omen in self.tables.currencies else f"{row.step}: no omen called {omen!r}")
             if row.use != "reveal" and "Omen of Abyssal Echoes" in row.omens:
                 raise StrategyError(f"{row.step}: Omen of Abyssal Echoes belongs on the reveal")
+            if row.at_once < len(row.choose) and "Omen of Abyssal Echoes" not in row.omens:
+                raise StrategyError(f"{row.step}: a choice with reroll needs Omen of Abyssal Echoes")
 
     # ---- reading an item
     def tier(self, mod):
@@ -164,7 +173,8 @@ class Player:
                 def value(mod):  # the first choice that fits, then the better tier
                     best = max((worth[n] for n in self.names(mod) if n in worth), default=0)
                     return best * 100 - self.tier(mod) if best else 0
-                results = self.bench.reveal(item, value, reroll_below=1 if "Omen of Abyssal Echoes" in row.omens else None)
+                enough = (len(row.choose) - row.at_once) * 100 + 1  # the least a mod is worth that is taken at once
+                results = self.bench.reveal(item, value, reroll_below=enough if "Omen of Abyssal Echoes" in row.omens else None)
             else:
                 results = currencies.use(self.bench, item, row.use, row.omens)
         except CraftError as problem:
