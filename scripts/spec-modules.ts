@@ -7,7 +7,16 @@
 //   node scripts/spec-modules.ts < paths, each ended by a NUL
 //
 // prints one module to a line, sorted, or `all`; an error is one line on stderr and exit code 1.
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+//
+// And the modules whose conformance it runs (T408), each with a core/test/<module>.conformance.ts in
+// small letters: those whose code, conformance test or core/test config changed, or that a changed
+// file under spec/ has model-checked; every one for a change of what every such test uses, or of a
+// file under spec/ it cannot place. A change of how the graphs are made is left to CI.
+//
+//   node scripts/spec-modules.ts conformance < paths, each ended by a NUL
+//
+// prints one module to a line, sorted, as its spec names it.
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { blank } from "./configs.ts";
@@ -76,13 +85,55 @@ export function modulesToCheck(changed: readonly string[], root: string): string
   return [...chosen].filter((m) => configs.has(m)).sort();
 }
 
+const CODE = new RegExp(`^core/(${NAME})\\.ts$`);
+const CONFORMANCE = new RegExp(`^core/test/(${NAME})\\.conformance\\.ts$`);
+const CONF_CFG = new RegExp(`^core/test/(${NAME})(?:\\.cfg|\\.[^/]+\\.cfg)$`);
+// What every conformance test uses: a change of one asks for every module.
+const SHARED = new Set(["core/test/conform.ts", "core/test/graph.ts", "core/test/tla.ts", "vitest.conformance.config.ts"]);
+
+// The modules whose conformance to run for these changed paths under root, sorted, as their specs name them.
+export function modulesToConform(changed: readonly string[], root: string): string[] {
+  const wanted = new Set<string>();
+  let every = false;
+  const specs: string[] = [];
+  for (const p of changed) {
+    if (SHARED.has(p)) every = true;
+    else if (p.startsWith("spec/")) specs.push(p);
+    else {
+      const m = CODE.exec(p) ?? CONFORMANCE.exec(p) ?? CONF_CFG.exec(p);
+      if (m !== null) wanted.add(m[1]!.toLowerCase());
+    }
+  }
+  if (specs.length > 0) {
+    const checked = modulesToCheck(specs, root);
+    if (checked === "all") every = true;
+    else for (const m of checked) wanted.add(m.toLowerCase());
+  }
+  if (!every && wanted.size === 0) return [];
+  const testDir = join(root, "core", "test");
+  const tests = existsSync(testDir) ? readdirSync(testDir).map((f) => CONFORMANCE.exec(`core/test/${f}`)?.[1]).filter((m) => m !== undefined) : [];
+  const chosen = tests.filter((m) => every || wanted.has(m));
+  if (chosen.length === 0) return [];
+  const names = readdirSync(join(root, "spec")).filter((f) => SPEC.test(f)).map((f) => f.slice(0, -".tla".length));
+  return chosen
+    .map((m) => {
+      const name = names.find((n) => n.toLowerCase() === m);
+      if (name === undefined) throw new Error(`core/test/${m}.conformance.ts: no spec/*.tla of its module`);
+      return name;
+    })
+    .sort();
+}
+
 // Compared as real file URLs, so a path through a symbolic link or with a space still runs.
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
-    if (process.argv.length > 2) throw new Error("usage: node scripts/spec-modules.ts < paths, each ended by a NUL");
+    const conformance = process.argv.length === 3 && process.argv[2] === "conformance";
+    if (process.argv.length > 2 && !conformance) {
+      throw new Error("usage: node scripts/spec-modules.ts [conformance] < paths, each ended by a NUL");
+    }
     const paths = readFileSync(0, "utf8").split("\0");
     if (paths.pop() !== "") throw new Error("spec-modules.ts: a path not ended by a NUL");
-    const out = modulesToCheck(paths, process.cwd());
+    const out = conformance ? modulesToConform(paths, process.cwd()) : modulesToCheck(paths, process.cwd());
     process.stdout.write(out === "all" ? "all\n" : out.map((m) => `${m}\n`).join(""));
   } catch (e) {
     console.error((e instanceof Error ? e.message : String(e)).replace(/\s*\n\s*/g, " "));

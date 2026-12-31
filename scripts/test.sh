@@ -2,7 +2,7 @@
 # Runs the full test check, identical locally (`npm test`) and in CI (issue #218),
 # or `--changed [base]` for type check + vitest related on changed `.ts` files (#310) and, for any
 # other changed file, on the `.ts` files that name it and the tests beside it; first, a model check
-# of the specs it changed and those that use them (T407).
+# of the specs it changed and those that use them (T407), then the conformance of the modules it asks for (T408).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -99,6 +99,35 @@ check_specs() {
   scripts/tlc.sh ${modules[@]+"${modules[@]}"}
 }
 
+# Makes anew every graph of the modules whose conformance the paths given ask for (scripts/spec-modules.ts
+# conformance), then runs their conformance tests: after the model check and before any test (T408). A graph
+# that cannot be made or a failing test fails the command. With no such module, nothing.
+check_conformance() {
+  if [[ $# -eq 0 ]]; then
+    return 0
+  fi
+  local out m
+  local -a modules=() tests=()
+  out=$(printf '%s\0' "$@" | node scripts/spec-modules.ts conformance) || return
+  while IFS= read -r m; do
+    if [[ -n $m ]]; then
+      modules+=("$m")
+      tests+=("core/test/$(printf '%s' "$m" | tr '[:upper:]' '[:lower:]').conformance.ts")
+    fi
+  done <<<"$out"
+  if [[ ${#modules[@]} -eq 0 ]]; then
+    return 0
+  fi
+  local list
+  list=$(printf ', %s' "${modules[@]}")
+  echo "test.sh: conformance of ${list:2}; CI checks every module"
+  if [[ -z ${TLA2TOOLS-} && ! -f .tools/tla2tools.jar ]]; then
+    scripts/fetch-tlc.sh || return
+  fi
+  scripts/tlc-graphs.sh "${modules[@]}" || return
+  node_modules/.bin/vitest run -c vitest.conformance.config.ts "${tests[@]}" || return
+}
+
 run_changed() {
   if [[ $# -gt 1 ]]; then
     echo "usage: scripts/test.sh --changed [base]" >&2
@@ -154,6 +183,7 @@ run_changed() {
     fi
   done
   check_specs ${specs[@]+"${specs[@]}"} || return
+  check_conformance ${changed[@]+"${changed[@]}"} ${renamed_from[@]+"${renamed_from[@]}"} || return
 
   if [[ ${#changed[@]} -eq 0 ]]; then
     echo "test.sh: changed (0 files): nothing to run"
