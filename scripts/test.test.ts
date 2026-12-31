@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
 
@@ -201,7 +201,24 @@ function commitAll(repo: string, ...files: string[]): void {
   git(repo, "commit", "-q", "-m", "more files");
 }
 
-const NOT_RUN_HERE = "test.sh: tests under server/sim and scripts/e2e are not run here; CI runs them";
+/** The patterns of scripts/test.sh's slow tests, in its table's order. */
+const SLOW_PATTERNS = [
+  "server/sim/**",
+  "scripts/e2e/**",
+  "scripts/deploy/**",
+  "runner/devin.test.ts",
+  "runner/devin-time.test.ts",
+  "runner/job-time.test.ts",
+  "runner/runner.test.ts",
+  "scripts/old-tests.test.ts",
+  "scripts/test.test.ts",
+];
+const NOT_RUN_HERE = "test.sh: slow tests not run here, CI runs them: server/sim/**, scripts/e2e/**, scripts/deploy/**, runner/devin.test.ts, runner/devin-time.test.ts, runner/job-time.test.ts, runner/runner.test.ts, scripts/old-tests.test.ts, scripts/test.test.ts";
+
+/** The line that names the slow tests left to CI, without the patterns given. */
+function notRunHere(...own: string[]): string {
+  return `test.sh: slow tests not run here, CI runs them: ${SLOW_PATTERNS.filter((p) => !own.includes(p)).join(", ")}`;
+}
 
 function runTestSh(repo: string, args: string[], extraEnv: Record<string, string> = {}) {
   const marker = join(repo, "markers.log");
@@ -311,24 +328,30 @@ test("new", () => {
     expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
   });
 
-  test("a fallback with a file under server/sim or scripts/e2e runs everything (#407)", () => {
-    const cases: [string, (repo: string) => void][] = [
-      ["a new .json file under server/sim", (repo) => writeFileSync(join(repo, "server", "sim", "new.json"), "{}\n")],
-      ["a new .sh file under scripts/e2e", (repo) => writeFileSync(join(repo, "scripts", "e2e", "new.sh"), "#!/usr/bin/env bash\n")],
-      ["a simulation test moved out with git mv", (repo) => {
+  test("a fallback with a file under server/sim or scripts/e2e runs that directory's tests, not the other's (#407)", () => {
+    const cases: [string, string, (repo: string) => void][] = [
+      ["a new .json file under server/sim", "server/sim/**", (repo) => writeFileSync(join(repo, "server", "sim", "new.json"), "{}\n")],
+      ["a new .sh file under scripts/e2e", "scripts/e2e/**", (repo) => writeFileSync(join(repo, "scripts", "e2e", "new.sh"), "#!/usr/bin/env bash\n")],
+      ["a simulation test moved out with git mv", "server/sim/**", (repo) => {
         mkdirSync(join(repo, "src", "deep"), { recursive: true });
         git(repo, "mv", "server/sim/two.test.ts", "src/deep/two.test.ts");
       }],
     ];
-    for (const [name, change] of cases) {
+    for (const [name, own, change] of cases) {
       const repo = makeScratchRepo();
       change(repo);
       const r = runChanged(repo);
       expect(r.status, name).toBe(0);
-      expect(r.stdout, name).toContain("test.sh: full (1 files)");
-      expect(r.stdout, name).not.toContain(NOT_RUN_HERE);
-      for (const mark of ["full:aggregate", "sim:one", "sim:two", "e2e:e", "test:a"]) {
+      expect(r.stdout, name).toContain(`test.sh: reduced (1 files)\n`);
+      expect(r.stdout, name).toContain(`${notRunHere(own)}\n`);
+      const sim = own === "server/sim/**";
+      const ran = sim ? ["full:aggregate", "sim:one", "sim:two", "test:a"] : ["e2e:e", "test:a"];
+      const notRan = sim ? ["e2e:e"] : ["full:aggregate", "sim:one", "sim:two"];
+      for (const mark of ran) {
         expect(r.markers, `${name}: ${mark}`).toContain(mark);
+      }
+      for (const mark of notRan) {
+        expect(r.markers, `${name}: ${mark}`).not.toContain(mark);
       }
     }
   });
@@ -342,7 +365,7 @@ test("new", () => {
     expect(r.markers).not.toContain("full:text-budget");
     expect(r.markers).toContain("lima:lima:runner.test.ts");
     expect(r.markers).toContain("lima:lima:runner-lease.test.ts");
-    expect(r.stdout).toContain(NOT_RUN_HERE);
+    expect(r.stdout).toContain(notRunHere("runner/runner.test.ts"));
     expect(r.markers).not.toContain("sim:one");
   });
 
@@ -356,7 +379,7 @@ test("new", () => {
     expect(r.markers).toEqual(["test:a"]);
   });
 
-  test("a change outside together with an end-to-end file runs related as on main (#310)", () => {
+  test("a change outside together with an end-to-end file runs related with the end-to-end tests (#310)", () => {
     const repo = makeScratchRepo();
     for (const file of [join(repo, "src", "b.test.ts"), join(repo, "scripts", "e2e", "e.test.ts")]) {
       writeFileSync(file, readFileSync(file, "utf8") + "// edited\n");
@@ -364,7 +387,7 @@ test("new", () => {
     const r = runChanged(repo);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: related (2 files)");
-    expect(r.stdout).not.toContain(NOT_RUN_HERE);
+    expect(r.stdout).toContain(notRunHere("scripts/e2e/**"));
     expect([...r.markers].sort()).toEqual(["e2e:e", "test:b"]);
   });
 
@@ -374,19 +397,19 @@ test("new", () => {
     const r = runChanged(repo);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: related (1 files)");
-    expect(r.stdout).not.toContain(NOT_RUN_HERE);
-    expect([...r.markers].sort()).toEqual(["e2e:e", "sim:one", "sim:two", "test:h"]);
+    expect(r.stdout).toContain(notRunHere("server/sim/**"));
+    expect([...r.markers].sort()).toEqual(["sim:one", "sim:two", "test:h"]);
   });
 
-  test("a change outside together with a simulation file runs related as on main (#310)", () => {
+  test("a change outside together with a simulation file runs related with the simulation tests (#310)", () => {
     const repo = makeScratchRepo();
     writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
     writeFileSync(join(repo, "server", "sim", "two.test.ts"), readFileSync(join(repo, "server", "sim", "two.test.ts"), "utf8") + "// edited\n");
     const r = runChanged(repo);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: related (2 files)");
-    expect(r.stdout).not.toContain(NOT_RUN_HERE);
-    expect([...r.markers].sort()).toEqual(["e2e:e", "sim:one", "sim:two", "test:a"]);
+    expect(r.stdout).toContain(notRunHere("server/sim/**"));
+    expect([...r.markers].sort()).toEqual(["sim:one", "sim:two", "test:a"]);
   });
 
   test("a change only whole-system tests import runs them, not the full suite (#310)", () => {
@@ -395,7 +418,7 @@ test("new", () => {
     const r = runChanged(repo);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: related (1 files)");
-    expect(r.stdout).not.toContain(NOT_RUN_HERE);
+    expect(r.stdout).not.toContain("not run here");
     expect(r.markers).toEqual(["sim:one"]);
   });
 
@@ -696,6 +719,162 @@ exec "${realGit}" "$@"
     const r = runChanged(repo, [], { PATH: `${binDir}:${process.env.PATH ?? ""}` });
     expect(r.status).toBe(2);
     expect(r.markers).toEqual([]);
+  });
+});
+
+describe("scripts/test.sh --changed slow tests", () => {
+  /**
+   * A line of the slow tests: its pattern, its prefixes, the marks its tests leave in slowRepo, and its stand-in,
+   * the test that alone imports src/only-<n>.ts and leaves the first mark.
+   */
+  const SLOW: { pattern: string; prefixes: string[]; marks: [string, ...string[]]; file: string }[] = [
+    { pattern: "server/sim/**", prefixes: ["server/sim/"], marks: ["sim:one", "sim:two"], file: "server/sim/one.test.ts" },
+    { pattern: "scripts/e2e/**", prefixes: ["scripts/e2e/"], marks: ["e2e:e"], file: "scripts/e2e/e.test.ts" },
+    { pattern: "scripts/deploy/**", prefixes: ["scripts/deploy/"], marks: ["slow:deploy"], file: "scripts/deploy/d.test.ts" },
+    { pattern: "runner/devin.test.ts", prefixes: ["runner/devin", "runner/test/fake-devin"], marks: ["slow:devin"], file: "runner/devin.test.ts" },
+    { pattern: "runner/devin-time.test.ts", prefixes: ["runner/devin", "runner/test/fake-devin"], marks: ["slow:devin-time"], file: "runner/devin-time.test.ts" },
+    { pattern: "runner/job-time.test.ts", prefixes: ["runner/job"], marks: ["slow:job-time"], file: "runner/job-time.test.ts" },
+    { pattern: "runner/runner.test.ts", prefixes: ["runner/"], marks: ["lima::runner.test.ts"], file: "runner/runner.test.ts" },
+    { pattern: "scripts/old-tests.test.ts", prefixes: ["scripts/old-tests"], marks: ["slow:old-tests"], file: "scripts/old-tests.test.ts" },
+    { pattern: "scripts/test.test.ts", prefixes: ["scripts/test."], marks: ["slow:test"], file: "scripts/test.test.ts" },
+  ];
+  const PREFIXES = [...new Set(SLOW.flatMap((l) => l.prefixes))];
+  /** The tests that import src/a.ts and are not slow. */
+  const RELATED = ["test:a", "test:devin-main", "test:test-count", "lima::runner-lease.test.ts"];
+  /** Every test that is not slow. */
+  const NOT_SLOW = [
+    "test:a", "test:b", "test:h", "test:server", "test:scripts", "test:devin-main", "test:test-count",
+    "lima::runner-account.test.ts", "lima::runner-account-probe.test.ts", "lima::runner-lease.test.ts",
+  ];
+
+  /** The lines a path that starts with the prefix makes the change's own. */
+  const ownLines = (prefix: string) =>
+    SLOW.filter((l) => l.prefixes.includes(prefix) || (prefix.startsWith("runner/") && l.pattern === "runner/runner.test.ts"));
+  /** The marks left, sorted, but the guard's and those of the full check. */
+  const ran = (r: { markers: string[] }) => r.markers.filter((m) => !m.startsWith("lima:lima:") && !m.startsWith("full:")).sort();
+  const sorted = (marks: string[]) => [...marks].sort();
+  const use = (file: string, target: string, name: string, as: string) =>
+    `import { ${name} as ${as} } from "${relative(dirname(file), target)}";\nexport const ${as}Used = ${as};\n`;
+
+  /** The scratch repository with a stand-in for each slow line and two tests that are not slow, all importing src/a.ts. */
+  function slowRepo(): string {
+    const repo = makeScratchRepo();
+    SLOW.forEach((line, i) => {
+      writeFileSync(join(repo, "src", `only-${i + 1}.ts`), "export const o = 1;\n");
+      const only = use(line.file, `src/only-${i + 1}.ts`, "o", "only");
+      if (existsSync(join(repo, line.file))) appendFileSync(join(repo, line.file), only);
+      else addTest(repo, line.file, line.marks[0], only + use(line.file, "src/a.ts", "a", "aa"));
+    });
+    for (const [file, mark] of [["runner/devin-main.test.ts", "test:devin-main"], ["scripts/test-count.test.ts", "test:test-count"]] as const) {
+      addTest(repo, file, mark, use(file, "src/a.ts", "a", "aa"));
+    }
+    for (const file of ["runner/runner.test.ts", "runner/runner-lease.test.ts"]) {
+      appendFileSync(join(repo, file), use(file, "src/a.ts", "a", "aa"));
+    }
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "slow tests");
+    return repo;
+  }
+
+  function writeTs(repo: string, file: string): void {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), "export const x = 1;\n");
+  }
+
+  test("a change to what a slow test imports runs only the tests that are not slow, and names the nine", () => {
+    const repo = slowRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`test.sh: related (1 files)\n${NOT_RUN_HERE}\n`);
+    expect(ran(r)).toEqual(sorted(RELATED));
+
+    // A path that is a prefix with its last character replaced is not under it; runner/ takes those under it.
+    const near = PREFIXES.filter((p) => p !== "runner/").map((p) => `${p.slice(0, -1)}x.ts`);
+    expect(near).toContain("server/simx.ts");
+    expect(near).toContain("scripts/testx.ts");
+    for (const file of near) writeTs(repo, file);
+    const nearly = runChanged(repo);
+    expect(nearly.status).toBe(0);
+    expect(nearly.stdout).toContain(`test.sh: related (9 files)\n${notRunHere("runner/runner.test.ts")}\n`);
+    expect(ran(nearly)).toEqual(sorted([...RELATED, "lima::runner.test.ts"]));
+  });
+
+  test("a path under a prefix runs the tests of its lines, and names the rest", () => {
+    const repo = slowRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    for (const prefix of PREFIXES) {
+      const file = `${prefix}x.ts`;
+      writeTs(repo, file);
+      const own = ownLines(prefix);
+      const r = runChanged(repo);
+      expect(r.status, file).toBe(0);
+      expect(r.stdout, file).toContain(`test.sh: related (2 files)\n${notRunHere(...own.map((l) => l.pattern))}\n`);
+      expect(ran(r), file).toEqual(sorted([...RELATED, ...own.flatMap((l) => l.marks)]));
+      rmSync(join(repo, file));
+    }
+  });
+
+  test("the fallback runs the tests that are not slow, and those of the lines whose prefix a rename's old path has", () => {
+    const repo = slowRepo();
+    writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`test.sh: reduced (1 files)\n`);
+    expect(r.stdout).toContain(`${NOT_RUN_HERE}\n`);
+    expect(ran(r)).toEqual(sorted(NOT_SLOW));
+    expect(r.markers).not.toContain("full:aggregate");
+    git(repo, "checkout", "-q", "--", "data.json");
+
+    for (const prefix of PREFIXES) writeTs(repo, `${prefix}old.ts`);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "old files");
+    for (const prefix of PREFIXES) {
+      const file = `${prefix}old.ts`;
+      git(repo, "mv", file, "src/moved.ts");
+      const own = ownLines(prefix);
+      const moved = runChanged(repo);
+      expect(moved.status, file).toBe(0);
+      expect(moved.stdout, file).toContain(`test.sh: reduced (1 files)\n`);
+      expect(moved.stdout, file).toContain(`${notRunHere(...own.map((l) => l.pattern))}\n`);
+      expect(ran(moved), file).toEqual(sorted([...NOT_SLOW, ...own.flatMap((l) => l.marks)]));
+      expect(moved.markers.includes("full:aggregate"), file).toBe(prefix === "server/sim/");
+      git(repo, "reset", "-q", "--hard");
+    }
+  });
+
+  test("a change to scripts/test.sh falls back with its own test and no other slow one", () => {
+    const repo = slowRepo();
+    appendFileSync(join(repo, "scripts", "test.sh"), "# edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: reduced (1 files)\ntest.sh: scripts/test.sh: can change every test, falling back\n");
+    expect(r.stdout).toContain(`${notRunHere("scripts/test.test.ts")}\n`);
+    expect(ran(r)).toEqual(sorted([...NOT_SLOW, "slow:test"]));
+    expect(r.markers).not.toContain("full:aggregate");
+  });
+
+  test("a change only a slow test imports runs that test, and names none", () => {
+    const repo = slowRepo();
+    SLOW.forEach((line, i) => {
+      const file = `src/only-${i + 1}.ts`;
+      writeFileSync(join(repo, file), "export const o = 1; // edited\n");
+      const r = runChanged(repo);
+      expect(r.status, file).toBe(0);
+      expect(r.stdout, file).toContain("test.sh: related (1 files)\n");
+      expect(r.stdout, file).not.toContain("not run here");
+      expect(ran(r), file).toEqual([line.marks[0]]);
+      git(repo, "checkout", "-q", "--", file);
+    });
+  });
+
+  test("with no argument every test and the aggregate check run, and none is named", () => {
+    const repo = slowRepo();
+    const r = runAll(repo);
+    expect(r.status).toBe(0);
+    expect(ran(r)).toEqual(sorted([...NOT_SLOW, ...SLOW.flatMap((l) => l.marks)]));
+    expect(r.markers).toContain("full:aggregate");
+    expect(r.stdout).not.toContain("not run here");
   });
 });
 
@@ -1008,7 +1187,7 @@ describe("scripts/test.sh full check", () => {
     ]) {
       expect(r.markers, mark).toContain(mark);
     }
-    expect(r.stdout).not.toContain(NOT_RUN_HERE);
+    expect(r.stdout).not.toContain("not run here");
     expect(r.stdout).not.toContain("reduced");
   });
 
