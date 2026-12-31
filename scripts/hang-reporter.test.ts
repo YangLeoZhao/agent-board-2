@@ -10,7 +10,7 @@ const ROOT = resolve(new URL("..", import.meta.url).pathname);
 // scripts/vitest-tmp.sh in a scratch project of this repository's configuration, with one test file and
 // a limit of 3 s. A test there that must not be hurried, on a busy machine, has 300_000 of its own.
 // In CI vitest prints in colour, so the colour codes are taken out of what it prints.
-function run(tests: string, ci: boolean) {
+function run(tests: string, ci: boolean, grace = 60_000) {
   const repo = tempDir("hang-reporter-");
   mkdirSync(join(repo, "scripts"));
   symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
@@ -18,7 +18,7 @@ function run(tests: string, ci: boolean) {
     copyFileSync(join(ROOT, f), join(repo, f));
   }
   writeFileSync(join(repo, "a.test.ts"), tests);
-  const env: NodeJS.ProcessEnv = { ...process.env, HANG_GRACE_MS: "2000" };
+  const env: NodeJS.ProcessEnv = { ...process.env, HANG_GRACE_MS: String(grace) };
   delete env["GITHUB_STEP_SUMMARY"];
   delete env["SIM_SUMMARY_DIR"];
   if (ci) env["GITHUB_ACTIONS"] = "true";
@@ -52,10 +52,11 @@ test("hangs first", () => {
   onTestFinished(() => new Promise((done) => setTimeout(done, 60_000)));
   return new Promise(() => {});
 });
-`, true);
+`, true, 2_000);
     expect(r.status, r.out).toBe(1);
     expect(r.out).toContain(NAMED);
     expect(r.out).toContain(LEFT);
+    expect(r.out).not.toContain("Test Files");
   });
 
   test("a slow clean-up and a test.fails that hangs end nothing", () => {
