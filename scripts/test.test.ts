@@ -1321,9 +1321,15 @@ test("conform:${m}", () => {
     const repo = conformRepo(false);
     const ids = idsDir();
     edit(repo, "core/test/conform.ts");
-    const r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_GRAPHS: "1" });
+    // 1 second, or twice as many while Base's stand-in was stopped before its ids, or User's before its end.
+    let seconds = 1;
+    let r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_GRAPHS: "1" });
+    while (seconds < 32 && (readIds(ids).includes(0) || r.stdout.includes("conformance of Base, User\n"))) {
+      seconds *= 2;
+      r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_GRAPHS: String(seconds) });
+    }
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    const left = `${LEFT} 1 s of graphs each and 100000 s in all: conformance of Base\n`;
+    const left = `${LEFT} ${seconds} s of graphs each and 100000 s in all: conformance of Base\n`;
     expect(r.stdout).toContain(left);
     expect(r.stdout.indexOf(left)).toBeLessThan(r.stdout.indexOf("test.sh: reduced ("));
     expect(r.markers).toContain("conform:user");
@@ -1338,9 +1344,15 @@ test("conform:${m}", () => {
     const repo = conformRepo(false);
     const ids = idsDir();
     edit(repo, "core/test/conform.ts");
-    const r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_CONFORMANCE: "2" });
+    // 2 seconds, or twice as many while Base's stand-in was stopped before its ids.
+    let seconds = 2;
+    let r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_CONFORMANCE: "2" });
+    while (seconds < 32 && readIds(ids).includes(0)) {
+      seconds *= 2;
+      r = runConform(repo, { GRAPH_SLOW: "Base", GRAPH_IDS: ids, LIMIT_CONFORMANCE: String(seconds) });
+    }
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(r.stdout).toContain(`${LEFT} 100000 s of graphs each and 2 s in all: conformance of Base, User\n`);
+    expect(r.stdout).toContain(`${LEFT} 100000 s of graphs each and ${seconds} s in all: conformance of Base, User\n`);
     expect(r.stdout).not.toContain("stand-in tlc-graphs.sh: [User]");
     expect(r.markers.filter((m) => m.startsWith("conform:"))).toEqual([]);
     expect(r.markers).toContain("test:a");
@@ -1382,12 +1394,14 @@ test("conform:base", async () => {
     const repo = conformRepo(false);
     const log = join(tempDir("test-sh-limit-"), "limit.log");
     // A stand-in for scripts/limit.ts: it notes its seconds and the command, then runs the command with no limit.
+    // After the graphs' call it waits over a second, so what is left for the test is less than the whole.
     writeFileSync(
       join(repo, "scripts", "limit.ts"),
       `import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 const [seconds, command, ...args] = process.argv.slice(2);
 appendFileSync(process.env.LIMIT_LOG ?? "", seconds + " " + command + "\\n");
+if (command === "scripts/tlc-graphs.sh") spawnSync("sleep", ["1.1"]);
 process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
 `,
     );
@@ -1407,8 +1421,8 @@ process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
     expect(ownLimit("LIMIT_GRAPHS")).toBe(45);
     expect(graphs).toBe(ownLimit("LIMIT_GRAPHS"));
     expect(test).toBeGreaterThan(0);
-    expect(test).toBeLessThanOrEqual(ownLimit("LIMIT_CONFORMANCE"));
-    expect(limits({ LIMIT_GRAPHS: "50", LIMIT_CONFORMANCE: "20" })[0]).toBeLessThanOrEqual(20);
+    expect(test).toBeLessThan(ownLimit("LIMIT_CONFORMANCE"));
+    expect(limits({ LIMIT_GRAPHS: "500", LIMIT_CONFORMANCE: "200" })[0]).toBeLessThanOrEqual(200);
     expect(limits({ LIMIT_GRAPHS: "7" })[0]).toBe(7);
   });
 });
