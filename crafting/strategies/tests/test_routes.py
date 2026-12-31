@@ -59,7 +59,7 @@ class Refused(unittest.TestCase):
                 ("only when", {"change": {"Reveal": {"price": "3"}}}),
                 ("an added step needs", {"add": [{"step": "Lost", "use": "Exalted Orb"}]}),
                 ("cannot have cost", {"cost": 5}),
-                ("needs a reason", {"why": ""})]:
+                ("needs a reason", {"why": ""}), ("needs a reason", {"why": 123}), ("needs a reason", {"why": ["x"]})]:
             with self.subTest(says):
                 scored = R.score((FILE, {"name": "broken", "why": "test", **route}, DATES))
                 self.assertIsNone(scored.money)

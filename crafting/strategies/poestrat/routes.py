@@ -63,8 +63,8 @@ def apply(source, route):
     """The strategy with one route's changes. What does not exist cannot be changed."""
     if set(route) - KEYS:
         raise StrategyError(f"a route cannot have {', '.join(sorted(set(route) - KEYS))}")
-    if not route.get("why"):
-        raise StrategyError("a route needs a reason in 'why'")
+    if not isinstance(route.get("why"), str) or not route["why"].strip():
+        raise StrategyError("a route needs a reason in 'why', as text")
     source = copy.deepcopy(source)
 
     def find(step):
