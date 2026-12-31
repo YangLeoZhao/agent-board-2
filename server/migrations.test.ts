@@ -21,10 +21,13 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.ts";
 
-// The schemas as migrations 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V20_SCHEMA = SCHEMA.replace("  expects       TEXT NOT NULL DEFAULT '[]',\n", "");
+const V21_SCHEMA = SCHEMA
+  .replaceAll("'no-review', 'after', 'flaky-test')", "'no-review', 'after')")
+  .replace(/-- the failed CI readings of pull requests[^\n]*\nCREATE INDEX ci_failures ON [^\n]*\n/, "");
+const V20_SCHEMA = V21_SCHEMA.replace("  expects       TEXT NOT NULL DEFAULT '[]',\n", "");
 const V19_SCHEMA = V20_SCHEMA
   .replace("  after         TEXT NOT NULL DEFAULT '[]',\n  merged_over   TEXT,\n", "")
   .replaceAll("'no-review', 'after')", "'no-review')");
@@ -1080,8 +1083,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     const up = new World(db);
     up.clock.t = w.clock.now() + 60_000;
     await up.start(0);
-    expect(currentVersion(db)).toBe(21);
-    expect(LATEST_MIGRATION).toBe(21);
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
     verifySchema(db, SCHEMA);
     for (const t of TABLES) {
       expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "tickets" ? was[t]!.map((r) => ({ ...r, expects: "[]" })) : was[t]);
@@ -1100,5 +1102,48 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(up.ticket(idle).expects).toEqual(expects);
     expect(db.exec("SELECT expects FROM tickets WHERE id = ?", [idle])).toEqual([{ expects: JSON.stringify(expects) }]);
     await rebuilt();
+  });
+
+  test("migration 22 upgrades a v21 database: its rows stay as they are, faults.class takes flaky-test, and ci_failures serves the read of failed CI readings (T443)", async () => {
+    expect(V21_SCHEMA).not.toBe(SCHEMA);
+    expect(V21_SCHEMA).not.toMatch(/flaky-test|ci_failures/);
+    const db = memory();
+    await makeFactory(db, V21_SCHEMA, MIGRATIONS.filter((m) => m.version <= 21)).start();
+    expect(currentVersion(db)).toBe(21);
+    verifySchema(db, V21_SCHEMA);
+    const event = (ts: number, kind: string, payload: object, rejected: string | null = null) =>
+      db.exec("INSERT INTO events (ts, kind, actor, payload, rejected, config_hash) VALUES (?, ?, 'github', ?, ?, ?)", [ts, kind, JSON.stringify(payload), rejected, "a".repeat(64)]);
+    const seqs = (rows: { seq?: unknown }[]) => rows.map((r) => r.seq);
+    const last = () => db.exec("SELECT MAX(seq) AS seq FROM events")[0]!.seq;
+    event(1000, "PrObserved", { ticket: 1, ci: { state: "fail", failed_in: ["scripts/deploy/rollback.test.ts"] } });
+    const failed = last();
+    event(1100, "PrObserved", { ticket: 1, ci: { state: "pass" } });
+    event(1200, "PrObserved", { ticket: 2, ci: { state: "fail" } }, "invariant");
+    event(1300, "PrObserved", { ticket: 2, ci: { state: "fail" } });
+    const later = last();
+    event(1400, "MainObserved", { main_sha: "b".repeat(40), ci: "fail" });
+    db.exec("INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('stuck', 'T1', '{}', 1)");
+    const fault = "INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('flaky-test', 'scripts/deploy/rollback.test.ts', '{}', 1)";
+    expect(() => db.exec(fault)).toThrow(ConstraintError);
+    expect(() => db.exec("UPDATE faults SET class = 'flaky-test'")).toThrow(ConstraintError);
+    const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
+    expect(was.events).toHaveLength(5);
+
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(22);
+    expect(LATEST_MIGRATION).toBe(22);
+    verifySchema(db, SCHEMA);
+    for (const t of TABLES) expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(was[t]);
+    expect(() => db.exec(fault)).not.toThrow();
+    expect(() => db.exec("UPDATE faults SET class = 'bogus'")).toThrow(ConstraintError);
+
+    const read = "SELECT seq FROM events WHERE kind = 'PrObserved' AND rejected IS NULL AND json_extract(payload, '$.ci.state') = 'fail' AND ts >= ? ORDER BY ts, seq";
+    expect(db.exec(`EXPLAIN QUERY PLAN ${read}`, [0]).map((r) => r.detail)).toEqual(["SEARCH events USING INDEX ci_failures (ts>?)"]);
+    expect(db.exec("SELECT SUM(ncell) AS n FROM dbstat WHERE name = 'ci_failures'")).toEqual([{ n: 2 }]);
+    expect(seqs(db.exec(read, [0]))).toEqual([failed, later]);
+    expect(seqs(db.exec(read, [1300]))).toEqual([later]);
+    event(1500, "PrObserved", { ticket: 3, ci: { state: "fail" } });
+    const third = last();
+    expect(seqs(db.exec(read, [0]))).toEqual([failed, later, third]);
   });
 });
