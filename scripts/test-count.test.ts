@@ -44,6 +44,7 @@ describe("scripts/test-count.ts", () => {
     mkdirSync(join(repo, "scripts"));
     symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
     copyFileSync(join(ROOT, "scripts/vitest-tmp.sh"), join(repo, "scripts/vitest-tmp.sh"));
+    copyFileSync(join(ROOT, "scripts/hang-reporter.ts"), join(repo, "scripts/hang-reporter.ts"));
     writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "scratch", private: true, type: "module" }) + "\n");
     writeFileSync(
       join(repo, "one.test.ts"),

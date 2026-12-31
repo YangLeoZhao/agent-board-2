@@ -27,6 +27,7 @@ function makeScratchRepo(): string {
   symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
   copyFileSync(join(ROOT, "scripts", "test.sh"), join(repo, "scripts", "test.sh"));
   copyFileSync(join(ROOT, "scripts", "vitest-tmp.sh"), join(repo, "scripts", "vitest-tmp.sh"));
+  copyFileSync(join(ROOT, "scripts", "hang-reporter.ts"), join(repo, "scripts", "hang-reporter.ts"));
   chmodSync(join(repo, "scripts", "test.sh"), 0o755);
   chmodSync(join(repo, "scripts", "vitest-tmp.sh"), 0o755);
 
