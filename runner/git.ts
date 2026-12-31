@@ -289,6 +289,10 @@ export async function readScrubbedTail(
               break;
             }
           }
+          // Not inside an escape or sequence a token may follow (`\n`, `%20`, a colour): before it.
+          const back = Math.max(0, cut - 32);
+          const escape = /[\x1b\\%][^\s]{0,31}$/.exec(pending.slice(back, cut));
+          if (escape !== null) cut = back + escape.index;
           pushTail(scrubSecrets(pending.slice(0, cut), opts.secrets));
           pending = pending.slice(cut);
         }
