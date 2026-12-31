@@ -24,6 +24,9 @@ slow_tests=(
   'scripts/test.test.ts scripts/test.'
 )
 not_run_here=""
+# The model check's limits, in seconds, for each config and in all (T434); TLC_LIMITS in scripts/tlc.sh.
+limit_config=${LIMIT_CONFIG:-45}
+limit_model_check=${LIMIT_MODEL_CHECK:-240}
 sim_dir=""
 list_dir=""
 cleanup() {
@@ -88,7 +91,8 @@ add_related() {
 
 # Model-checks, before any test, the modules whose files under spec/ are the paths given and those that
 # use them (scripts/spec-modules.ts), or every config when it cannot tell; with no path, nothing (T407).
-# A failing check or a module that no config checks fails the command with its own output.
+# A failing check or a module that no config checks fails the command with its own output. A config not
+# ended within the limits is left to CI (T434).
 check_specs() {
   if [[ $# -eq 0 ]]; then
     return 0
@@ -116,7 +120,7 @@ check_specs() {
   if [[ -z ${TLA2TOOLS-} && ! -f .tools/tla2tools.jar ]]; then
     scripts/fetch-tlc.sh || return
   fi
-  scripts/tlc.sh ${modules[@]+"${modules[@]}"}
+  TLC_LIMITS="$limit_config $limit_model_check" scripts/tlc.sh ${modules[@]+"${modules[@]}"}
 }
 
 # Makes anew every graph of the modules whose conformance the paths given ask for (scripts/spec-modules.ts

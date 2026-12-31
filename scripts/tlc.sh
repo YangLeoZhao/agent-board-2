@@ -11,6 +11,9 @@
 # With names (scripts/tlc.sh Order Queue.nofront), only the configs named run: a name N runs
 # spec/N.cfg and every spec/N.*.cfg. A name with no config, with characters other than letters,
 # digits, '.', '-' and '_', or given in a keyed run, checks nothing and exits 2. CI gives none.
+# With TLC_LIMITS='<each> <all>' (T434), whole seconds, the negative controls run first, each check under
+# scripts/limit.ts for <each> seconds and not past <all> after the start; a config stopped or not started
+# is not judged and is named as left to CI. In a keyed run, or malformed, it checks nothing and exits 2.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 named() {
@@ -20,6 +23,18 @@ named() {
 }
 if [[ $# -gt 0 && -n ${KEYED_FILES:-} ]]; then
   echo "tlc.sh: a keyed run checks every config; no names" >&2; exit 2
+fi
+each=''
+all=''
+if [[ -n ${TLC_LIMITS:-} ]]; then
+  if [[ -n ${KEYED_FILES:-} ]]; then
+    echo "tlc.sh: a keyed run checks every config; no TLC_LIMITS" >&2; exit 2
+  fi
+  if ! [[ $TLC_LIMITS =~ ^([1-9][0-9]*)\ ([1-9][0-9]*)$ ]]; then
+    echo "tlc.sh: TLC_LIMITS is not '<each> <all>', whole seconds: '$TLC_LIMITS'" >&2; exit 2
+  fi
+  each=${BASH_REMATCH[1]}
+  all=${BASH_REMATCH[2]}
 fi
 for want in "$@"; do
   [[ $want =~ ^[A-Za-z0-9._-]+$ ]] || { echo "tlc.sh: not a config name: '$want'" >&2; exit 2; }
@@ -35,19 +50,36 @@ gha=${GITHUB_ACTIONS:-false}
 mkdir -p .tlc
 fail=0
 ran=()
+left=()
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 printf '| config | expect | result |\n|---|---|---|\n' >> "$summary"
-for cfg in spec/*.cfg; do
+cfgs=(spec/*.cfg)
+if [[ -n $each ]]; then
+  first=() last=()
+  for cfg in "${cfgs[@]}"; do
+    if [[ -e $cfg && $(sed -n '1s/^\\\* expect: //p' "$cfg") != pass ]]; then first+=("$cfg"); else last+=("$cfg"); fi
+  done
+  cfgs=(${first[@]+"${first[@]}"} ${last[@]+"${last[@]}"})
+fi
+for cfg in "${cfgs[@]}"; do
   [[ -e $cfg ]] || continue
   name=$(basename "$cfg" .cfg)
   [[ $# -eq 0 ]] || named "$@" || continue
   module=${name%%.*}
   expect=$(sed -n '1s/^\\\* expect: //p' "$cfg")
   log=.tlc/$name.log
+  limit=()
+  if [[ -n $each ]]; then
+    room=$((all - SECONDS))
+    [[ $room -lt $each ]] || room=$each
+    if [[ $room -le 0 ]]; then left+=("$name"); continue; fi
+    limit=(node scripts/limit.ts "$room")
+  fi
   start=$SECONDS
-  java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -cleanup -lncheck final \
+  ${limit[@]+"${limit[@]}"} java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -cleanup -lncheck final \
     -metadir ".tlc/$name.states" -config "$cfg" "spec/$module.tla" > "$log" 2>&1
   code=$?
+  if [[ -n $each && $code -eq 124 ]]; then rm -rf ".tlc/$name.states"; left+=("$name"); continue; fi
   states=$(grep -oE '[0-9,]+ distinct states found' "$log" | tail -n 1)
   case $expect in
     pass) [[ $code -eq 0 ]] && grep -q 'No error has been found' "$log" ;;
@@ -78,7 +110,11 @@ for cfg in spec/*.cfg; do
   echo "| $name | $expect | $([[ $ok -eq 0 ]] && echo ok || echo FAIL): exit $code, ${states:-no state count} |" >> "$summary"
   ran+=("$cfg")
 done
-if [[ ${#ran[@]} -eq 0 ]]; then
+if [[ ${#left[@]} -gt 0 ]]; then
+  list=$(printf ', %s' "${left[@]}")
+  echo "tlc.sh: left to CI, not ended within $each s each and $all s in all: ${list:2}"
+fi
+if [[ ${#ran[@]} -eq 0 && ${#left[@]} -eq 0 ]]; then
   echo "FAIL no spec/*.cfg ran"
   [[ $gha == true ]] && echo "::error title=model-check::no spec/*.cfg ran"
   fail=1

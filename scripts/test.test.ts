@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
 
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
@@ -32,10 +32,11 @@ function makeScratchRepo(): string {
   chmodSync(join(repo, "scripts", "vitest-tmp.sh"), 0o755);
   copyFileSync(join(ROOT, "scripts", "configs.ts"), join(repo, "scripts", "configs.ts"));
   copyFileSync(join(ROOT, "scripts", "spec-modules.ts"), join(repo, "scripts", "spec-modules.ts"));
-  // Stand-ins for the model checker and its download: each says what it was asked for. TLC_FAIL fails the check.
+  // Stand-ins for the model checker and its download: each says what it was asked for, the model checker its
+  // TLC_LIMITS on stderr. TLC_FAIL fails the check.
   writeFileSync(
     join(repo, "scripts", "tlc.sh"),
-    `#!/usr/bin/env bash\nprintf 'stand-in tlc.sh: [%s]\\n' "$*"\nif [[ -n \${TLC_FAIL-} ]]; then echo "FAIL \${1-all}: expect 'pass', exit 12"; exit 1; fi\n`,
+    `#!/usr/bin/env bash\nprintf 'stand-in tlc.sh: [%s]\\n' "$*"\nprintf 'stand-in tlc.sh: TLC_LIMITS [%s]\\n' "\${TLC_LIMITS-}" >&2\nif [[ -n \${TLC_FAIL-} ]]; then echo "FAIL \${1-all}: expect 'pass', exit 12"; exit 1; fi\n`,
     { mode: 0o755 },
   );
   writeFileSync(join(repo, "scripts", "fetch-tlc.sh"), `#!/usr/bin/env bash\necho "stand-in fetch-tlc.sh"\n`, { mode: 0o755 });
@@ -220,13 +221,17 @@ function notRunHere(...own: string[]): string {
   return `test.sh: slow tests not run here, CI runs them: ${SLOW_PATTERNS.filter((p) => !own.includes(p)).join(", ")}`;
 }
 
-function runTestSh(repo: string, args: string[], extraEnv: Record<string, string> = {}) {
+/** scripts/test.sh in the scratch repository, with model-check limits no check reaches unless `extraEnv`
+ * says otherwise; a variable given as undefined is unset. */
+function runTestSh(repo: string, args: string[], extraEnv: Record<string, string | undefined> = {}) {
   const marker = join(repo, "markers.log");
   if (existsSync(marker)) rmSync(marker);
+  const env: NodeJS.ProcessEnv = { ...GIT_ENV, MARKER_FILE: marker, LIMIT_CONFIG: "100000", LIMIT_MODEL_CHECK: "100000", ...extraEnv };
+  for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
   const res = spawnSync("bash", ["scripts/test.sh", ...args], {
     cwd: repo,
     encoding: "utf8",
-    env: { ...GIT_ENV, MARKER_FILE: marker, ...extraEnv },
+    env,
   });
   const markers = existsSync(marker)
     ? readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)
@@ -234,7 +239,7 @@ function runTestSh(repo: string, args: string[], extraEnv: Record<string, string
   return { ...res, markers };
 }
 
-function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
+function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, string | undefined> = {}) {
   return runTestSh(repo, ["--changed", ...args], extraEnv);
 }
 
@@ -909,7 +914,7 @@ describe("scripts/test.sh --changed model check", () => {
     writeFileSync(join(repo, file), readFileSync(join(repo, file), "utf8") + "\\* edited\n");
   }
 
-  function runSpecs(repo: string, args: string[] = [], env: Record<string, string> = {}) {
+  function runSpecs(repo: string, args: string[] = [], env: Record<string, string | undefined> = {}) {
     return runChanged(repo, args, { TLA2TOOLS: "/jar/tla2tools.jar", TLC_FAIL: "", ...env });
   }
 
@@ -1022,6 +1027,65 @@ describe("scripts/test.sh --changed model check", () => {
     git(repo, "commit", "-q", "-m", "a jar");
     git(repo, "stash", "pop", "-q");
     expectChecked(runSpecs(repo, [], { TLA2TOOLS: "" }), ONLY_BASE, "Base User", ".tools/tla2tools.jar");
+  });
+
+  // T434: a build's model check stops a config that has not ended in time and leaves it to CI.
+  test("the model check gets its limits from LIMIT_CONFIG and LIMIT_MODEL_CHECK, or scripts/test.sh's own", () => {
+    const repo = specRepo();
+    edit(repo, "spec/Base.tla");
+    const own = runSpecs(repo, [], { LIMIT_CONFIG: undefined, LIMIT_MODEL_CHECK: undefined });
+    expect(own.stderr).toContain("stand-in tlc.sh: TLC_LIMITS [45 240]\n");
+    const given = runSpecs(repo, [], { LIMIT_CONFIG: "7", LIMIT_MODEL_CHECK: "11" });
+    expect(given.stderr).toContain("stand-in tlc.sh: TLC_LIMITS [7 11]\n");
+  });
+
+  test("a config not ended within LIMIT_CONFIG is stopped and left to CI, and the tests run after it", async () => {
+    const repo = specRepo(false);
+    copyFileSync(join(ROOT, "scripts", "tlc.sh"), join(repo, "scripts", "tlc.sh"));
+    copyFileSync(join(ROOT, "scripts", "limit.ts"), join(repo, "scripts", "limit.ts"));
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "the model check and its limit");
+    // A stand-in java: for spec/Base.cfg it writes its id and a child's and waits two minutes, else finds no error.
+    const ids = tempDir("test-sh-java-");
+    mkdirSync(join(ids, "bin"));
+    writeFileSync(
+      join(ids, "bin", "java"),
+      [
+        "#!/usr/bin/env bash",
+        "cfg=",
+        'while [[ $# -gt 1 ]]; do [[ $1 == -config ]] && cfg=$2; shift; done',
+        "if [[ $cfg == spec/Base.cfg ]]; then",
+        "  sleep 120 >/dev/null 2>&1 &",
+        "  c=$!",
+        `  echo $c > '${ids}/child.tmp' && mv '${ids}/child.tmp' '${ids}/child'`,
+        `  echo $$ > '${ids}/pid.tmp' && mv '${ids}/pid.tmp' '${ids}/pid'`,
+        "  wait $c",
+        "fi",
+        "echo 'Model checking completed. No error has been found.'",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    edit(repo, "spec/Base.tla");
+    const r = runSpecs(repo, [], { LIMIT_CONFIG: "1", PATH: `${join(ids, "bin")}:${process.env.PATH ?? ""}` });
+    const pids = ["pid", "child"].map((f) => (existsSync(join(ids, f)) ? Number(readFileSync(join(ids, f), "utf8")) : 0));
+    onTestFinished(() => {
+      for (const pid of pids) if (pid > 0) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^ok {3}User: /m);
+    expect(r.stdout).not.toMatch(/^(ok|FAIL) +Base: /m);
+    const line = "tlc.sh: left to CI, not ended within 1 s each and 100000 s in all: Base\n";
+    expect(r.stdout).toContain(line);
+    expect(r.stdout.indexOf(line)).toBeLessThan(r.stdout.indexOf("test.sh: reduced ("));
+    expect(r.markers).toContain("test:a");
+    for (const pid of pids) {
+      expect(pid).toBeGreaterThan(0);
+      await vi.waitFor(() => {
+        const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+        if (stat !== "" && !stat.startsWith("Z")) throw new Error(`${pid} is still running: ${stat}`);
+      }, { timeout: 30_000, interval: 100 });
+    }
   });
 });
 
