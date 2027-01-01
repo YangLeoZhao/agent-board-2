@@ -1,6 +1,16 @@
 import { describe, expect, test } from "vitest";
 import { classifyUpstream, type UpstreamJob } from "../../scripts/ci-aggregate.ts";
-import { CHECK_NAME, evaluateCi, isUnclosed, SOURCE_FILE, UNCLOSED_MS, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
+import {
+  CHECK_NAME,
+  evaluateCi,
+  isUnclosed,
+  SOURCE_FILE,
+  stillRunning,
+  UNCLOSED_MS,
+  type GitHubCheckRun,
+  type GitHubCommitStatus,
+  type GitHubWorkflowRun,
+} from "./ci.ts";
 
 const run = (
   id: number,
@@ -218,6 +228,119 @@ describe("a check that ended and that GitHub never closed (#383)", () => {
     expect(rerun).toEqual({ sha: "s", state: "pending", runs: [3], failingSuites: [], failed: [], failedRuns: [] });
     // Beside a failed check, the unclosed one is still all CI waits for.
     expect(evaluateCi("s", ["test", "conformance"], [run(1, "test", "completed", "failure"), stuck(2)], [], at).unclosed).toEqual([2]);
+  });
+});
+
+describe("a cancelled check while its workflow still runs on the head (T446)", () => {
+  const A = 143469753423;
+  const B = 143469755264;
+  const CI = 442619677;
+  const OLD = 466599094;
+  const required = ["model-check", "conformance", "test"];
+  const first = (): GitHubCheckRun[] => [
+    run(164241046560, "model-check", "completed", "cancelled", A),
+    run(164241046599, "conformance", "completed", "cancelled", A),
+    run(164241056290, "test", "completed", "cancelled", A),
+    run(164241058373, "model-check", "completed", "success", B),
+    run(164241058703, "conformance", "completed", "success", B),
+    run(164241058527, "test-shard (1)", "in_progress", null, B),
+  ];
+  const firstRuns = [164241056290, 164241058373, 164241058703];
+  const wr = (id: number, over: Partial<GitHubWorkflowRun>): GitHubWorkflowRun => ({ id, ...over });
+  const runA = (status: string | null = "completed") => wr(1, { workflow_id: CI, check_suite_id: A, status });
+  const runB = (status: string | null = "completed") => wr(2, { workflow_id: CI, check_suite_id: B, status });
+  const oldTests = (status = "completed", id = 3) => wr(id, { workflow_id: OLD, check_suite_id: 9000 + id, status });
+
+  test("cancelled checks alone name their check suites", () => {
+    expect(evaluateCi("s", required, first())).toEqual({
+      sha: "s", state: "error", runs: firstRuns, failingSuites: [], failed: [], failedRuns: [], cancelled: [A],
+    });
+    expect(evaluateCi("s", required, first().slice(0, 3))).toMatchObject({ state: "error", cancelled: [A] });
+    const both = evaluateCi("s", required, [
+      run(164241058373, "model-check", "completed", "cancelled", B),
+      run(164241046599, "conformance", "completed", "cancelled", A),
+      run(164241056290, "test", "completed", "cancelled", A),
+    ]);
+    expect(both).toMatchObject({ state: "error", cancelled: [A, B] });
+  });
+
+  test("no suite is named for another cause or another state", () => {
+    for (const conclusion of ["timed_out", "stale", "something_new"]) {
+      const res = evaluateCi("s", required, [...first(), run(164241100000, "conformance", "completed", conclusion, B)]);
+      expect(res.state, conclusion).toBe("error");
+      expect(res, conclusion).not.toHaveProperty("cancelled");
+    }
+    const withStatus = evaluateCi("s", required, first(), [
+      { ...status(7, "conformance", "error"), updated_at: "2026-12-31T21:40:00Z" },
+    ]);
+    expect(withStatus.state).toBe("error");
+    expect(withStatus).not.toHaveProperty("cancelled");
+    for (const name of ["test", "conformance"]) {
+      const res = evaluateCi("s", required, [
+        ...first(),
+        { ...run(164241100000, name, "completed", "cancelled"), check_suite: null },
+      ]);
+      expect(res.state, name).toBe("error");
+      expect(res, name).not.toHaveProperty("cancelled");
+    }
+    const failed = evaluateCi("s", required, [...first(), run(164241100000, "conformance", "completed", "failure", B)]);
+    expect(failed.state).toBe("fail");
+    const inProgress = evaluateCi("s", required, [...first(), run(164241100000, "conformance", "in_progress", null, B)]);
+    expect(inProgress.state).toBe("pending");
+    const missing = evaluateCi("s", [...required, "lint"], first());
+    expect(missing.state).toBe("pending");
+    const passed = evaluateCi("s", required, [...first(), run(164244903252, "test", "completed", "success", B)]);
+    expect(passed).toEqual({
+      sha: "s", state: "pass", runs: [164241058373, 164241058703, 164244903252], failingSuites: [], failed: [], failedRuns: [],
+    });
+    for (const res of [failed, inProgress, missing, passed]) expect(res).not.toHaveProperty("cancelled");
+  });
+
+  test("the newest run of a name goes by id, not by time", () => {
+    const at = (t: string) => `2026-12-31T${t}Z`;
+    const others = [
+      run(164241058373, "model-check", "completed", "success", B),
+      run(164244903252, "test", "completed", "success", B),
+    ];
+    const cancelledA = { ...run(164241262455, "conformance", "completed", "cancelled", A), started_at: at("21:29:43"), completed_at: at("21:29:50") };
+    const passedB = { ...run(164241375805, "conformance", "completed", "success", B), started_at: at("21:29:12"), completed_at: at("21:29:18") };
+    expect(evaluateCi("s", required, [...others, cancelledA, passedB]).state).toBe("pass");
+    expect(evaluateCi("s", required, [...others, passedB, cancelledA]).state).toBe("pass");
+
+    const olderPass = { ...run(164241262455, "conformance", "completed", "success", B), started_at: at("21:29:43"), completed_at: at("21:29:50") };
+    const newer = (status: string, conclusion: string | null) => ({
+      ...run(164241375805, "conformance", status, conclusion, A), started_at: at("21:29:12"), completed_at: at("21:29:18"),
+    });
+    for (const order of [[olderPass, newer("completed", "cancelled")], [newer("completed", "cancelled"), olderPass]]) {
+      expect(evaluateCi("s", required, [...others, ...order])).toMatchObject({ state: "error", cancelled: [A] });
+    }
+    expect(evaluateCi("s", required, [...others, olderPass, newer("completed", "failure")]).state).toBe("fail");
+    expect(evaluateCi("s", required, [...others, olderPass, { ...newer("in_progress", null), completed_at: null }]).state).toBe("pending");
+  });
+
+  test("a workflow still runs while a run of it is not completed", () => {
+    expect(stillRunning([A], [oldTests(), runA(), runB("in_progress"), oldTests("completed", 4)])).toBe(true);
+    for (const status of ["queued", "pending", "waiting", "requested"]) {
+      expect(stillRunning([A], [runA(), runB(status), oldTests()]), `B ${status}`).toBe(true);
+      expect(stillRunning([A], [runA(status), runB(), oldTests()]), `A ${status}`).toBe(true);
+    }
+  });
+
+  test("it does not when nothing ties the suite to a run that goes on", () => {
+    expect(stillRunning([A], [runA(), runB()])).toBe(false);
+    expect(stillRunning([A], [runA(), runB(), oldTests("in_progress")])).toBe(false);
+    expect(stillRunning([A], [runB("in_progress")])).toBe(false);
+    expect(stillRunning([], [runA("in_progress"), runB("in_progress")])).toBe(false);
+    expect(stillRunning([A], [wr(1, { check_suite_id: A, status: "completed" }), runB("in_progress")])).toBe(false);
+    expect(stillRunning([A], [runA(), wr(2, { check_suite_id: B, status: "in_progress" })])).toBe(false);
+    expect(stillRunning([A], [runA(), runB(null)])).toBe(false);
+    expect(stillRunning([A], [runA(), wr(2, { workflow_id: CI, check_suite_id: B })])).toBe(false);
+
+    const C = 143469760000;
+    const oldC = (status: string) => wr(5, { workflow_id: OLD, check_suite_id: C, status });
+    expect(stillRunning([A, C], [runA(), runB("in_progress"), oldC("completed")])).toBe(false);
+    expect(stillRunning([A, C], [runA(), runB(), oldC("in_progress")])).toBe(false);
+    expect(stillRunning([A, C], [runA(), runB("in_progress"), oldC("queued")])).toBe(true);
   });
 });
 

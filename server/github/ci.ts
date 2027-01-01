@@ -42,6 +42,24 @@ export interface CiEvaluation {
   readonly failingSuites: number[];
   // Unclosed required check runs, only when every other required check is completed; absent when there is none.
   readonly unclosed?: number[];
+  // Check suites of the cancelled required check runs, only when the reading is `error` for them alone.
+  readonly cancelled?: number[];
+}
+
+export interface GitHubWorkflowRun {
+  readonly id: number;
+  readonly workflow_id?: number | null;
+  readonly check_suite_id?: number | null;
+  readonly status?: string | null;
+}
+
+// A cancelled check run is no result while its workflow still runs on the head (T446). What is missing proves nothing.
+export function stillRunning(suites: readonly number[], runs: readonly GitHubWorkflowRun[]): boolean {
+  return suites.length > 0 && suites.every((suite) => {
+    const workflow = runs.find((r) => r.check_suite_id === suite)?.workflow_id;
+    return typeof workflow === "number" &&
+      runs.some((r) => r.workflow_id === workflow && typeof r.status === "string" && r.status !== "completed");
+  });
 }
 
 export const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
@@ -80,6 +98,7 @@ interface Entry {
   readonly ts: number;
   readonly suiteId: number | null;
   readonly unclosed: boolean;
+  readonly cancelled: boolean;
 }
 
 function parseTs(a?: string | null, b?: string | null): number {
@@ -127,6 +146,7 @@ export function evaluateCi(
         ts: parseTs(c.completed_at, c.started_at),
         suiteId: c.check_suite?.id ?? null,
         unclosed: isUnclosed(c, now),
+        cancelled: c.status === "completed" && c.conclusion === "cancelled",
         timedOut: c.status === "completed" && c.conclusion === "timed_out",
       });
     }
@@ -142,6 +162,7 @@ export function evaluateCi(
         ts: parseTs(s.updated_at, s.created_at),
         suiteId: null,
         unclosed: false,
+        cancelled: false,
       });
     }
   }
@@ -151,6 +172,8 @@ export function evaluateCi(
   const unclosed: number[] = [];
   let hasFail = false;
   let hasError = false;
+  let otherError = false;
+  const cancelled = new Set<number>();
   const runs: number[] = [];
   const failedRuns: number[] = [];
   const suites = new Set<number>();
@@ -181,7 +204,11 @@ export function evaluateCi(
       if (chosen === r) failedRuns.push(chosen.id);
       if (chosen.suiteId !== null) suites.add(chosen.suiteId);
       if (CHECK_NAME.test(name)) failedNames.add(name);
-    } else if (chosen.state === "error") hasError = true;
+    } else if (chosen.state === "error") {
+      hasError = true;
+      if (chosen.cancelled && chosen.suiteId !== null) cancelled.add(chosen.suiteId);
+      else otherError = true;
+    }
   }
 
   runs.sort((a, b) => a - b);
@@ -202,6 +229,9 @@ export function evaluateCi(
     }
   }
   const failed = state === "fail" ? [...failedNames].slice(0, FAILED_MAX) : [];
+  if (state === "error" && !otherError && cancelled.size > 0) {
+    return { sha, state, runs, failingSuites, failed, failedRuns, cancelled: [...cancelled].sort((a, b) => a - b) };
+  }
   if (waiting || unclosed.length === 0) return { sha, state, runs, failingSuites, failed, failedRuns };
   return { sha, state, runs, failingSuites, failed, failedRuns, unclosed: unclosed.sort((a, b) => a - b) };
 }

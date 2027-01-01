@@ -4,7 +4,15 @@
 
 import type { EventPayloads, Observation, Sha } from "../../core/types.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
-import { evaluateCi, FAILED_IN_MAX, SOURCE_FILE, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
+import {
+  evaluateCi,
+  FAILED_IN_MAX,
+  SOURCE_FILE,
+  stillRunning,
+  type GitHubCheckRun,
+  type GitHubCommitStatus,
+  type GitHubWorkflowRun,
+} from "./ci.ts";
 import {
   CODEOWNERS_PATHS,
   isOwnerLane,
@@ -178,6 +186,17 @@ export class GitHubObserver {
     });
   }
 
+  private async readWorkflowRuns(ref: Sha): Promise<GitHubWorkflowRun[]> {
+    const path = this.repoPath(`/actions/runs?head_sha=${encodeURIComponent(ref)}&per_page=100`);
+    return this.auth.paginate<GitHubWorkflowRun>(path, (body) => {
+      const page = body as { readonly workflow_runs?: unknown } | null;
+      if (!Array.isArray(page?.workflow_runs)) {
+        throw new GitHubApiError("GET", path, 200, "missing workflow_runs");
+      }
+      return page.workflow_runs as GitHubWorkflowRun[];
+    });
+  }
+
   private async readStatuses(ref: Sha): Promise<GitHubCommitStatus[]> {
     const path = this.repoPath(`/commits/${encodeURIComponent(ref)}/status`);
     const body = await this.auth.call<GitHubCombinedStatus>("GET", path);
@@ -293,6 +312,8 @@ export class GitHubObserver {
     ].sort();
     const owner_lane = unverified || isOwnerLane(codeowners, files);
     const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses, this.now());
+    const ciState =
+      ciEval.cancelled !== undefined && stillRunning(ciEval.cancelled, await this.readWorkflowRuns(head_sha)) ? "pending" : ciEval.state;
     // Reviews matter only on the owner lane, with a diff to bind an approval to (#212 S4).
     const reviews = owner_lane && diff_fp !== null ? await this.readReviews(pr_number) : [];
     const owners = ownerReviews(codeowners, files, reviews);
@@ -321,7 +342,7 @@ export class GitHubObserver {
       owner_review,
       ci: {
         sha: ciEval.sha,
-        state: ciEval.state,
+        state: ciState,
         runs: ciEval.runs,
         ...(ciEval.failed.length > 0 ? { failed: ciEval.failed } : {}),
         ...(failed_in.length > 0 ? { failed_in } : {}),
