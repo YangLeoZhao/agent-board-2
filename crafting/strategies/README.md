@@ -7,7 +7,8 @@ say yes to every click, and the calculator (`../calculator`) gives its odds. Sam
     python3 -m poestrat projectile-spirit-amulet
     python3 -m poestrat --base 8 --scrap 1       with today's price for the base and the scraps, in div
     python3 -m poestrat.routes                   several routes to the gloves, ranked by profit, half a minute
-    python3 -m unittest                          all checks, about six minutes
+    python3 -m poestrat.planner brief melee-crit-gloves     what an LLM needs to propose routes itself, see below
+    python3 -m unittest                          all checks, about seven minutes; test classes can run side by side
 
 Plain Python 3.9 or newer, nothing to install, no network. The design: https://claude.ai/artifact/8PiKXYr4fVQdUMgXtw5sEK
 
@@ -19,6 +20,9 @@ Plain Python 3.9 or newer, nothing to install, no network. The design: https://c
 | `data/STRATEGY/steps.csv` | only for a craft with steps no finish has; they come after the finish | when the craft changes |
 | `data/STRATEGY/mods.csv` | names for mods, with the worst tier that still counts: `top flat` is T2 or better | when the cut-offs change |
 | `data/STRATEGY/strategy.json` | item kind and level, the item to buy, the opening and the finish with what goes in their places, the mods that set the sale price | rarely |
+| `data/openings/NAME.md`, `data/finishes/NAME.md` | what the pattern does and what goes in each place, for the planner's brief | with the pattern |
+| `targets/NAME.json` | an item to plan: kind, level, must-have mods, who approved them | when the must-haves change |
+| `plans/TARGET/PLAN.json` | routes an LLM proposed, with their reasons, scores and refusals | never, a new plan is a new file |
 | `prices/STRATEGY/DATE.json` | base, scrap and sale prices, each with its source | every time they are looked up |
 | `../calculator/data/prices/DATE.json` | currency prices | every time they are looked up |
 
@@ -30,7 +34,8 @@ A strategy never holds a price or a chance; a test looks for them. A new price i
   `fractured`, `desecrated`, `crafted` or `unrevealed`. Compare with `=`, `<`, `>`, `<=`, `>=`. Also `rarity = magic`.
 - `use`: a currency, or `reveal` for the Well of Souls. `omens`: joined by `+`.
 - `choose`: only on a reveal, names from the best down: `top flat > good flat`. Within a name the better tier is taken.
-  With Omen of Abyssal Echoes, options that fit no name are rerolled once.
+  With Omen of Abyssal Echoes, options that fit no name are rerolled once. `top flat > reroll > good flat` also rerolls when only a good flat is
+  offered, and takes a good flat only from the new options. The reroll is a full fresh look: it can offer nothing again.
 - `end`: `done` is a finished item, `scrap` is sold for scraps and a new base is bought. A row can click once more and then end.
 
 ## Openings and finishes
@@ -72,6 +77,22 @@ A route is a stored strategy with changes. `routes/NAME.json` holds the strategy
 - No winner when nothing makes a profit, or when some result has no sale price.
 - "Best" means best of the routes tried. The design: https://claude.ai/artifact/HHFtRff36Hcrri6nTCQnpN
 
+## Letting an LLM propose the routes
+
+The code never calls an LLM. A Claude that sees nothing but the brief writes the answer to a file:
+
+    python3 -m poestrat.planner brief TARGET                       hand this to a fresh Claude
+    python3 -m poestrat.planner score TARGET PLAN ROUTES.json      score its answer, up to 8 routes; hand it the result
+    python3 -m poestrat.planner score TARGET PLAN ROUTES2.json     the second and last round
+    python3 -m poestrat.planner again TARGET PLAN                  the same routes at the newest prices, no LLM
+
+- A route holds `name`, `why`, `start`, `names`, `opening` and `finish`, and nothing else. `names` are its own cut-offs. It cannot write steps, change
+  the target's mods or state a price.
+- The first round must try more than one base when more than one has a price.
+- Both rounds use the prices of the first. The plan keeps every route, refused ones with the reason.
+- A target needs `approved` filled in, or nothing is planned or priced.
+- The price file is `prices/TARGET/DATE.json`; `mod` under `base` says which must-have mod that base has.
+
 ## Rules for the code
 
 1. A click the rules checker does not say yes to stops the run. "Unsure" stops it too.
@@ -84,15 +105,17 @@ A route is a stored strategy with changes. `routes/NAME.json` holds the strategy
 
 - The calculator's own glove plan, which is code and was compared with Craft of Exile, written as a table: same clicks, uses and results to 6 decimals.
 - Leo's gloves against the design trial, separate code: 233 div cost, 387 sale, 154 profit at the same prices.
-- 11 wrong tables are refused for the right reason, and 17 that cannot be read.
+- 12 wrong tables are refused for the right reason, and 21 that cannot be read.
 - Splitting the steps into openings and finishes left every row of both crafts and all 11 glove routes the same.
 - The 11 glove routes against the design trial, separate code: same cost, sale, profit and order at two dates' prices.
+- The Abyssal Echoes reroll against the three options counted by hand, and three planned routes against the trials' separate code.
+- A fresh Claude with only the brief, 2026-12-31: 16 routes, none refused, and in its second round it found the route that rerolls below T2 (76.9 profit).
 - The amulet has no second source. Its bases, reveals and Chaos count agree with a calculation by hand, and every click passes the rules checker.
 
 ## What it does not do yet
 
 - Work out the best cut-offs for today's prices. They are what `mods.csv` and the steps say, or a route's changes.
-- Think of routes. They are written by hand, and a price change plays them all again.
+- Plan an item whose mods fit no opening and finish; it needs a new pattern first.
 - The spread of costs: it gives the average per glove, not the chance that one glove loses money.
 - Whittling, Vaal Orbs, catalysts, sockets, runes, other bones than Ancient, lord omens, homogenising omens and Putrefaction inside a strategy.
 - Sockets: the gloves need two on the base, and no step here touches them, so nothing checks them.

@@ -19,6 +19,7 @@ leo-sockets,,Leo,2026-12-30,"One socket on a wand, two on a staff"
 leo-vaal,,Leo,2026-12-30,A Vaal Orb adds the socket about a quarter of the time: an estimate
 leo-essence-level,,Leo,2026-12-30,"An essence can't go on an item below its mod's level: Leo's belief, no page found"
 leo-unrevealed,,Leo,2026-12-30,"Exalt, Annul and Vaal work with an unrevealed mod, and it can be revealed after corrupting: tried in game"
+leo-unrevealed-level,,Leo,2026-12-31,"Whittling removes an unrevealed mod, so it counts as level 1: tried in game. An even chance beside another level 1 mod is our reading"
 leo-nothing-to-do,,Leo,2026-12-26,"With nothing to add or remove, the game won't let you use it"
 leo-swords,,Leo,2026-12-26,Two-hand swords use the weights of two-hand maces
 leo-breach,,Leo,2026-12-26,"Since 1.0 the mod of Essence of the Breach is fractured, and desecrated mods cannot be fractured"

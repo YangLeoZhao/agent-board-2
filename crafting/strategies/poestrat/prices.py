@@ -25,7 +25,8 @@ def load(strategy, date=None, currency=None, base=None, scrap=None, start=None):
         raise StrategyError(f"no prices {date or ''} for {strategy} in prices/{strategy}/")
     raw = json.loads(files[-1].read_text(encoding="utf-8"))
     if start is not None:
-        other = raw.get("other bases", {}).get(" + ".join(start))
+        wanted = " + ".join(start)
+        other = raw["base"] if raw["base"].get("mod") == wanted else raw.get("other bases", {}).get(wanted)
         if other is None:
             raise StrategyError(f"no price for a base with {' + '.join(start)} in prices/{strategy}/{files[-1].name}")
         raw["base"] = other

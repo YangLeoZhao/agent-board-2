@@ -1,0 +1,1166 @@
+{
+ "target": {
+  "title": "Melee crit gloves: +2 Melee, 30% crit chance, crit damage, three flat damage mods",
+  "kind": "Gloves (STR/DEX)",
+  "item_level": 82,
+  "mods": {
+   "crit": {
+    "mods": [
+     "#% increased Critical Hit Chance"
+    ],
+    "tier": "T1"
+   },
+   "melee": {
+    "mods": [
+     "+# to Level of all Melee Skills"
+    ],
+    "tier": "T1"
+   },
+   "crit damage": {
+    "mods": [
+     "#% increased Critical Damage Bonus"
+    ],
+    "tier": "any"
+   },
+   "flat": {
+    "mods": [
+     "Adds # to # Physical Damage to Attacks",
+     "Adds # to # Fire damage to Attacks",
+     "Adds # to # Cold damage to Attacks",
+     "Adds # to # Lightning damage to Attacks"
+    ],
+    "tier": "T4"
+   }
+  },
+  "must": "crit = 1; melee = 1; crit damage = 1; flat = 3",
+  "sold_by": [
+   "flat"
+  ],
+  "approved": "Leo's own craft, described by him on 2026-12-30",
+  "id": "melee-crit-gloves"
+ },
+ "dates": {
+  "prices": "2026-12-30",
+  "currency": "2026-12-30",
+  "mods": "2026-12-14"
+ },
+ "rounds": [
+  {
+   "routes": [
+    {
+     "name": "crit-any-flat",
+     "why": "Cheap crit base, and any two T4 or better flats are boned because clearing prefixes is dear.",
+     "start": [
+      "crit"
+     ],
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "mods > 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat",
+      "enough": "flat",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "crit-reroll-below-t3",
+     "why": "Spends the Echoes reroll on a reveal that only offers T4.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "mods > 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat T3 > reroll > flat",
+      "enough": "flat",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "crit-spare-only-full-suffix",
+     "why": "Annuls a spare only when the suffixes are full, risking melee less often.",
+     "start": [
+      "crit"
+     ],
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat",
+      "enough": "flat",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "melee-any-flat",
+     "why": "Pays for the rarer mod on the base and uses cheap Chaos for the common crit mod.",
+     "start": [
+      "melee"
+     ],
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "melee",
+      "second": "crit",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "mods > 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat",
+      "enough": "flat",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "crit-pair-with-t3",
+     "why": "Bones only beside a pair with at least one T3 flat.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "mods > 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2; flat T3 >= 1",
+      "bone": "Ancient Rib",
+      "take": "flat",
+      "enough": "flat",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "crit-pair-with-t2",
+     "why": "Gambles on slams for a T2 or better flat to reach the high prices.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T2": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T2"
+      },
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "mods > 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2; flat T2 >= 1",
+      "bone": "Ancient Rib",
+      "take": "flat T3 > reroll > flat",
+      "enough": "flat",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "crit-greater-slam",
+     "why": "Slams with nearly free Greater Exalts and pays in extra clearing instead.",
+     "start": [
+      "crit"
+     ],
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "mods > 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Greater Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat",
+      "enough": "flat",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "crit-reveal-t3-up",
+     "why": "Clears a T4 reveal with Omen of Light to hold out for a dearer third flat.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "mods > 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat T3",
+      "enough": "flat T3",
+      "keep": "flat"
+     }
+    }
+   ],
+   "scores": [
+    {
+     "name": "crit-any-flat",
+     "cost": 189.4558,
+     "sale": 254.6599,
+     "profit": 65.2041,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       8.033,
+       75.9922
+      ],
+      [
+       "Chaos Orb",
+       546.9622,
+       35.4705
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ],
+      [
+       "Perfect Exalted Orb",
+       5.8648,
+       15.0724
+      ]
+     ]
+    },
+    {
+     "name": "crit-reroll-below-t3",
+     "cost": 195.3945,
+     "sale": 266.3054,
+     "profit": 70.9109,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       8.033,
+       75.9922
+      ],
+      [
+       "Chaos Orb",
+       546.9622,
+       35.4705
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ],
+      [
+       "Omen of Light",
+       0.6579,
+       15.7163
+      ]
+     ]
+    },
+    {
+     "name": "crit-spare-only-full-suffix",
+     "cost": 189.4184,
+     "sale": 254.6746,
+     "profit": 65.2562,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       8.0338,
+       75.9997
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ],
+      [
+       "Perfect Exalted Orb",
+       5.8638,
+       15.0699
+      ]
+     ]
+    },
+    {
+     "name": "melee-any-flat",
+     "cost": 218.9073,
+     "sale": 254.6599,
+     "profit": 35.7526,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Base",
+       4.0,
+       80.0
+      ],
+      [
+       "Omen of Sinistral Annulment",
+       8.033,
+       75.9922
+      ],
+      [
+       "Perfect Exalted Orb",
+       5.8648,
+       15.0724
+      ],
+      [
+       "Fracturing Orb",
+       4.0,
+       14.8
+      ]
+     ]
+    },
+    {
+     "name": "crit-pair-with-t3",
+     "cost": 202.7216,
+     "sale": 264.7086,
+     "profit": 61.987,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       9.1732,
+       86.7788
+      ],
+      [
+       "Chaos Orb",
+       546.9622,
+       35.4705
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ],
+      [
+       "Perfect Exalted Orb",
+       6.6373,
+       17.0578
+      ]
+     ]
+    },
+    {
+     "name": "crit-pair-with-t2",
+     "cost": 264.0419,
+     "sale": 312.6949,
+     "profit": 48.653,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       13.9323,
+       131.7993
+      ],
+      [
+       "Chaos Orb",
+       546.9622,
+       35.4705
+      ],
+      [
+       "Perfect Exalted Orb",
+       9.8616,
+       25.3444
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    },
+    {
+     "name": "crit-greater-slam",
+     "cost": 279.8733,
+     "sale": 254.6627,
+     "profit": -25.2106,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       18.6771,
+       176.685
+      ],
+      [
+       "Chaos Orb",
+       546.9622,
+       35.4705
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ],
+      [
+       "Fracturing Orb",
+       4.0,
+       14.8
+      ]
+     ]
+    },
+    {
+     "name": "crit-reveal-t3-up",
+     "cost": 205.7343,
+     "sale": 278.6465,
+     "profit": 72.9122,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       8.033,
+       75.9922
+      ],
+      [
+       "Chaos Orb",
+       546.9622,
+       35.4705
+      ],
+      [
+       "Omen of Light",
+       1.0052,
+       24.0145
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "routes": [
+    {
+     "name": "t3-up-reroll-below-t2",
+     "why": "Holds out for T3 and also spends the Echoes reroll when only T3 is offered.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T2": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T2"
+      },
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat T2 > reroll > flat T3",
+      "enough": "flat T3",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "t3-up-cheap-spare",
+     "why": "The round 1 winner with the slightly cheaper spare rule.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat T3",
+      "enough": "flat T3",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "t2-up-only",
+     "why": "Any pair, then bones until the third flat is T2 or better.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T2": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T2"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat T2",
+      "enough": "flat T2",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "any-reroll-below-t2",
+     "why": "Accepts T4 after a reroll but rerolls whenever no T2 is offered.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T2": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T2"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat T2 > reroll > flat",
+      "enough": "flat",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "t3-pair-t3-up",
+     "why": "A pair with a T3 makes a picky reveal pay more.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2; flat T3 >= 1",
+      "bone": "Ancient Rib",
+      "take": "flat T3",
+      "enough": "flat T3",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "t3-pair-t3-up-reroll-below-t2",
+     "why": "A pair with a T3, with the reroll chasing T2.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T2": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T2"
+      },
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2; flat T3 >= 1",
+      "bone": "Ancient Rib",
+      "take": "flat T2 > reroll > flat T3",
+      "enough": "flat T3",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "t3-pair-t2-up-only",
+     "why": "A pair with a T3, then only a T2 or better reveal.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T2": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T2"
+      },
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2; flat T3 >= 1",
+      "bone": "Ancient Rib",
+      "take": "flat T2",
+      "enough": "flat T2",
+      "keep": "flat"
+     }
+    },
+    {
+     "name": "t3-up-keep-t3-only",
+     "why": "Keeps a lone slammed flat only at T3 or better.",
+     "start": [
+      "crit"
+     ],
+     "names": {
+      "flat T2": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T2"
+      },
+      "flat T3": {
+       "mods": [
+        "Adds # to # Physical Damage to Attacks",
+        "Adds # to # Fire damage to Attacks",
+        "Adds # to # Cold damage to Attacks",
+        "Adds # to # Lightning damage to Attacks"
+       ],
+       "tier": "T3"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-swap",
+      "key": "crit",
+      "second": "melee",
+      "swapped in": "crit damage",
+      "essence": "Essence of Hysteria",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "nothing to swap": "prefixes = 0",
+      "spare": "suffixes = 3"
+     },
+     "finish": {
+      "name": "slam-then-bone",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "slam": "Perfect Exalted Orb",
+      "worth a bone": "flat = 2",
+      "bone": "Ancient Rib",
+      "take": "flat T2 > reroll > flat T3",
+      "enough": "flat T3",
+      "keep": "flat T3"
+     }
+    }
+   ],
+   "scores": [
+    {
+     "name": "t3-up-reroll-below-t2",
+     "cost": 218.6424,
+     "sale": 295.5208,
+     "profit": 76.8785,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       8.0338,
+       75.9997
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Omen of Light",
+       1.4401,
+       34.4037
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    },
+    {
+     "name": "t3-up-cheap-spare",
+     "cost": 205.6969,
+     "sale": 278.6631,
+     "profit": 72.9662,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       8.0338,
+       75.9997
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Omen of Light",
+       1.0052,
+       24.0144
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    },
+    {
+     "name": "t2-up-only",
+     "cost": 243.5775,
+     "sale": 320.1137,
+     "profit": 76.5363,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       8.0338,
+       75.9997
+      ],
+      [
+       "Omen of Light",
+       2.2777,
+       54.4152
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    },
+    {
+     "name": "any-reroll-below-t2",
+     "cost": 201.8592,
+     "sale": 275.1503,
+     "profit": 73.291,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       8.0338,
+       75.9997
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ],
+      [
+       "Omen of Light",
+       0.8763,
+       20.9346
+      ]
+     ]
+    },
+    {
+     "name": "t3-pair-t3-up",
+     "cost": 218.9546,
+     "sale": 289.7137,
+     "profit": 70.7591,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       9.1739,
+       86.785
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Omen of Light",
+       1.0047,
+       24.0016
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    },
+    {
+     "name": "t3-pair-t3-up-reroll-below-t2",
+     "cost": 231.8951,
+     "sale": 307.2761,
+     "profit": 75.381,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       9.1739,
+       86.785
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Omen of Light",
+       1.4394,
+       34.3869
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    },
+    {
+     "name": "t3-pair-t2-up-only",
+     "cost": 256.8215,
+     "sale": 332.8949,
+     "profit": 76.0734,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       9.1739,
+       86.785
+      ],
+      [
+       "Omen of Light",
+       2.2767,
+       54.3913
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    },
+    {
+     "name": "t3-up-keep-t3-only",
+     "cost": 235.2072,
+     "sale": 307.6588,
+     "profit": 72.4516,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Sinistral Annulment",
+       9.5569,
+       90.408
+      ],
+      [
+       "Chaos Orb",
+       546.3483,
+       35.4307
+      ],
+      [
+       "Omen of Light",
+       1.4396,
+       34.3909
+      ],
+      [
+       "Base",
+       4.0,
+       24.0
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

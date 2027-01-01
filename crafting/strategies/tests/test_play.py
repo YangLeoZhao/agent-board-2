@@ -199,7 +199,8 @@ class MustFail(unittest.TestCase):
                 ("finish", "Orb of Annulment,Omen of {omen} Annulment", "Vaal Orb,Omen of {omen} Annulment", "cannot use Vaal Orb yet"),
                 ("opening", "Chaos Orb", "Chaos Orbs", "no currency called"),
                 ("strategy.json", "Ancient Rib", "Gnawed Rib", "only use Ancient"),
-                ("finish", "{bone},", "{bone},Omen of Abyssal Echoes", "belongs on the reveal")]:
+                ("finish", "{bone},", "{bone},Omen of Abyssal Echoes", "belongs on the reveal"),
+                ("finish", "Omen of Abyssal Echoes,{take}", ",{take} > reroll > good flat", "reroll needs Omen")]:
                 with self.subTest(new), self.assertRaisesRegex(StrategyError, says):
                     p = player(changed(folder, file, old, new))
                     early = old.startswith(("mods = 3", "Regal", "Swap"))

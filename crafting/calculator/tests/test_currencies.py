@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import replace
 from fractions import Fraction
 
-from poecalc.bench import Bench, CraftError, Item, Mod
+from poecalc.bench import UNREVEALED, Bench, CraftError, Item, Mod
 from poecalc.currencies import CATALOGUE, DESTROYED, HANDLERS, LISTED, OMENS, foresee, use
 from poecalc.data import ModData
 from tests.coe_sweep import DATA
@@ -168,6 +168,21 @@ class Rules(unittest.TestCase):
                 bare, = use(ring, marked, "Preserved Collarbone")
                 self.assertEqual(bare.minus(next(m for m in bare.mods if m.desecrated)), marked.minus(mark))
                 self.assertEqual({ring.side(m) for m in bare.mods if m.desecrated}, {ring.side(mark)})
+
+    def test_whittling_takes_the_unrevealed_mod(self):
+        """It counts as level 1, so it goes first; with an omen for the other side it is out of reach."""
+        bench = Bench(DATA, "Gloves (STR/DEX)", 82)
+        life, fire = "+# to maximum Life", "+#% to Fire Resistance"
+        known, hidden = [bench.mod(life), bench.mod(fire)], UNREVEALED["prefix"]
+        item = Item("rare", tuple(known)).plus(hidden)
+        self.assertTrue(all(bench.level(m) > 1 for m in known))
+        for out in use(bench, item, "Chaos Orb", ["Omen of Whittling"]):
+            self.assertNotIn(hidden, out.mods)
+            self.assertTrue(set(known) <= set(out.mods))
+        for out in use(bench, item, "Chaos Orb", ["Omen of Whittling", "Omen of Dextral Erasure"]):
+            self.assertIn(hidden, out.mods)
+        level_one = Item("rare", (bench.mod(life, tier=0), hidden))  # another level 1 mod is as likely to go
+        self.assertEqual(sum(p for out, p in use(bench, level_one, "Chaos Orb", ["Omen of Whittling"]).items() if hidden not in out.mods), HALF)
 
     def test_rarity_and_level_limits(self):
         charm, ring, low, bow = Bench(DATA, "Charm", 82), Bench(DATA, "Ring", 82), Bench(DATA, "Ring", 34), Bench(DATA, "Bow", 82)
