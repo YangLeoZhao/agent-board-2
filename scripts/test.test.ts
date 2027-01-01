@@ -1638,6 +1638,11 @@ process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
       const repo = makeScratchRepo();
       failB(repo);
       addSlow(repo);
+      // No cache of earlier runs, which the scratch repositories share through node_modules: vitest then orders
+      // the files by their size alone, so with one processor the failing file runs first on any machine.
+      writeFileSync(join(repo, "vitest.config.mjs"), "export default { test: { cache: false } };\n");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-q", "-m", "no cache of earlier runs");
       const ids = idsDir();
       writeFileSync(join(repo, changed), changed === "data.json" ? "{\"x\":1}\n" : "export const h = 1; // edited\n");
       // Uncommitted, so that `related` runs it.
