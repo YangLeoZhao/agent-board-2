@@ -283,8 +283,10 @@ HYP = [
     H("g_flats_nocrit", "Gloves: +2 Melee, two or more top flats (any element), no crit chance, listed at 30+ div", "armour.gloves", [EF(MELEE, 2), ATLEAST(2, E(PHYS, 18), E(COLD, 22), E(FIRE, 27), E(LIGHT, 26)), NOT(F("explicit.stat_" + CRIT))], price=30),
     # Added 2026-12-25 after costing the batch ring craft: rings with three or five good mods list for exalts, so the only
     # outcome that matters is six good mods. Do those really sell at their 14+ div asks?
-    H("r_six", "Ring: six good mods (three of top flats or life 100+, rarity 15+, two good resistances)", "accessory.ring",
-      [ATLEAST(3, E(PHYS, 14.5), E(FIRE, 26.5), E(COLD, 20.5), E(LIGHT, 24.5), E(LIFE, 100)), AND(E(RARITY, 15)), ATLEAST(2, E(FIRE_R, 30), E(COLD_R, 30), E(LIGHT_R, 30), E(ALLRES, 12))], cost=50),
+    # Since 2026-12-30 the site refuses searches with 10 stat filters ("Query is too complex"); 7 work. So the two good
+    # resistances are one filter, elemental resistance 60+.
+    H("r_six", "Ring: six good mods (three of top flats or life 100+, rarity 15+, elemental resistance 60+ for two good resistances)", "accessory.ring",
+      [ATLEAST(3, E(PHYS, 14.5), E(FIRE, 26.5), E(COLD, 20.5), E(LIGHT, 24.5), E(LIFE, 100)), AND(E(RARITY, 15), P("total_elemental_resistance", 60))], cost=50),
     H("r_three_flats", "Ring: three top flats, listed at 3+ div", "accessory.ring", [ATLEAST(3, E(PHYS, 14.5), E(FIRE, 26.5), E(COLD, 20.5), E(LIGHT, 24.5))], price=3),
 ]
 BYKEY = {h["key"]: h for h in HYP}
@@ -421,6 +423,15 @@ def fingerprint(it):
     return (it.get("base"), it.get("ilvl"), it.get("mods")) if it.get("mods") else None
 
 
+def seller_query(h, it):
+    """The seller check: this seller's listings of the item's category and base, any price, no stat filters
+    (the site refuses searches with too many). The base, item level and mods of the results find the item."""
+    return {"query": {"status": {"option": "securable"}, "type": it["base"], "stats": [],
+                      "filters": {"type_filters": {"filters": {"category": {"option": h["cat"]}}},
+                                  "trade_filters": {"filters": {"account": {"input": it["seller"]}}}}},
+            "sort": {"price": "asc"}}
+
+
 def settle(active, record):
     """Decide what happened to gone listings. Leo's rule (2026-12-25): if the same seller did not list the
     same item again, it was likely sold. RELISTED = the same item (base, item level, mods) is listed again
@@ -462,17 +473,16 @@ def settle(active, record):
             break
         it = items[i]
         h = next((BYKEY[k] for k in it.get("keys", []) if k in BYKEY), None)
-        if not h:
+        if not h or not it.get("base"):
             continue
-        q = build(h)
-        q["query"]["filters"]["trade_filters"] = {"filters": {"account": {"input": it["seller"]}}}   # this seller, any price
         FETCHES["n"] += 1
-        res = call(SEARCH_URL, q, pause=FETCH_PAUSE)
+        res = call(SEARCH_URL, seller_query(h, it), pause=FETCH_PAUSE)
         if not res or "result" not in res:
             log("seller check failed; no more of them this run")
             break
         done += 1
         ids = res["result"][:10]
+        more = max(res.get("total") or 0, len(res["result"])) > len(ids)   # the seller lists more than the 10 looked up
         if i in ids:   # the very same listing is up again
             for k in ("gone_at", "fate", "fate_how", "fate_at"):
                 it.pop(k, None)
@@ -488,6 +498,8 @@ def settle(active, record):
                     o["keys"].append(h["key"])
         if ids and len([j for j in ids if j in got]) < len(ids):
             continue   # could not look all of them up (budget); try again in a later run
+        if more and not twin:
+            continue   # it may be among the listings not looked up: undecided
         it["fate"] = "relisted" if twin else "sold"
         it["fate_how"] = ("the seller lists it again as %s at %s div" % (twin[:10], got[twin].get("div"))) if twin else "the seller no longer lists it"
         it["fate_at"] = NOW
