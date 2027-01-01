@@ -65,6 +65,8 @@ class Stale(Exception):
 def fresh(what, date):
     """Refuse a price that was not looked up on DAY or the day before."""
     age = (datetime.date.fromisoformat(DAY) - datetime.date.fromisoformat(date)).days
+    if age < 0:
+        raise Stale("%s prices are dated %s, after %s: the file has a wrong date" % (what, date, DAY))
     if age > MAX_DAYS:
         raise Stale("%s prices are from %s, %d days old: look them up again" % (what, date, age))
 

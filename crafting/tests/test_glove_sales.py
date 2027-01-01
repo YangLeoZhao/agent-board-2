@@ -24,6 +24,12 @@ class GloveSales(unittest.TestCase):
         for t in mixes:
             self.assertAlmostEqual(table[" ".join(f"T{x}" for x in t) or "none"], price(t), delta=.51)
 
+    def test_too_few_gloves_are_refused(self):
+        some = [((1,), 100, True), ((2, 3), 90, False)]
+        for rows in ([], some, [((1, 1, 1), 900, True)]):
+            with self.subTest(rows), self.assertRaisesRegex(SystemExit, "too few gloves"):
+                G.sales(rows)
+
     def test_who_counts(self):
         items = {"a": glove((1,), 100), "listed": glove((2,), 100, gone_at=None), "relisted": glove((3,), 100, fate="relisted"),
                  "corrupted": glove((4,), 100, corrupted=True), "a again": glove((1,), 90, first_seen=5, fate="sold"), "other": glove((2, 3), 7, keys=["x"])}

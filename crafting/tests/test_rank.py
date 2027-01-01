@@ -195,6 +195,10 @@ class RankWithoutFreshPrices(unittest.TestCase):
         rank, text = self.ranking(lambda d: None, day="2027-01-09")
         self.check(rank, text, "prices are from ", " days old: look them up again")
 
+    def test_prices_dated_after_today(self):
+        rank, text = self.ranking(lambda d: None, day="2026-12-31")
+        self.check(rank, text, "prices are dated 2027-01-01, after 2026-12-31: the file has a wrong date")
+
     def test_a_missing_currency_price(self):
         def change(d):
             file = d / "calculator" / "data" / "prices" / (DAY + ".json")

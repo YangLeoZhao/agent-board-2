@@ -108,12 +108,15 @@ class FullCrafts(unittest.TestCase):
 
 
 class BasePrices(unittest.TestCase):
-    def price(self, currency_date, **files):
-        """The made-up base price used with currency prices of that date. A file is named d20270101 for 2027-01-01."""
+    def price(self, currency_date, text=None, **files):
+        """The made-up base price used with currency prices of that date. A file is named d20270101 for 2027-01-01.
+        text: {file name: contents} as they are."""
         with TemporaryDirectory() as folder, mock.patch.object(data, "BASES", Path(folder)):
             (Path(folder) / "hat").mkdir()
             for name, raw in files.items():
                 (Path(folder) / "hat" / f"{name[1:5]}-{name[5:7]}-{name[7:]}.json").write_text(json.dumps(raw), encoding="utf-8")
+            for name, contents in (text or {}).items():
+                (Path(folder) / "hat" / name).write_text(contents, encoding="utf-8")
             return base_price("hat", "brim", currency_date)
 
     @staticmethod
@@ -132,6 +135,12 @@ class BasePrices(unittest.TestCase):
                                   ("zero", {"d20270101": self.file(0)}, "no price with a source"), ("no source", {"d20270101": self.file(2, "")}, "no price with a source")):
             with self.subTest(name), self.assertRaisesRegex(DataError, said):
                 self.price("2027-01-01", **files)
+
+    def test_a_file_that_cannot_be_read_is_refused(self):
+        for name, contents in (("notes.json", "{}"), ("2027-01-01.json", "{"), ("2027-01-01.json", "[]"), ("2027-01-01.json", '{"base": null}'),
+                               ("2027-01-01.json", '{"other bases": {"brim": 3}}')):
+            with self.subTest(contents, name=name), self.assertRaises(DataError):
+                self.price("2027-01-01", {name: contents}, d20261231=self.file(3))
 
     def test_no_base_price_is_kept_among_the_guesses(self):
         raw = (ROOT / "data" / "assumptions.json").read_text(encoding="utf-8")

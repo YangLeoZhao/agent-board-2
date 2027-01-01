@@ -43,6 +43,8 @@ def features(tiers):
 
 def fit(rows):
     """Least squares on the logarithm of the price."""
+    if not rows:
+        raise SystemExit("glove_sales: too few gloves to fit every tier")
     xs, ys = [list(map(float, features(t))) for t, *_ in rows], [math.log(price) for _, price, _ in rows]
     n = len(xs[0])
     table = [[sum(x[i] * x[j] for x in xs) for j in range(n)] + [sum(x[i] * y for x, y in zip(xs, ys))] for i in range(n)]

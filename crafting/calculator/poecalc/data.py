@@ -56,16 +56,23 @@ def days_between(one, other):
 
 def base_price(strategy, mod, currency_date):
     """The price of a base in strategies/prices/STRATEGY/, from the file dated nearest the currency prices, the newer of two."""
-    files = sorted((BASES / strategy).glob("*.json"), key=lambda f: (days_between(f.stem, currency_date), -date.fromisoformat(f.stem).toordinal()))
+    files = list((BASES / strategy).glob("*.json"))
+    try:
+        files.sort(key=lambda f: (days_between(f.stem, currency_date), -date.fromisoformat(f.stem).toordinal()))
+    except ValueError as problem:
+        raise DataError(f"a file in strategies/prices/{strategy}/ is not named by its date: {problem}")
     if not files:
         raise DataError(f"no base price: strategies/prices/{strategy}/ has no dated file")
     file = files[0]
     if days_between(file.stem, currency_date) > MAX_DAYS:
         raise DataError(f"no base price for {strategy} near the currency prices of {currency_date}: the nearest is from {file.stem}. Look it up again")
-    raw = json.loads(file.read_text(encoding="utf-8"))
-    main = raw.get("base", {})
-    entry = main if main.get("mod") == mod else raw.get("other bases", {}).get(mod)
-    div = (entry or {}).get("div")
+    try:
+        raw = json.loads(file.read_text(encoding="utf-8"))
+        main = raw.get("base", {})
+        entry = (main if main.get("mod") == mod else raw.get("other bases", {}).get(mod)) or {}
+        div = entry.get("div")
+    except (ValueError, AttributeError) as problem:  # not JSON, or not laid out as a price file
+        raise DataError(f"cannot read strategies/prices/{strategy}/{file.name}: {problem}")
     if isinstance(div, bool) or not isinstance(div, (int, float)) or not 0 < div < float("inf") or not entry.get("source"):
         raise DataError(f"no price with a source for a base with {mod} in strategies/prices/{strategy}/{file.name}")
     return Base(div, file.stem, entry["source"])
