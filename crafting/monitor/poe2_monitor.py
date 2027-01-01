@@ -26,7 +26,8 @@ BASE = "https://www.pathofexile.com/api/trade2"
 LEAGUE = "Conquerors of Wraeclast"
 SEARCH_URL = "%s/search/poe2/%s" % (BASE, urllib.parse.quote(LEAGUE))
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-CTX = ssl.create_default_context(cafile="/etc/ssl/cert.pem")  # macOS system CA bundle
+CAFILE = "/etc/ssl/cert.pem"  # macOS system CA bundle; elsewhere the system's default certificates
+CTX = ssl.create_default_context(cafile=CAFILE if os.path.exists(CAFILE) else None)
 RATE = {"divine": 1.0, "exalted": 1 / 301.0, "chaos": 1 / 24.0, "mirror": 1960.0}  # as of 2026-12-24
 GROUP_SIZE = 14
 SEARCH_PAUSE, FETCH_PAUSE = 14, 45
