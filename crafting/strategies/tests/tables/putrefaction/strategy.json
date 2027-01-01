@@ -1,0 +1,20 @@
+{
+ "title": "Corrupted boots with 35% movement speed and two good resistances",
+ "kind": "Boots (DEX)",
+ "item_level": 82,
+ "start": {
+  "rarity": "rare",
+  "mods": [],
+  "note": "any rare boots"
+ },
+ "opening": {
+  "name": "putrefaction",
+  "bone": "Preserved Rib",
+  "take": "speed > resistance",
+  "good": "speed = 1; resistance > 1"
+ },
+ "sold_by": [
+  "resistance"
+ ],
+ "source": "Leo, 2027-01-01"
+}

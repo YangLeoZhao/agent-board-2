@@ -6,11 +6,18 @@ say yes to every click, and the calculator (`../calculator`) gives its odds. Sam
     python3 -m poestrat                          the melee crit gloves, newest prices
     python3 -m poestrat projectile-spirit-amulet
     python3 -m poestrat --base 8 --scrap 1       with today's price for the base and the scraps, in div
-    python3 -m poestrat.routes                   several routes to the gloves, ranked by profit, half a minute
+    python3 -m poestrat.routes                   several routes to the gloves, ranked by profit, about a minute
     python3 -m poestrat.planner brief melee-crit-gloves     what an LLM needs to propose routes itself, see below
     python3 -m unittest                          all checks, about seven minutes; test classes can run side by side
 
 Plain Python 3.9 or newer, nothing to install, no network. The design: https://claude.ai/artifact/8PiKXYr4fVQdUMgXtw5sEK
+
+## One item against the average
+
+The cost, sale and profit are averages over many items. One item can come out far cheaper or dearer, so the reports also say how often a single item makes
+a profit and what one in ten costs more than. `spread.py` works out the exact average, variance and skew of the cost, and the exact number of failed
+bases. The shape around those is a fitted curve, so these numbers are approximations: within half a percentage point of the full calculation on the three
+best glove routes and the best amulet route. Nothing is drawn at random. Routes are still ranked by average profit.
 
 ## What is stored and what is looked up
 
@@ -31,11 +38,12 @@ A strategy never holds a price or a chance; a test looks for them. A new price i
 ## Writing steps
 
 - `when`: conditions joined by `;`, all must hold. Each counts mods: `mods`, `prefixes`, `suffixes` or a name from `mods.csv`, if wanted after
-  `fractured`, `desecrated`, `crafted` or `unrevealed`. Compare with `=`, `<`, `>`, `<=`, `>=`. Also `rarity = magic`.
-- `use`: a currency, or `reveal` for the Well of Souls. `omens`: joined by `+`.
-- `choose`: only on a reveal, names from the best down: `top flat > good flat`. Within a name the better tier is taken.
+  `fractured`, `desecrated`, `crafted`, `unrevealed` or `forgemark`. Compare with `=`, `<`, `>`, `<=`, `>=`. Also `rarity = magic`.
+- `use`: a currency, `reveal` for the Well of Souls, or `reforge` for the Reforging Bench. `omens`: joined by `+`.
+- `choose`: on a forgemark the side it goes on, `prefixes` or `suffixes`; it replaces a mod without a name first. On a reveal, names from the best down: `top flat > good flat`. Within a name the better tier is taken.
   With Omen of Abyssal Echoes, options that fit no name are rerolled once. `top flat > reroll > good flat` also rerolls when only a good flat is
   offered, and takes a good flat only from the new options. The reroll is a full fresh look: it can offer nothing again.
+  `top flat > not life` says what to take on a miss: nothing of the same type as life. Needed when an essence has to replace the miss.
 - `end`: `done` is a finished item, `scrap` is sold for scraps and a new base is bought. A row can click once more and then end.
 
 ## Openings and finishes
@@ -53,11 +61,25 @@ mods, Chaos for the second mod, then Exalt a throwaway mod and swap it for an es
 | `swapped in` | crit damage, Essence of Hysteria | global defences, Perfect Essence of Enhancement |
 | `side` thrown away | prefix, Sinistral omens | suffix, Dextral omens |
 
+**Opening `forgemark-pair`**: buy a magic item with the key mod, fill the other side to two mods, put a forgemark on both, reforge. A pair that is not
+good enough is sold for scraps. It leaves two fractured mods on that side, for the bone and essence cycle. The key mod is not protected.
+
+**Opening `fracture-and-chaos`**: fracture the key mod, then plain Chaos for the second mod while the item is empty. It leaves two mods, for `bone-last`.
+
+**Opening `ladder`**: the key mod has the highest level on its side. Chaos with Omen of Whittling and the side's Erasure rerolls the lowest one until the
+second mod lands. Nothing is fractured. It leaves two mods on that side and the other side full, for `bone-last`.
+
+**Opening `putrefaction`**: one click on any cheap rare base, then six reveals; a bad result is sold for scraps. It has no finish.
+
 | Finish | Fits when the opening leaves | What it does | Used by |
 | --- | --- | --- | --- |
 | `slam-then-bone` | three mods on one side, none on the other | double slam the empty side, desecrate the third, Omen of Light on a miss | gloves |
 | `bone-then-slam` | two mods on one side, one on the other | desecrate the side with two, then slam the other until both are good | amulet |
+| `bone-and-essence-cycle` | two fractured mods on one side (from `forgemark-pair`, or a base bought so) | a Preserved bone and a cheap essence take turns on that side's last place until the wanted mod shows, then the other side is filled | no stored craft yet |
+| `bone-last` | one good mod is missing and its side has a place open | a bone for it, Omen of Light on a miss, then Exalts fill the rest | no stored craft yet |
 
+`start` in `strategy.json` can name a base bought with fractured mods: `"rarity": "rare", "mods": ["fractured mana", "fractured item rarity", "proj"]`, with no `opening`.
+A base with no mods named is any rare one; its price is under `any` in `other bases`.
 A finish that does not fit is refused: no row fits the item, or the rules checker says no.
 
 ## Comparing routes
@@ -67,7 +89,7 @@ A route is a stored strategy with changes. `routes/NAME.json` holds the strategy
 | Key | What it changes |
 | --- | --- |
 | `name`, `why` | nothing: its name and the reason to try it, both needed |
-| `start` | the mod on the base; its price must be under `other bases` in the price file |
+| `start` | the mods on the base; its price must be under `other bases` in the price file |
 | `opening`, `finish` | with a `name`, another one, all places filled in; without, only the places given |
 | `tiers` | a cut-off in `mods.csv`, but never one of the target's |
 | `change`, `drop`, `add` | steps after the opening, to try by hand what no finish does yet |
@@ -105,17 +127,21 @@ The code never calls an LLM. A Claude that sees nothing but the brief writes the
 
 - The calculator's own glove plan, which is code and was compared with Craft of Exile, written as a table: same clicks, uses and results to 6 decimals.
 - Leo's gloves against the design trial, separate code: 233 div cost, 387 sale, 154 profit at the same prices.
-- 12 wrong tables are refused for the right reason, and 21 that cannot be read.
+- 12 wrong tables are refused for the right reason, and 24 that cannot be read.
 - Splitting the steps into openings and finishes left every row of both crafts and all 11 glove routes the same.
 - The 11 glove routes against the design trial, separate code: same cost, sale, profit and order at two dates' prices.
+- The bone and essence cycle against the crafting playbook: T2 spirit about once in 34 Preserved bones (it says 36), half as many with Ancient ones.
+- The chance of a good pair from two forgemarks against two draws by hand.
+- The ladder's clicks by hand, and with every item kept apart. Putrefaction boots against the pattern research's simulation: 21.2% and 20.6%.
 - The Abyssal Echoes reroll against the three options counted by hand, and three planned routes against the trials' separate code.
 - A fresh Claude with only the brief, 2026-12-31: 16 routes, none refused, and in its second round it found the route that rerolls below T2 (76.9 profit).
+- The chance of a profit against separate code that follows the whole cost distribution (2027-01-01 prices): gloves 79.5% and 79.4%, one in ten above 339
+  and 338 div; amulet 31.7% and 31.5%, one in ten above 108 and 108. Made-up crafts against every outcome added up.
 - The amulet has no second source. Its bases, reveals and Chaos count agree with a calculation by hand, and every click passes the rules checker.
 
 ## What it does not do yet
 
 - Work out the best cut-offs for today's prices. They are what `mods.csv` and the steps say, or a route's changes.
 - Plan an item whose mods fit no opening and finish; it needs a new pattern first.
-- The spread of costs: it gives the average per glove, not the chance that one glove loses money.
-- Whittling, Vaal Orbs, catalysts, sockets, runes, other bones than Ancient, lord omens, homogenising omens and Putrefaction inside a strategy.
+- Vaal Orbs, catalysts, sockets, runes, other bones than Preserved and Ancient, two grades of bone in one strategy, lord omens and homogenising omens inside a strategy.
 - Sockets: the gloves need two on the base, and no step here touches them, so nothing checks them.

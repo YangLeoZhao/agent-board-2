@@ -1,0 +1,30 @@
+{
+ "title": "+3 Projectile spirit and ES amulet",
+ "kind": "Amulet",
+ "item_level": 75,
+ "mods": {
+  "level of all projectile skills": {
+   "mods": [
+    "+# to Level of all Projectile Skills"
+   ],
+   "tier": "T1"
+  },
+  "spirit": {
+   "mods": [
+    "+# to Spirit"
+   ],
+   "tier": "T2"
+  },
+  "maximum energy shield": {
+   "mods": [
+    "#% increased maximum Energy Shield"
+   ],
+   "tier": "T1"
+  }
+ },
+ "must": "level of all projectile skills = 1; spirit = 1; maximum energy shield = 1",
+ "sold_by": [
+  "spirit"
+ ],
+ "approved": "Leo, on the site, 2027-01-01T16:48:18.110Z"
+}

@@ -164,6 +164,148 @@ class ANewItem(unittest.TestCase):
         self.assertAlmostEqual(played.clicks["Chaos for suffix rarity"], sum(w for _, w in pool) / wanted, delta=.05 * sum(w for _, w in pool) / wanted)
 
 
+class TheCycle(unittest.TestCase):
+    """Two fractured prefixes, then a bone and a cheap essence take turns on the third: XTheFarmerX, from the crafting playbook."""
+    def played(self, **words):
+        source = strategy.read(str(HERE / "cycle"))
+        source.head["start"]["mods"] = words.pop("start", source.head["start"]["mods"])
+        source.mods[1]["tier"] = words.pop("tier", "T2")
+        source.head["finish"].update(words)
+        return player(strategy.build(source)).play()
+
+    def test_the_playbooks_numbers(self):
+        """It says about 1 in 36 for T2 spirit with a Preserved bone, and that an Ancient one doubles the chance. 1.3% for T1 was worked out on 2026-12-31."""
+        cheap, dear, best = self.played(), self.played(bone="Ancient Collarbone"), self.played(tier="T1")
+        tries = [p.clicks["Reveal"] for p in (cheap, dear, best)]
+        for ours, theirs in zip(tries, (36, 18, 76)):
+            self.assertAlmostEqual(ours, theirs, delta=.11 * theirs)
+        self.assertAlmostEqual(cheap.clicks["Wipe the miss with an essence"], tries[0] - 1)
+        self.assertAlmostEqual(cheap.bases, 1)
+        self.assertEqual(set(cheap.checks), {"yes"})
+
+    def test_the_tries_by_hand(self):
+        p = player(load(HERE / "cycle"))
+        item = p.start()
+        options = p.bench.reveal_options(replace(item, mods=(*item.mods, Mod("?prefix", desecrated=True))), "preserved")
+        hit = sum(chance for mods, chance in options.items() if any("spirit" in p.names(m) for m in mods))
+        self.assertAlmostEqual(self.played().clicks["Reveal"], float(1 / hit), places=6)
+
+    def test_what_it_refuses(self):
+        with self.assertRaisesRegex(StrategyError, "already has its crafted mod"):  # its mod is a suffix, so it leaves the miss where it is
+            self.played(essence="Perfect Essence of the Infinite")
+
+    def test_without_avoiding_the_essences_type_a_miss_can_block_it(self):
+        rows = tuple(replace(r, avoid="") for r in load(HERE / "cycle").rows)
+        with self.assertRaisesRegex(StrategyError, "already has a mod of this type"):
+            player(replace(load(HERE / "cycle"), rows=rows)).play()
+
+    def test_bones_of_two_grades(self):
+        s = load(HERE / "cycle")
+        with self.assertRaisesRegex(StrategyError, "one grade"):
+            player(replace(s, rows=(*s.rows, replace(s.rows[0], step="Other", use="Ancient Collarbone"))))
+
+
+class TheForgemarks(unittest.TestCase):
+    """Two forgemarks make two fractured prefixes, then the cycle: Leo's other way to spirit, 2026-12-31."""
+    def played(self, **words):
+        source = strategy.read(str(HERE / "forgemark"))
+        source.head["opening"].update(words)
+        return player(strategy.build(source)).play()
+
+    def test_the_chance_of_a_good_pair_by_hand(self):
+        """Two draws by weight, the second without the family of the first, from level 50 up, where a mod always keeps its top tier."""
+        p = player(load(HERE / "forgemark"))
+        pool = []
+        for mod_id, tiers in p.bench._tiers.items():
+            info = DATA.mods[mod_id]
+            if info["side"] == "prefix" and info["group"] == "base":
+                pool += [(frozenset(info["families"]), weight, "good" in p.names(Mod(mod_id, n))) for n, (level, weight, *_) in enumerate(tiers) if level >= 50 or n == len(tiers) - 1]
+        whole, hit = sum(w for _, w, _ in pool), 0
+        for family, weight, good in pool:
+            left = [x for x in pool if not x[0] & family]
+            hit += good * weight / whole * sum(w for _, w, g in left if g) / sum(w for _, w, _ in left)
+        played = self.played()
+        self.assertAlmostEqual(1 / played.bases, hit, places=6)
+        self.assertAlmostEqual(played.uses["Eternal Gold"], 2 * played.bases)
+        self.assertEqual(set(played.checks), {"yes"})
+
+    def test_what_it_refuses(self):
+        for words, says in (({"mark": "Undying Hide"}, "rules checker says no"), ({"mark": "Chaos Orb"}, "needs a side"),
+                            ({"mark": "Vermilion Gold"}, "rules checker says no"), ({"side": "suffix", "omen": "Dextral"}, "never finishes")):
+            with self.subTest(words), self.assertRaisesRegex(StrategyError, says):
+                self.played(**words)
+
+    def test_a_mod_without_a_name_is_given_up_first(self):
+        p = player(load(HERE / "forgemark"))
+        row = next(r for r in p.s.rows if "forgemark" in r.step)
+        spirit, other = (Mod(next(iter(sorted(p.covers[n]))), 4) for n in ("spirit", "good"))
+        plain = next(Mod(i, 0) for i in p.bench._tiers if DATA.mods[i]["side"] == "prefix" and not p.names(Mod(i, 0)) and DATA.mods[i]["group"] == "base")
+        for mods in ((spirit, plain), (plain, spirit)):
+            self.assertEqual(p.marked(Item("rare", mods), row), plain)
+
+
+class TheLadder(unittest.TestCase):
+    """Whittling down one side of a two-hand sword: Leo, 2027-01-01. Percent physical T1 is level 82, the only mod there, so it always stays."""
+    def chance(self, p, have, wanted, floor):
+        """One more prefix beside `have`, by weight from `floor` up, where a mod always keeps its top tier."""
+        taken, pool = {f for m in have for f in DATA.mods[m.id]["families"]}, []
+        for mod_id, tiers in p.bench._tiers.items():
+            info = DATA.mods[mod_id]
+            if info["side"] == "prefix" and info["group"] == "base" and not taken.intersection(info["families"]):
+                pool += [(weight, wanted in p.names(Mod(mod_id, n))) for n, (level, weight, *_) in enumerate(tiers) if level >= floor or n == len(tiers) - 1]
+        return sum(w for w, hit in pool if hit) / sum(w for w, _ in pool)
+
+    def full_suffixes(self, p, suffixes=3):
+        percent = Mod(next(iter(p.covers["percent"])), len(p.bench._tiers[next(iter(p.covers["percent"]))]) - 1)
+        filler = next(Mod(i, 0) for i in sorted(p.bench._tiers) if DATA.mods[i]["side"] == "prefix" and DATA.mods[i]["group"] == "base" and not p.names(Mod(i, 0)) and i not in p.covers["percent"])
+        return Item("rare", (percent, filler, *p.closed["suffix"][:suffixes]))
+
+    def test_the_climb_by_hand(self):
+        p = player(load(HERE / "ladder"))
+        start = self.full_suffixes(p)
+        played = p.play(start)
+        self.assertAlmostEqual(played.clicks["Climb to hybrid"], 1 / self.chance(p, [m for m in start.mods if "percent" in p.names(m)], "hybrid", 50), places=6)
+        self.assertEqual(played.uses["Omen of Whittling"], played.uses["Omen of Sinistral Erasure"])
+        self.assertEqual(set(played.checks), {"yes"})
+
+    def test_every_item_kept_apart_gives_the_same(self):
+        s = load(HERE / "ladder")
+        one, other = (p.play(self.full_suffixes(p, 2)) for p in (player(s), player(s, merge=False)))
+        self.assertLess(one.items, other.items)
+        for name, amount in other.uses.items():
+            self.assertAlmostEqual(one.uses[name], amount, places=6)
+
+    def test_a_key_mod_that_can_be_lost(self):
+        """With the key at T2, level 75, a miss above it puts the key next in line, and the sword is sold for scraps."""
+        s = load(HERE / "ladder")
+        s = replace(s, mods={**s.mods, "percent": replace(s.mods["percent"], tier=2)})
+        p = player(s)
+        start = self.full_suffixes(p)
+        played = p.play(replace(start, mods=tuple(replace(m, tier=m.tier - 1) if "percent" in p.names(m) else m for m in start.mods)))
+        self.assertGreater(played.scraps, 0)
+
+    def test_fracture_then_chaos(self):
+        """The same sword the cheap way: one base in four, and the Chaos count by hand."""
+        p = player(load(HERE / "fracture-and-chaos"))
+        played = p.play()
+        self.assertAlmostEqual(played.bases, 4)
+        self.assertEqual(set(played.checks), {"yes"})
+        self.assertGreater(played.clicks["Chaos for hybrid"], 300)
+
+
+class ThePutrefaction(unittest.TestCase):
+    """One click that hides and corrupts everything: Leo's boots, 2027-01-01."""
+    def test_boots_against_a_simulation(self):
+        """35% movement speed and two resistances of T3 or better: 20.6% in 40,000 simulated pairs with Ancient Ribs, which takes lesser mods too."""
+        source = strategy.read(str(HERE / "putrefaction"))
+        source.head["opening"]["bone"] = "Ancient Rib"
+        p = player(strategy.build(source))
+        played = p.play()
+        self.assertAlmostEqual(1 / played.bases, .206, delta=.01)
+        self.assertAlmostEqual(played.clicks["Reveal"], 6 * played.bases)
+        self.assertEqual(set(played.checks), {"yes"})
+
+
 class EveryRow(unittest.TestCase):
     def test_no_row_can_go(self):
         jobs = [(s.name, r.step) for s in (GLOVES, AMULET) for r in s.rows]
@@ -195,10 +337,10 @@ class MustFail(unittest.TestCase):
                 ("finish", "Orb of Annulment,Omen of Light", "Ancient Rib,", "Clear a missed reveal: the rules checker says no"),
                 ("opening", "Swap in {swapped in},{swapped in} = 0", "Swap in {swapped in},{swapped in} < 5", "Swap in crit damage: the rules checker says no"),
                 ("finish", "Clear bad {side}es,{side}es > 0", "Clear bad {side}es,{side}es > 3", "no row fits"),
-                ("finish", "Orb of Annulment,Omen of {omen} Annulment", "Orb of Annulment,Omen of {omen} Annulment+Omen of Whittling", "cannot use Omen of Whittling yet"),
+                ("finish", "Orb of Annulment,Omen of {omen} Annulment", "Orb of Annulment,Omen of {omen} Annulment+Omen of the Liege", "cannot use Omen of the Liege yet"),
                 ("finish", "Orb of Annulment,Omen of {omen} Annulment", "Vaal Orb,Omen of {omen} Annulment", "cannot use Vaal Orb yet"),
                 ("opening", "Chaos Orb", "Chaos Orbs", "no currency called"),
-                ("strategy.json", "Ancient Rib", "Gnawed Rib", "only use Ancient"),
+                ("strategy.json", "Ancient Rib", "Gnawed Rib", "only use Preserved"),
                 ("finish", "{bone},", "{bone},Omen of Abyssal Echoes", "belongs on the reveal"),
                 ("finish", "Omen of Abyssal Echoes,{take}", ",{take} > reroll > good flat", "reroll needs Omen")]:
                 with self.subTest(new), self.assertRaisesRegex(StrategyError, says):

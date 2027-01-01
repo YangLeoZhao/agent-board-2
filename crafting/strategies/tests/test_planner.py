@@ -68,17 +68,19 @@ class Refused(unittest.TestCase):
             return r
         for says, bad in [
                 ("cannot redefine the target's flat", broken(names={"flat": {"mods": FLATS, "tier": "T9"}})),
-                ("nothing else", broken(cost=5)), ("nothing else", broken(change={})), ("nothing else", broken(drop="finish")),
-                ("needs a reason", broken(why="")), ("needs a reason", broken(why=123)), ("needs a reason", broken(why=["x"])),
+                ("nothing else", broken(cost=5)), ("nothing else", broken(change={})), ("no row ends in done", broken(drop="finish")),
+                ("needs a reason", broken(why="")),
+                ("needs a reason", broken(why=123)), ("needs a reason", broken(why=["x"])),
                 ("no place for price", broken("finish", price="3")),
                 ("no finish 'magic'", broken("finish", name="magic")),
                 ("needs mods", broken(names={"high": {"mods": FLATS}})),
                 ("needs mods", broken(names={"high": "T2"})),
                 ("every place a text", broken("finish", bone=5)),
                 ("no mod", broken(names={"high": {"mods": ["Adds luck"], "tier": "T2"}, "solid": {"mods": FLATS, "tier": "T3"}})),
-                ("one name", broken(start=["crit", "melee"])),
+                ("list of names", broken(start="crit")), ("no price for a base", broken(start=["crit", "melee"])),
+                ("no price for a base", broken(start=["fractured crit"])), ("rules checker says no", broken(drop="opening")),
                 ("no price for a base", broken(start=["crit damage"])),
-                ("only use Ancient", broken("finish", bone="Gnawed Rib")),
+                ("only use Preserved", broken("finish", bone="Gnawed Rib")),
                 ("no currency called", broken("finish", slam="Super Exalted Orb"))]:
             with self.subTest(says):
                 scored = L.score((GOAL, bad, DATES))
@@ -107,6 +109,29 @@ class Refused(unittest.TestCase):
                 L.target("ring")
             with self.assertRaisesRegex(StrategyError, "no target"):
                 L.target("gloves")
+
+
+class BoughtWithFractures(unittest.TestCase):
+    def test_a_route_from_a_rare_base_needs_no_opening(self):
+        cycle = S.read(str(Path(__file__).parent / "tables" / "cycle"))
+        goal = {**GOAL, "id": "amulet", "kind": "Amulet", "mods": {m["name"]: {"mods": [m["mod"]], "tier": m["tier"]} for m in cycle.mods},
+                "must": "spirit = 1; fractured prefixes = 2", "sold_by": ["spirit"]}
+        good = {"name": "cycle", "why": "test", "start": cycle.head["start"]["mods"], "finish": cycle.head["finish"]}
+        prices = {"base": {"mod": "proj", "div": 1, "source": ""}, "other bases": {" + ".join(good["start"]): {"div": 50, "source": ""}, "any": {"div": .05, "source": ""}},
+                  "scrap": {"div": 0, "source": ""}, "sales": {"source": "", "div": {"T1": 200, "T2": 100}}}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(L.P, "HOME", Path(folder)):
+            (Path(folder) / "prices" / "amulet").mkdir(parents=True)
+            (Path(folder) / "prices" / "amulet" / "2026-12-30.json").write_text(json.dumps(prices), encoding="utf-8")
+            self.assertEqual(L.bases(goal), [("proj",), tuple(good["start"]), ()])
+            self.assertEqual(L.P.load("amulet", start=()).base, .05)
+            self.assertEqual(L.build(goal, {**good, "start": []}).rarity, "rare")
+            self.assertNotIn("Vermilion Gold", L.brief(goal, DATES))  # not above item level 64
+            self.assertIn("with `any` mods, start []: 0.05 div", L.brief(goal, DATES))
+            self.assertIn("Rare base with `fractured mana + fractured item rarity + proj`: 50 div", L.brief(goal, DATES))
+            scored = L.score((goal, good, DATES))
+            self.assertEqual(scored.refused, "")
+            self.assertAlmostEqual(scored.money.sale, 100 * 5 / 9 + 200 * 4 / 9)
+            self.assertAlmostEqual(scored.money.cost, 50 + 34.04 * (0.06318 + 0.2845) + 33.04 * 0.03976 + 0.009046 + 0.01129, delta=.01)
 
 
 class ThePlan(unittest.TestCase):
@@ -143,9 +168,9 @@ class TheBrief(unittest.TestCase):
     def test_it_holds_the_target_the_library_and_the_facts(self):
         text = L.brief(GOAL, DATES)
         self.assertNotIn("<<", text)
-        for expected in (GOAL["must"], *FLATS, "T1 T1 T1: 1222", "Magic base with `melee`: 20 div", "Omen of Light: 23.89", "### slam-then-bone", "reroll"):
+        for expected in (GOAL["must"], *FLATS, "T1 T1 T1: 1222", "Magic base with `melee`: 20 div", "### bone-and-essence-cycle", "Omen of Light: 23.89", "### slam-then-bone", "reroll"):
             self.assertIn(expected, text)
-        for hidden in ("Leo", "Omen of Whittling", "top flat"):  # who it is for, what cannot be played, our own cut-offs
+        for hidden in ("Leo", "Omen of the Liege", "top flat"):  # who it is for, what cannot be played, our own cut-offs
             self.assertNotIn(hidden, text)
 
     def test_every_place_of_every_pattern_is_explained(self):

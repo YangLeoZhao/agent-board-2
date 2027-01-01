@@ -1,0 +1,31 @@
+{
+ "title": "Two-hand sword with three physical prefixes",
+ "kind": "Two Hand Sword",
+ "item_level": 82,
+ "start": {
+  "rarity": "magic",
+  "mods": [
+   "percent"
+  ],
+  "note": "magic base with T1 % physical"
+ },
+ "opening": {
+  "name": "fracture-and-chaos",
+  "key": "percent",
+  "second": "hybrid",
+  "chaos": "Chaos Orb"
+ },
+ "finish": {
+  "name": "bone-last",
+  "side": "prefix",
+  "omen": "Sinistral",
+  "bone": "Ancient Jawbone",
+  "take": "flat",
+  "missing": "flat = 0",
+  "slam": "Exalted Orb"
+ },
+ "sold_by": [
+  "flat"
+ ],
+ "source": "The cheaper first half in the research on common patterns, 2027-01-01"
+}

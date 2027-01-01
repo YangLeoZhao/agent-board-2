@@ -11,10 +11,13 @@ from . import HOME
 
 FOLDER = HOME / "data"
 OPS = {"=": operator.eq, "<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge}
-MARKS = ("fractured", "desecrated", "crafted", "unrevealed")
+AVOID = "not "  # last in a choice, before a name: when nothing wanted is offered, take no mod of that type
+MARKS = ("fractured", "desecrated", "crafted", "unrevealed", "forgemark")
 PARTS = {"opening": "openings", "finish": "finishes"}  # in strategy.json: folder in data/
 SIDES = {"prefixes": "prefix", "suffixes": "suffix"}
 ENDS = ("done", "scrap")
+BENCHES = ("reveal", "reforge")  # used without a currency
+FRACTURED = "fractured "  # before a name in the start item: it is bought with this mod fractured
 REROLL = "reroll"  # in a choice: what stands before it is worth taking at once, the rest only after the reroll
 STEP_COLUMNS = ["step", "when", "use", "omens", "choose", "end"]
 MOD_COLUMNS = ["name", "mod", "tier"]
@@ -42,9 +45,10 @@ class Row:
     when: tuple    # every condition must hold
     use: str
     omens: tuple
-    choose: tuple  # names from mods.csv, the best first
+    choose: tuple  # on a reveal: names from mods.csv, the best first; on a forgemark: the side it goes on
     end: str       # empty, done or scrap: what the item is after this row
     at_once: int = 0  # on a reveal: how many names of `choose` are taken without a reroll
+    avoid: str = ""   # on a reveal: the name whose type is not taken when nothing in `choose` is offered
 
 
 @dataclass(frozen=True)
@@ -158,7 +162,7 @@ def build(source, folder=FOLDER):
         match = re.fullmatch(r"any|T([1-9]\d?)", row["tier"])
         if not match:
             raise StrategyError(f"mods.csv: tier of {row['name']!r} must be 'any' or like T2, not {row['tier']!r}")
-        if row["name"] in mods or row["name"].split(" ")[0] in MARKS or row["name"] in ("rarity", "mods", REROLL, *SIDES):
+        if row["name"] in mods or row["name"].split(" ")[0] in (*MARKS, AVOID.strip()) or row["name"] in ("rarity", "mods", REROLL, *SIDES):
             raise StrategyError(f"mods.csv: {row['name']!r} is taken")
         mods[row["name"]] = NamedMod(row["name"], _split(row["mod"], "|"), int(match[1] or 0))
     rows = []
@@ -170,19 +174,26 @@ def build(source, folder=FOLDER):
         if not row["use"] and (row["omens"] or row["choose"] or not row["end"]):
             raise StrategyError(f"{row['step']}: nothing to use, so it must be an ending without omens or a choice")
         choose = _split(row["choose"], ">")
+        if row["choose"] in SIDES:  # where a forgemark goes; play.py checks that it is one
+            rows.append(Row(row["step"], conditions(row["when"], mods), row["use"], _split(row["omens"], "+"), choose, row["end"], 1))
+            continue
         if bool(choose) != (row["use"] == "reveal"):
-            raise StrategyError(f"{row['step']}: a reveal needs a choice, and nothing else takes one")
+            raise StrategyError(f"{row['step']}: a reveal needs a choice, a forgemark a side, and nothing else takes one")
+        avoid = choose[-1].removeprefix(AVOID) if choose and choose[-1].startswith(AVOID) else ""
+        choose = choose[:-1] if avoid else choose
+        if avoid and not choose:
+            raise StrategyError(f"{row['step']}: a choice needs a name to take before what it avoids")
         at_once = choose.index(REROLL) if REROLL in choose else len(choose)
         if REROLL in choose and at_once in (0, len(choose) - 1):
             raise StrategyError(f"{row['step']}: reroll stands between two names")
         choose = choose[:at_once] + choose[at_once + 1:]
-        for unknown in set(choose) - set(mods):
+        for unknown in {*choose, *filter(None, [avoid])} - set(mods):
             raise StrategyError(f"{row['step']}: {unknown!r} is not a name in mods.csv")
-        rows.append(Row(row["step"], conditions(row["when"], mods), row["use"], _split(row["omens"], "+"), choose, row["end"], at_once))
+        rows.append(Row(row["step"], conditions(row["when"], mods), row["use"], _split(row["omens"], "+"), choose, row["end"], at_once, avoid))
     if not any(r.end == "done" for r in rows):
         raise StrategyError("no row ends in done")
     start, sold_by = head["start"], tuple(head["sold_by"])
-    for unknown in {*start["mods"], *sold_by} - set(mods):
+    for unknown in {*(name.removeprefix(FRACTURED) for name in start["mods"]), *sold_by} - set(mods):
         raise StrategyError(f"strategy.json: {unknown!r} is not a name in mods.csv")
     return Strategy(source.name, head["title"], head["kind"], head["item_level"], start["rarity"], tuple(start["mods"]), start["note"],
                     sold_by, tuple(rows), mods)

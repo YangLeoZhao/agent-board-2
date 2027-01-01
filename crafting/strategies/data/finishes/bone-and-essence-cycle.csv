@@ -1,0 +1,7 @@
+step,when,use,omens,choose,end
+Desecrate the last {side},{missing}; desecrated = 0,{bone},Omen of {omen} Necromancy,,
+Reveal,unrevealed = 1,reveal,,{take} > not {essence mod},
+Wipe the miss with an essence,{missing},{essence},,,
+Double slam the {other side}es,{other side}es = 1,{slam},Omen of Greater Exaltation,,
+Slam the last {other side},{other side}es = 2,{slam},,,
+Finished,{have},,,,done

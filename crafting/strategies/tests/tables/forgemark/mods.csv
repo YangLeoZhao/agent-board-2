@@ -1,0 +1,5 @@
+name,mod,tier
+proj,+# to Level of all Projectile Skills,T1
+spirit,+# to Spirit,T2
+good,#% increased maximum Energy Shield | #% increased maximum Life | +# to maximum Life | +# to maximum Energy Shield | #% increased Rarity of Items found (prefix),T2
+defences,#% increased Global Defences,any
