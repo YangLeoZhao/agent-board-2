@@ -1083,3 +1083,97 @@ describe("server/github/observe", () => {
     expect(reruns.get("main998:77")).toBe(1);
   });
 });
+
+describe("a cancelled check while its workflow still runs on the head (T446)", () => {
+  const A = 143469753423;
+  const B = 143469755264;
+  const CI = 442619677;
+  const OLD = 466599094;
+  const required = ["model-check", "conformance", "test"];
+  const runsPath = "/repos/o/r/actions/runs?head_sha=head111&per_page=100";
+  const check = (id: number, name: string, status: string, conclusion: string | null, suite: number | null) => ({
+    id, name, status, conclusion, check_suite: suite === null ? null : { id: suite },
+  });
+  const first = [
+    check(164241046560, "model-check", "completed", "cancelled", A),
+    check(164241046599, "conformance", "completed", "cancelled", A),
+    check(164241056290, "test", "completed", "cancelled", A),
+    check(164241058373, "model-check", "completed", "success", B),
+    check(164241058703, "conformance", "completed", "success", B),
+    check(164241058527, "test-shard (1)", "in_progress", null, B),
+  ];
+  const firstRuns = [164241056290, 164241058373, 164241058703];
+  const runA = (status = "completed") => ({ id: 1, workflow_id: CI, check_suite_id: A, status });
+  const runB = (status = "completed") => ({ id: 2, workflow_id: CI, check_suite_id: B, status });
+  const oldTests = (status = "completed") => ({ id: 3, workflow_id: OLD, check_suite_id: 9003, status });
+
+  const observe = (checkRuns: unknown[], routes: Record<string, FakeRoute> = {}) => {
+    const server = makeServer(basePrRoutes({ [`GET ${prChecksPath}`]: { body: { check_runs: checkRuns } }, ...routes }));
+    const obs = new GitHubObserver(server.auth, { owner: "o", repo: "r", requiredChecks: required });
+    return { obs, calls: server.calls };
+  };
+  const listing = (workflow_runs: unknown) => ({ [`GET ${runsPath}`]: { body: { workflow_runs } } });
+
+  test("observePr: pending while the sibling run goes on", async () => {
+    const { obs, calls } = observe(first, listing([runA(), runB("in_progress")]));
+    expect((await obs.observePr(42)).ci).toEqual({ sha: "head111", state: "pending", runs: firstRuns });
+    expect(calls.filter((c) => c.path === runsPath)).toHaveLength(1);
+
+    for (const runs of [[runA(), runB()], [runA(), runB(), oldTests("in_progress")], [runB("in_progress")]]) {
+      const { obs } = observe(first, listing(runs));
+      expect((await obs.observePr(42)).ci).toEqual({ sha: "head111", state: "error", runs: firstRuns });
+    }
+  });
+
+  test("observePr: pending while the cancelled run is re-run", async () => {
+    const { obs } = observe(first.slice(0, 3), listing([runA("queued")]));
+    expect((await obs.observePr(42)).ci.state).toBe("pending");
+
+    const page2 = "/repos/o/r/actions/runs?head_sha=head111&per_page=100&page=2";
+    const paged = observe(first, {
+      [`GET ${runsPath}`]: {
+        body: { workflow_runs: [runA()] },
+        headers: { link: `<https://api.example${page2}>; rel="next"` },
+      },
+      [`GET ${page2}`]: { body: { workflow_runs: [runB("queued")] } },
+    });
+    expect((await paged.obs.observePr(42)).ci.state).toBe("pending");
+    expect(paged.calls.map((c) => c.path).filter((p) => p.startsWith("/repos/o/r/actions/runs"))).toEqual([runsPath, page2]);
+  });
+
+  test("observePr reads the workflow runs for no other reading", async () => {
+    const newer = (name: string, status: string, conclusion: string | null, suite: number | null = B) =>
+      check(164244903252, name, status, conclusion, suite);
+    const cases: [unknown[], string][] = [
+      [[...first, newer("test", "completed", "success")], "pass"],
+      [[...first, newer("test", "completed", "failure")], "fail"],
+      [[...first, newer("test", "in_progress", null)], "pending"],
+      [[...first, newer("test", "completed", "timed_out")], "error"],
+      [[...first, newer("conformance", "completed", "timed_out")], "error"],
+      [[...first, newer("conformance", "completed", "failure")], "fail"],
+    ];
+    for (const [checkRuns, state] of cases) {
+      const { obs, calls } = observe(checkRuns, { [`GET ${annotationsPath(164244903252)}`]: { body: [] } });
+      expect((await obs.observePr(42)).ci.state, state).toBe(state);
+      expect(calls.some((c) => c.path.startsWith("/repos/o/r/actions/runs")), state).toBe(false);
+    }
+
+    const rerun = observe(
+      [...first, newer("test", "completed", "success"), check(164244999999, "test", "completed", "cancelled", A)],
+      listing([runA(), runB(), oldTests()]),
+    );
+    expect((await rerun.obs.observePr(42)).ci.state).toBe("error");
+  });
+
+  test("observePr rejects the reading when the list fails", async () => {
+    for (const routes of [
+      { [`GET ${runsPath}`]: { status: 500, body: { message: "boom" } } },
+      { [`GET ${runsPath}`]: { body: {} } },
+      listing(null),
+      {},
+    ]) {
+      const { obs } = observe(first, routes);
+      await expect(obs.observePr(42)).rejects.toThrow();
+    }
+  });
+});
