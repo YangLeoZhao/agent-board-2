@@ -1,0 +1,4 @@
+name,mod,tier
+percent,#% increased Physical Damage,T1
+hybrid,"#% increased Physical Damage, +# to Accuracy Rating",T2
+flat,Adds # to # Physical Damage,T2

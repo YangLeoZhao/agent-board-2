@@ -1,0 +1,6 @@
+step,when,use,omens,choose,end
+Desecrate the {side},{missing}; desecrated = 0; {side}es < 3,{bone},Omen of {omen} Necromancy,,
+Reveal,unrevealed = 1,reveal,Omen of Abyssal Echoes,{take},
+Clear a missed reveal,{missing},Orb of Annulment,Omen of Light,,
+Finished,mods = 6,,,,done
+Fill the item,mods < 6,{slam},,,

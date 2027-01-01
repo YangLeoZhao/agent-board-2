@@ -20,7 +20,7 @@ TRIAL = {
 
 
 def fake(name, cost, sale):
-    return R.Scored(name, "test", SimpleNamespace(cost=cost, sale=sale, unpriced=() if sale is not None else ("T1",)))
+    return R.Scored(name, "test", SimpleNamespace(cost=cost, sale=sale, spread=None, unpriced=() if sale is not None else ("T1",)))
 
 
 class TheTrial(unittest.TestCase):
@@ -43,7 +43,7 @@ class Refused(unittest.TestCase):
     def test_broken_routes_give_their_reason(self):
         for says, route in [
                 ("no currency called 'Super Exalted Orb'", {"change": {"Double slam": {"use": "Super Exalted Orb"}}}),
-                ("cannot use Omen of Whittling yet", {"change": {"Clear bad prefixes": {"use": "Chaos Orb", "omens": "Omen of Whittling"}}}),
+                ("cannot use Omen of the Liege yet", {"change": {"Clear bad prefixes": {"use": "Chaos Orb", "omens": "Omen of the Liege"}}}),
                 ("already has its crafted mod", {"add": [{"before": "Double slam", "step": "Second Hysteria", "when": "prefixes = 0", "use": "Essence of Hysteria"}]}),
                 ("not the target", {"change": {"Desecrate": {"when": "prefixes = 9"}, "Finished": {"when": "flat = 2"}}}),
                 ("no opening 'other'", {"opening": {"name": "other"}}),

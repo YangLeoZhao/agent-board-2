@@ -1,0 +1,42 @@
+{
+ "base": {
+  "mod": "crit",
+  "div": 9,
+  "source": "trade site 2027-01-01, average of the four cheapest (8, 8, 10, 10) of 99 listed; magic gloves with armour, 30%+ crit chance, item level 80+, two sockets; asking prices"
+ },
+ "other bases": {
+  "melee": {
+   "div": 29.5,
+   "source": "trade site 2027-01-01, average of the four cheapest (22, 30, 30, 36) of 94 listed, same filters; all four are STR/INT, the cheapest STR/DEX seen is 45; asking prices"
+  }
+ },
+ "scrap": {
+  "div": 0.47,
+  "source": "trade site 2027-01-01, the cheapest (9 chaos) of 113 rare STR/DEX gloves with a fractured 30%+ crit chance, any item level and sockets; then 12 and 12 chaos, 1, 1, 1, 1 div; asking prices"
+ },
+ "sales": {
+  "source": "smoothed over 94 three-flat gloves (all T4 or better, uncorrupted) that left the listing monitor from 2026-12-24 to 2027-01-01, 25 of them confirmed, all before 2026-12-31; last asking price; same method as 2026-12-30",
+  "div": {
+   "T1 T1 T1": 1311,
+   "T1 T1 T2": 541,
+   "T1 T1 T3": 419,
+   "T1 T1 T4": 420,
+   "T1 T2 T2": 457,
+   "T1 T2 T3": 354,
+   "T1 T2 T4": 355,
+   "T1 T3 T3": 274,
+   "T1 T3 T4": 275,
+   "T1 T4 T4": 276,
+   "T2 T2 T2": 385,
+   "T2 T2 T3": 299,
+   "T2 T2 T4": 299,
+   "T2 T3 T3": 231,
+   "T2 T3 T4": 232,
+   "T2 T4 T4": 233,
+   "T3 T3 T3": 179,
+   "T3 T3 T4": 180,
+   "T3 T4 T4": 180,
+   "T4 T4 T4": 181
+  }
+ }
+}

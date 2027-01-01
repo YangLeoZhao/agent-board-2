@@ -1,0 +1,5 @@
+step,when,use,omens,choose,end
+Corrupt it into hidden mods,desecrated = 0,{bone},Omen of Putrefaction,,
+Reveal,unrevealed > 0,reveal,,{take},
+Finished,{good},,,,done
+Sell it cheap,desecrated > 0,,,,scrap

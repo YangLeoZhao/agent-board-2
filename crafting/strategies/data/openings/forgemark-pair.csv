@@ -1,0 +1,7 @@
+step,when,use,omens,choose,end
+Augment,rarity = magic; mods = 1,{augment},,,
+Regal,rarity = magic; mods = 2,{regal},,,
+Exalt a second {side},fractured = 0; forgemark = 0; {side}es = 1,Exalted Orb,Omen of {omen} Exaltation,,
+Put a forgemark on each {side},fractured = 0; forgemark < 2,{mark},,{side}es,
+Reforge both,forgemark = 2,reforge,,,
+Sell a bad pair,{bad pair},,,,scrap

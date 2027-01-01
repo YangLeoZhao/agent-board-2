@@ -1,0 +1,9 @@
+step,when,use,omens,choose,end
+Augment,rarity = magic; mods = 1,Perfect Orb of Augmentation,,,
+Regal,rarity = magic; mods = 2,Perfect Regal Orb,,,
+Exalt to four,fractured = 0; mods = 3,Greater Exalted Orb,,,
+Fracture,fractured = 0; mods = 4,Fracturing Orb,,,
+Dress up a miss and sell it,fractured {key} = 0,Greater Exalted Orb,Omen of Greater Exaltation,,scrap
+Annul down to two,desecrated = 0; {second} = 0; mods > 2,Orb of Annulment,,,
+Chaos for {second},{second} = 0,{chaos},,,
+Annul a spare,desecrated = 0; mods > 2,Orb of Annulment,,,

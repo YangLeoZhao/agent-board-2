@@ -1,0 +1,38 @@
+{
+ "title": "Spirit on an amulet with two good fractured prefixes",
+ "kind": "Amulet",
+ "item_level": 82,
+ "start": {
+  "rarity": "magic",
+  "mods": [
+   "proj"
+  ],
+  "note": "magic amulet"
+ },
+ "finish": {
+  "name": "bone-and-essence-cycle",
+  "side": "prefix",
+  "omen": "Sinistral",
+  "bone": "Preserved Collarbone",
+  "take": "spirit",
+  "missing": "spirit = 0",
+  "have": "spirit > 0",
+  "essence": "Perfect Essence of Enhancement",
+  "essence mod": "defences",
+  "other side": "suffix",
+  "slam": "Greater Exalted Orb"
+ },
+ "sold_by": [
+  "spirit"
+ ],
+ "source": "Leo on 2026-12-31: forgemarks on two prefixes, reforge, then loop bones until spirit",
+ "opening": {
+  "name": "forgemark-pair",
+  "side": "prefix",
+  "omen": "Sinistral",
+  "mark": "Eternal Gold",
+  "augment": "Orb of Augmentation",
+  "regal": "Regal Orb",
+  "bad pair": "fractured good < 2"
+ }
+}
