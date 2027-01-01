@@ -1511,7 +1511,8 @@ test("slow", async () => {
   /** Commits src/b.test.ts failing. */
   function failB(repo: string): void {
     const file = join(repo, "src", "b.test.ts");
-    writeFileSync(file, readFileSync(file, "utf8").replace("expect(2).toBe(2);", "expect(2).toBe(3);"));
+    // Larger than the slow test: with one processor vitest runs the larger file first, and the failing file must be listed.
+    writeFileSync(file, readFileSync(file, "utf8").replace("expect(2).toBe(2);", "expect(2).toBe(3);") + "//" + "x".repeat(2000) + "\n");
     git(repo, "commit", "-q", "-am", "failing test");
   }
 
