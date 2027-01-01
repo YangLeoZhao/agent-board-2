@@ -11,6 +11,7 @@ from pathlib import Path
 from poecalc.bench import Bench, CraftError, Item, Mod
 from poecalc.crafts import CRAFTS
 from poecalc.data import Assumptions, DataError, ModData, Prices
+from poecalc.estimate import estimate
 from poecalc.solve import PlanError, Step, solve
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -80,6 +81,21 @@ class FullCrafts(unittest.TestCase):
             for grade, chance in theirs["grades"].items():
                 with self.subTest(craft=name, grade=grade):
                     self.assertAlmostEqual(result.chance(lambda item: c.grade(item) == grade), chance, places=9)
+
+    def test_estimate_as_values(self):
+        """What research/rank.py reads: the same cost and results as the report prints, and the dates they rest on."""
+        mods = ModData()
+        for name, cost in (("gloves", 72.4), ("amulet", 144.5)):
+            with self.subTest(name):
+                e, c = estimate(name, mods, "2026-12-30"), craft(name)
+                result = solve(c.start, c.plan)
+                self.assertEqual((e.prices, e.mods), ("2026-12-30", mods.version))
+                self.assertEqual(round(e.cost, 1), cost)
+                self.assertAlmostEqual(sum(e.chances.values()), 1)
+                for grade, chance in e.chances.items():
+                    self.assertAlmostEqual(result.chance(lambda item: c.grade(item) == grade), chance)
+        self.assertEqual(estimate("amulet", mods, "2026-12-30").guesses["catalyst_boost"][0], Assumptions()["catalyst_boost"])
+        self.assertLess(estimate("amulet", mods, "2026-12-30", catalyst_boost=4).cost, 144.5)
 
     def test_same_input_same_answer(self):
         first, second = (solve(c.start, c.plan) for c in (craft("gloves"), craft("gloves")))
