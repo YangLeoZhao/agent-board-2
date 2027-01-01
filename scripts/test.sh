@@ -66,10 +66,10 @@ limited_tests() {
 }
 
 # For tests stopped at their limit, with their output in the file given: fails when it lists a failed test
-# file, as vitest does off a terminal (` <mark> <path> (3 tests | 1 failed)`, or `(0 test)` for one it could
-# not read), else leaves them to CI.
+# file, else leaves them to CI. Vitest marks a failed file with ❯ (` ❯ <path> (3 tests | 1 failed)`;
+# `(0 test)` for one it could not read; `(1 test)` or `(1 test | 1 skipped)` for one whose hook failed).
 tests_stopped() {
-  if grep -qE '^ [^ ]+ [^ ]+ \((0 test|[0-9]+ tests? \| [0-9]+ failed)' "$1"; then
+  if grep -qE '^ ❯ [^ ]+ \([0-9]+ tests?( \||\))' "$1"; then
     echo "test.sh: the tests have not ended within $limit_tests s, and a test file had failed by then"
     return 1
   fi

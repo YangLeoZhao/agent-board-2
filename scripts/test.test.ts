@@ -1516,8 +1516,7 @@ test("slow", async () => {
   }
 
   /** `--changed` with LIMIT_TESTS of 2 seconds, or twice as many while vitest was stopped before the slow test began. */
-  function runStopped(repo: string, ids: string, env: Record<string, string> = {}) {
-    let seconds = 2;
+  function runStopped(repo: string, ids: string, env: Record<string, string> = {}, seconds = 2) {
     let r = runChanged(repo, [], { TEST_IDS: ids, LIMIT_TESTS: String(seconds), ...env });
     while (seconds < 32 && readIds(ids).includes(0)) {
       seconds *= 2;
@@ -1609,40 +1608,55 @@ process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
     await expectGone(readIds(ids));
   });
 
-  test("the pattern of a failed test file finds a failing file and one that cannot be read, and no other", () => {
+  test("the pattern of a failed test file finds a failing file, one that cannot be read and those whose hooks fail, and no other", () => {
     const repo = makeScratchRepo();
     failB(repo);
     writeFileSync(join(repo, "server", "broken.test.ts"), 'import { x } from "./not-there.ts";\nexport const y = x;\n');
     git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "a test that cannot be read");
+    for (const hook of ["beforeAll", "afterAll"]) {
+      writeFileSync(
+        join(repo, "server", `${hook}.test.ts`),
+        `import { ${hook}, test } from "vitest";\n${hook}(() => { throw new Error("hook"); });\ntest("t", () => {});\n`,
+      );
+    }
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "a test that cannot be read, and two whose hooks fail");
     writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
     // FORCE_COLOR as CI's CI variable: vitest colours its output then, unless scripts/test.sh says not to.
-    const r = runChanged(repo, [], { FORCE_COLOR: "1" });
-    expect(r.status, r.stdout + r.stderr).not.toBe(0);
-    expect(r.stdout).toContain("test.sh: reduced (1 files)");
-    const files = [...r.stdout.matchAll(failedFile())].map((m) => m[0].split(" ")[2]).sort();
-    expect(files, r.stdout).toEqual(["server/broken.test.ts", "src/b.test.ts"]);
+    for (const agent of [undefined, "1"]) {
+      const r = runChanged(repo, [], { FORCE_COLOR: "1", AI_AGENT: agent, CLAUDECODE: undefined, CLAUDE_CODE: undefined });
+      expect(r.status, r.stdout + r.stderr).not.toBe(0);
+      expect(r.stdout).toContain("test.sh: reduced (1 files)");
+      const files = [...r.stdout.matchAll(failedFile())].map((m) => m[0].split(" ")[2]).sort();
+      expect(files, r.stdout).toEqual(["server/afterAll.test.ts", "server/beforeAll.test.ts", "server/broken.test.ts", "src/b.test.ts"]);
+    }
   });
 
-  test("tests stopped at LIMIT_TESTS after a test file had failed fail the command, with no lima guard", async () => {
-    const repo = makeScratchRepo();
-    failB(repo);
-    addSlow(repo);
-    const ids = idsDir();
-    writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
-    const r = runChanged(repo, [], { TEST_IDS: ids, LIMIT_TESTS: "15", FORCE_COLOR: "1" });
-    if ([...r.stdout.matchAll(failedFile())].some((m) => m[0].includes(" src/b.test.ts "))) {
-      expect(r.status, r.stdout + r.stderr).toBe(1);
-      expect(r.stdout).toContain(`${STOPPED} 15 s, and a test file had failed by then\n`);
-      expect(r.stdout).not.toContain("left to CI");
-      expect(lima(r)).toEqual([]);
-    } else {
-      // A machine too slow for the failing file to end within 15 seconds.
-      expect(r.status, r.stdout + r.stderr).toBe(0);
-      expect(r.stdout).toContain(left(15));
-    }
-    await expectGone(readIds(ids));
-  });
+  for (const [name, changed, mode] of [["a fallback's", "data.json", "reduced"], ["related", "runner/helper.ts", "related"]] as const) {
+    test(`${name} tests stopped at LIMIT_TESTS after a test file had failed fail the command, with no lima guard`, async () => {
+      const repo = makeScratchRepo();
+      failB(repo);
+      addSlow(repo);
+      const ids = idsDir();
+      writeFileSync(join(repo, changed), changed === "data.json" ? "{\"x\":1}\n" : "export const h = 1; // edited\n");
+      // Uncommitted, so that `related` runs it.
+      const failing = join(repo, "src", "b.test.ts");
+      if (mode === "related") writeFileSync(failing, readFileSync(failing, "utf8") + "// edited\n");
+      const { r, seconds } = runStopped(repo, ids, { FORCE_COLOR: "1" }, 15);
+      expect(r.stdout).toContain(`test.sh: ${mode} (`);
+      if ([...r.stdout.matchAll(failedFile())].some((m) => m[0].includes(" src/b.test.ts "))) {
+        expect(r.status, r.stdout + r.stderr).toBe(1);
+        expect(r.stdout).toContain(`${STOPPED} ${seconds} s, and a test file had failed by then\n`);
+        expect(r.stdout).not.toContain("left to CI");
+        expect(lima(r)).toEqual([]);
+      } else {
+        // A machine too slow for the failing file to end within the limit.
+        expect(r.status, r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain(left(seconds));
+      }
+      await expectGone(readIds(ids));
+    });
+  }
 
   test("with no argument the tests have no limit", () => {
     const repo = makeScratchRepo();
