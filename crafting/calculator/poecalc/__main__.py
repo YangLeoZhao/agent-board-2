@@ -4,27 +4,22 @@ import sys
 
 from .bench import CraftError
 from .crafts import CRAFTS
-from .data import Assumptions, DataError, ModData, Prices
-from .solve import PlanError, solve
+from .data import DataError, ModData
+from .estimate import estimate
+from .solve import PlanError
 
 
 def report(craft_name, mods, prices_version=None, **overrides):
-    assume = Assumptions(**overrides)
-    prices = Prices(prices_version, extra=assume.base_prices)
-    craft = CRAFTS[craft_name](mods, assume)
-    result = solve(craft.start, craft.plan)
-    lines = [craft.title, f"  mods {mods.version} (patch {mods.patch}), prices {prices.version}", "",
-             f"  Expected cost: {result.cost(prices):.1f} div", "", "  Expected use per finished item"]
-    for name, amount in sorted(result.uses.items(), key=lambda u: -u[1] * prices[u[0]]):
-        lines.append(f"    {name:34} {amount:8.2f} x {prices[name]:<8.4g} = {amount * prices[name]:6.2f} div")
+    e = estimate(craft_name, mods, prices_version, **overrides)
+    lines = [e.title, f"  mods {e.mods} (patch {e.patch}), prices {e.prices}", "",
+             f"  Expected cost: {e.cost:.1f} div", "", "  Expected use per finished item"]
+    for name, (amount, price) in sorted(e.uses.items(), key=lambda u: -u[1][0] * u[1][1]):
+        lines.append(f"    {name:34} {amount:8.2f} x {price:<8.4g} = {amount * price:6.2f} div")
     lines += ["", "  What you end up with"]
-    grades = {}
-    for item, p in result.outcomes.items():
-        grades[craft.grade(item)] = grades.get(craft.grade(item), 0) + p
-    lines += [f"    {p:6.1%}  {grade}" for grade, p in sorted(grades.items(), key=lambda g: -g[1])]
-    if craft.guesses:
+    lines += [f"    {p:6.1%}  {grade}" for grade, p in sorted(e.chances.items(), key=lambda g: -g[1])]
+    if e.guesses:
         lines += ["", "  Rests on guesses"]
-        lines += [f"    {g} = {assume[g]}: {assume.guesses[g]['why']}" for g in craft.guesses]
+        lines += [f"    {g} = {value}: {why}" for g, (value, why) in e.guesses.items()]
     return "\n".join(lines)
 
 

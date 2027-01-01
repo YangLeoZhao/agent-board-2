@@ -18,6 +18,7 @@ Plain Python 3.9 or newer, nothing to install, no network.
 | `poecalc/currencies.py` | Every currency by its own name, `use(bench, item, "Vaal Orb", ["Omen of Corruption"])`, and the list of what is supported |
 | `poecalc/solve.py` | Follows a plan to the end, loops included, and adds up cost and results |
 | `poecalc/crafts.py` | The crafts, each a plan: look at the item, say what to click next |
+| `poecalc/estimate.py` | A craft's expected cost, chance of each result and price date as values, for `research/rank.py` |
 | `poecalc/data.py` | Loads the dated files in `data/` |
 | `data/mods/`, `data/prices/` | Craft of Exile's mods and weights, and poe.ninja prices, one file per date |
 | `data/extra/` | What Craft of Exile lacks, from poe2db: corruption, Bloodvials, emotions, rune mods, Diamonds, Time-Lost jewels, traps |
