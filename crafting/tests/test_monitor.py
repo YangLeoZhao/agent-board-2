@@ -1,6 +1,7 @@
 """The listing monitor's query builder and its sold-or-relisted rule, on a copy in a temporary folder. No requests."""
 import contextlib
 import importlib.util
+import json
 import os
 import pathlib
 import shutil
@@ -140,6 +141,71 @@ class Settle(MonitorCase):
         self.settle({"a": listing("alice", gone=T0 + 7200), "b": listing("alice", first=T0 + 7300, last=T0 + 9000)})
         self.assertFalse(os.path.exists(os.path.join(self.m.DIR, "events.jsonl")))
         self.assertFalse(os.path.exists(os.path.join(self.m.DIR, "items.json")))
+
+
+def fallback_lines(m):
+    return [l for l in pathlib.Path(m.DIR, "run.log").read_text().splitlines() if "could not read the price snapshot" in l]
+
+
+class Rates(MonitorCase):
+    """RATE comes from the newest file in calculator/data/prices/ beside the copied monitor."""
+    def snapshot(self, name, text):
+        prices = pathlib.Path(self.dir) / "calculator" / "data" / "prices"
+        prices.mkdir(parents=True, exist_ok=True)
+        (prices / name).write_text(text)
+
+    def prices(self, chaos, exalted, mirror):
+        return json.dumps({"unit": "divine", "prices": {"Chaos Orb": chaos, "Exalted Orb": exalted, "Mirror of Kalandra": mirror, "Divine Orb": 1}})
+
+    def test_the_newest_snapshot_is_used(self):
+        self.snapshot("2026-12-26.json", self.prices(0.05, 0.003, 2033))
+        self.snapshot("2026-12-30.json", self.prices(0.06485, 0.002837, 3755))
+        before = len(fallback_lines(self.m))
+        self.assertEqual(self.m.load_rates(), {"divine": 1.0, "chaos": 0.06485, "exalted": 0.002837, "mirror": 3755.0})
+        self.assertEqual(len(fallback_lines(self.m)), before)
+
+    def test_no_snapshot_falls_back_and_logs_once(self):
+        # setUp already imported the monitor with no prices folder beside it
+        self.assertEqual(self.m.RATE, self.m.FALLBACK_RATE)
+        self.assertEqual(len(fallback_lines(self.m)), 1)
+
+    def test_a_broken_newest_snapshot_falls_back_and_logs(self):
+        self.snapshot("2026-12-26.json", self.prices(0.05, 0.003, 2033))
+        for broken in ("{not json", json.dumps({"unit": "divine", "prices": {"Chaos Orb": 0.06, "Exalted Orb": 0.003}}),
+                       self.prices(0.06, 0.003, 0), self.prices(0.06, "0.003", 3755), json.dumps({"unit": "exalted", "prices": {}})):
+            self.snapshot("2026-12-30.json", broken)
+            before = len(fallback_lines(self.m))
+            self.assertEqual(self.m.load_rates(), self.m.FALLBACK_RATE, broken)
+            self.assertEqual(len(fallback_lines(self.m)), before + 1, broken)
+
+
+class Repriced(MonitorCase):
+    """check() on one followed listing, with the search and the lookup answered in place of the trade site."""
+    def check(self, old_raw, new_amount, new_currency, rate):
+        m = self.m
+        m.RATE = rate
+        m.items = {"a": {"keys": ["t"], "first_seen": T0, "div": 1.04, "raw": old_raw, "base": "Vaal Mitts", "ilvl": 80, "mods": MODS, "seller": "alice"}}
+        m.state = {"t": {"cohort": {"a": {"since": T0, "last": T0}}, "ts": T0}}
+        listing = {"id": "a", "listing": {"price": {"amount": new_amount, "currency": new_currency}, "indexed": "x", "account": {"name": "alice"}},
+                   "item": {"baseType": "Vaal Mitts", "ilvl": 80}}
+
+        def call(url, body=None, pause=None):
+            return {"result": [listing]} if "/fetch/" in url else {"result": ["a"], "total": 1, "id": "q"}
+        with mock.patch.object(m, "call", call):
+            self.assertTrue(m.check(m.H("t", "made up", "armour.gloves", [m.EF(m.PROJ, 2)])))
+        p = pathlib.Path(m.DIR, "events.jsonl")
+        events = [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+        return [e for e in events if e["event"] == "repriced"], m.state["t"]["last"]["repriced"]
+
+    def test_a_new_rate_with_the_same_raw_price_is_not_repriced(self):
+        events, count = self.check("25 chaos", 25, "chaos", {"divine": 1.0, "chaos": 0.06485})
+        self.assertEqual((events, count), ([], 0))
+        self.assertEqual(self.m.items["a"]["div"], 1.62)
+
+    def test_a_new_raw_price_is_repriced(self):
+        events, count = self.check("25 chaos", 30, "chaos", {"divine": 1.0, "chaos": 1 / 24.0})
+        self.assertEqual(count, 1)
+        self.assertEqual([(e["from"], e["to"], e["raw_from"], e["raw_to"]) for e in events], [(1.04, 1.25, "25 chaos", "30 chaos")])
 
 
 class AfterRun(MonitorCase):

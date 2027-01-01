@@ -28,7 +28,9 @@ SEARCH_URL = "%s/search/poe2/%s" % (BASE, urllib.parse.quote(LEAGUE))
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 CAFILE = "/etc/ssl/cert.pem"  # macOS system CA bundle; elsewhere the system's default certificates
 CTX = ssl.create_default_context(cafile=CAFILE if os.path.exists(CAFILE) else None)
-RATE = {"divine": 1.0, "exalted": 1 / 301.0, "chaos": 1 / 24.0, "mirror": 1960.0}  # as of 2026-12-24
+PRICES = os.path.join(HERE, "..", "calculator", "data", "prices")  # dated currency snapshots, in div; the newest gives RATE
+FALLBACK_RATE = {"divine": 1.0, "exalted": 1 / 301.0, "chaos": 1 / 24.0, "mirror": 1960.0}  # as of 2026-12-24
+SNAPSHOT_NAME = {"exalted": "Exalted Orb", "chaos": "Chaos Orb", "mirror": "Mirror of Kalandra"}
 GROUP_SIZE = 14
 SEARCH_PAUSE, FETCH_PAUSE = 14, 45
 # Pacing, learned the hard way (five blocks on 2026-12-24 and 25, each about ten minutes for the whole address):
@@ -58,6 +60,31 @@ def stamp(t):
 
 def log(s):
     LOG.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), s)); LOG.flush()
+
+
+def load_rates():
+    """Currency -> div from the newest price snapshot; FALLBACK_RATE, with one line in the run log, if it cannot be read."""
+    try:
+        files = sorted(f for f in os.listdir(PRICES) if f.endswith(".json"))
+        if not files:
+            raise ValueError("no snapshot in %s" % PRICES)
+        with open(os.path.join(PRICES, files[-1])) as f:
+            snap = json.load(f)
+        if snap.get("unit") != "divine":
+            raise ValueError("%s is not priced in divine" % files[-1])
+        rate = {"divine": 1.0}
+        for cur, name in SNAPSHOT_NAME.items():
+            v = snap["prices"].get(name)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+                raise ValueError("no price for %s in %s" % (name, files[-1]))
+            rate[cur] = float(v)
+        return rate
+    except Exception as e:
+        log("could not read the price snapshot (%s); using the fixed rates of 2026-12-24" % (e,))
+        return dict(FALLBACK_RATE)
+
+
+RATE = load_rates()
 
 
 # ---------------------------------------------------------------- requests
@@ -362,10 +389,9 @@ def check(h):
                 "hours_seen": round((NOW - it.get("first_seen", NOW)) / 3600, 1), "mods": it.get("mods"), "sample": True})
             del cohort[i]
         else:
-            old = it.get("div")
-            if old is not None and chk[i]["div"] is not None and abs(old - chk[i]["div"]) > 0.01:
+            if it.get("raw") is not None and it["raw"] != chk[i]["raw"]:  # the seller's own price, not its value in div
                 repriced += 1
-                ev({"key": key, "id": i, "event": "repriced", "from": old, "to": chk[i]["div"]})
+                ev({"key": key, "id": i, "event": "repriced", "from": it.get("div"), "to": chk[i]["div"], "raw_from": it["raw"], "raw_to": chk[i]["raw"]})
             it.update(chk[i])
             cohort[i]["last"] = NOW
     # 2. top the sample up with the cheapest listings not yet followed
