@@ -7,10 +7,13 @@ import unittest
 from collections import Counter
 from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
 
 from poecalc.bench import Bench, CraftError, Item, Mod
 from poecalc.crafts import CRAFTS
-from poecalc.data import Assumptions, DataError, ModData, Prices
+from poecalc import data
+from poecalc.data import Assumptions, DataError, ModData, Prices, base_price
 from poecalc.estimate import estimate
 from poecalc.solve import PlanError, Step, solve
 
@@ -85,21 +88,54 @@ class FullCrafts(unittest.TestCase):
     def test_estimate_as_values(self):
         """What research/rank.py reads: the same cost and results as the report prints, and the dates they rest on."""
         mods = ModData()
-        for name, cost in (("gloves", 72.4), ("amulet", 144.5)):
+        for name, day, base_day, cost in (("gloves", "2026-12-30", "2026-12-30", 149.2), ("amulet", "2026-12-26", "2026-12-25", 108.2)):
             with self.subTest(name):
-                e, c = estimate(name, mods, "2026-12-30"), craft(name)
+                e, c = estimate(name, mods, day), craft(name)
                 result = solve(c.start, c.plan)
-                self.assertEqual((e.prices, e.mods), ("2026-12-30", mods.version))
+                self.assertEqual((e.prices, e.base.date, e.mods), (day, base_day, mods.version))
                 self.assertEqual(round(e.cost, 1), cost)
+                self.assertEqual({n: date for n, (_, _, date) in e.uses.items()}, {n: base_day if n == c.base[0] else day for n in result.uses})
+                self.assertAlmostEqual(sum(amount * price for amount, price, _ in e.uses.values()), e.cost)
                 self.assertAlmostEqual(sum(e.chances.values()), 1)
                 for grade, chance in e.chances.items():
                     self.assertAlmostEqual(result.chance(lambda item: c.grade(item) == grade), chance)
-        self.assertEqual(estimate("amulet", mods, "2026-12-30").guesses["catalyst_boost"][0], Assumptions()["catalyst_boost"])
-        self.assertLess(estimate("amulet", mods, "2026-12-30", catalyst_boost=4).cost, 144.5)
+        self.assertEqual(estimate("amulet", mods, "2026-12-26").guesses["catalyst_boost"][0], Assumptions()["catalyst_boost"])
+        self.assertLess(estimate("amulet", mods, "2026-12-26", catalyst_boost=4).cost, 108.2)
 
     def test_same_input_same_answer(self):
         first, second = (solve(c.start, c.plan) for c in (craft("gloves"), craft("gloves")))
         self.assertEqual(first, second)
+
+
+class BasePrices(unittest.TestCase):
+    def price(self, currency_date, **files):
+        """The made-up base price used with currency prices of that date. A file is named d20270101 for 2027-01-01."""
+        with TemporaryDirectory() as folder, mock.patch.object(data, "BASES", Path(folder)):
+            (Path(folder) / "hat").mkdir()
+            for name, raw in files.items():
+                (Path(folder) / "hat" / f"{name[1:5]}-{name[5:7]}-{name[7:]}.json").write_text(json.dumps(raw), encoding="utf-8")
+            return base_price("hat", "brim", currency_date)
+
+    @staticmethod
+    def file(div, source="asks"):
+        return {"base": {"mod": "feather", "div": 1, "source": "asks"}, "other bases": {"brim": {"div": div, "source": source}}}
+
+    def test_the_nearest_day_is_used(self):
+        files = {"d20261230": self.file(2), "d20261231": self.file(3), "d20270102": self.file(5)}
+        for day, div in (("2026-12-30", 2), ("2026-12-31", 3), ("2027-01-01", 5), ("2027-01-03", 5)):
+            with self.subTest(day):
+                self.assertEqual(self.price(day, **files).div, div)
+
+    def test_an_old_missing_or_unexplained_price_is_refused(self):
+        for name, files, said in (("none", {}, "no dated file"), ("two days off", {"d20261230": self.file(2)}, "the nearest is from 2026-12-30"),
+                                  ("another base", {"d20270101": {"base": {"mod": "feather", "div": 1, "source": "asks"}}}, "no price with a source"),
+                                  ("zero", {"d20270101": self.file(0)}, "no price with a source"), ("no source", {"d20270101": self.file(2, "")}, "no price with a source")):
+            with self.subTest(name), self.assertRaisesRegex(DataError, said):
+                self.price("2027-01-01", **files)
+
+    def test_no_base_price_is_kept_among_the_guesses(self):
+        raw = (ROOT / "data" / "assumptions.json").read_text(encoding="utf-8")
+        self.assertNotIn('"div"', raw)
 
 
 class BadInput(unittest.TestCase):
@@ -142,6 +178,7 @@ class BadInput(unittest.TestCase):
 
     def test_command_line_explains_itself(self):
         for args, said in ((["boots"], "unknown craft"), (["gloves", "--prices", "1999-01-01"], "no prices snapshot"),
+                           (["gloves", "--prices", "2026-12-26"], "Look it up again"),
                            (["gloves", "--set", "luck=9"], "unknown assumption"), (["gloves", "--set", "luck"], "expected name=")):
             with self.subTest(args):
                 ran = subprocess.run([sys.executable, "-m", "poecalc", *args], cwd=ROOT, capture_output=True, text=True)

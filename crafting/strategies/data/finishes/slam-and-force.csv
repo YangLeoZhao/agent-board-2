@@ -1,0 +1,7 @@
+step,when,use,omens,choose,end
+Double slam,{side}es = 0,{slam},Omen of Greater Exaltation,,
+Slam beside one,{side}es = 1,{slam},,,
+Desecrate,{side}es = 2,{bone},,,
+Reveal,unrevealed = 1,reveal,Omen of Abyssal Echoes,{take},
+Finished,desecrated {enough} = 1,,,,done
+Clear a missed reveal,desecrated = 1,Orb of Annulment,Omen of Light,,

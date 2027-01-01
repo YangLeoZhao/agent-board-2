@@ -1,0 +1,35 @@
+{
+ "title": "Melee crit gloves, quick: +2 Melee, 30% crit chance, crit damage, one forced T2 or better flat, sold with whatever else lands",
+ "kind": "Gloves (STR/DEX)",
+ "item_level": 82,
+ "start": {
+  "rarity": "magic",
+  "mods": [
+   "crit"
+  ],
+  "note": "magic gloves with two sockets, T1 crit chance and an open prefix"
+ },
+ "opening": {
+  "name": "fracture-and-swap",
+  "key": "crit",
+  "second": "melee",
+  "swapped in": "crit damage",
+  "essence": "Essence of Hysteria",
+  "side": "prefix",
+  "omen": "Sinistral",
+  "nothing to swap": "prefixes = 0",
+  "spare": "suffixes = 3"
+ },
+ "finish": {
+  "name": "slam-and-force",
+  "side": "prefix",
+  "slam": "Perfect Exalted Orb",
+  "bone": "Ancient Rib",
+  "take": "top flat",
+  "enough": "top flat"
+ },
+ "sold_by": [
+  "flat"
+ ],
+ "source": "The quick craft Leo put at 70 to 80 div (call, 2027-01-01): the calculator's glove plan with the two-socket crit base instead of a +2 Melee one"
+}

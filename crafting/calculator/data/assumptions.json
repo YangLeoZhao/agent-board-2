@@ -1,9 +1,5 @@
 {
  "note": "Everything here is a guess or a dated reading, not Craft of Exile data. Results that depend on a guess say so.",
- "base_prices": {
-  "Magic +2 Melee gloves": {"div": 0.8, "source": "playbook, trade listings 2026-12-24"},
-  "Fractured +3 Melee amulet": {"div": 24, "source": "playbook, trade listings 2026-12-25 (20 to 26)"}
- },
  "borrowed_weights": {
   "Two Hand Sword": {
    "from": "Two Hand Mace",

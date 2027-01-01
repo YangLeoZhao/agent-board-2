@@ -28,6 +28,7 @@ class MeleeCritGloves:
 
     name = "gloves"
     title = "+2 Melee crit gloves with a desecrated top flat"
+    base = ("Magic +2 Melee gloves", "melee-crit-gloves", "melee")  # its name here, then the price file and the mod there
     guesses = ()
 
     def __init__(self, data, assume):
@@ -62,7 +63,7 @@ class MeleeCritGloves:
         four = Item("rare", (Mod(MELEE, 1), Mod(LIFE, 0), Mod("5043", 0), Mod("5038", 0)))  # the junk does not matter
         hit = sum(p for i, p in b.fracture(four).items() if _find(i, MELEE).fractured)
         ready = Item("rare", (Mod(MELEE, 1, fractured=True), Mod(LIFE, 0)))
-        uses = {"Magic +2 Melee gloves": 1, "Regal Orb": 1, "Exalted Orb": 1, "Fracturing Orb": 1, "Orb of Annulment": 2 * float(hit)}
+        uses = {self.base[0]: 1, "Regal Orb": 1, "Exalted Orb": 1, "Fracturing Orb": 1, "Orb of Annulment": 2 * float(hit)}
         return Step("Fracture +2 Melee", uses, {ready: hit, self.start: 1 - hit})
 
     def _step(self, name, uses, dist):
@@ -96,6 +97,7 @@ class MeleeSpiritAmulet:
 
     name = "amulet"
     title = "+4 Melee amulet with spirit 40+ and life 120+"
+    base = ("Fractured +3 Melee amulet", "melee-spirit-amulet", "melee")
     guesses = ("catalyst_boost", "catalysts_per_slam")
 
     def __init__(self, data, assume):
@@ -108,7 +110,7 @@ class MeleeSpiritAmulet:
     def plan(self, item):
         b = self.bench
         if not item.mods:
-            uses = {"Fractured +3 Melee amulet": 1, "Orb of Annulment": 2}  # a four-mod base, down to the fracture plus one
+            uses = {self.base[0]: 1, "Orb of Annulment": 2}  # a four-mod base, down to the fracture plus one
             return Step("Buy a base", uses, {Item("rare", (Mod(MELEE, 2, fractured=True), Mod("5043", 0))): 1})
         prefixes, suffixes = b.on_side(item, PREFIX), b.on_side(item, SUFFIX)
         spirit, breach, life = self._spirit(item), _find(item, BREACH), _find(item, LIFE)

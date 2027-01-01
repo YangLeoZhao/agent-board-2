@@ -4,7 +4,7 @@ Exact expected cost and results of a PoE2 craft. No dice: the same mods, prices 
 
     python3 -m poecalc                              both crafts, newest prices
     python3 -m poecalc amulet --set catalyst_boost=2
-    python3 -m poecalc gloves --prices 2026-12-26
+    python3 -m poecalc gloves --prices 2026-12-30
     python3 -m poecalc.currencies                   every currency in the game and what the calculator does with it
     python3 -m unittest                             all checks, about two minutes
 
@@ -18,12 +18,13 @@ Plain Python 3.9 or newer, nothing to install, no network.
 | `poecalc/currencies.py` | Every currency by its own name, `use(bench, item, "Vaal Orb", ["Omen of Corruption"])`, and the list of what is supported |
 | `poecalc/solve.py` | Follows a plan to the end, loops included, and adds up cost and results |
 | `poecalc/crafts.py` | The crafts, each a plan: look at the item, say what to click next |
-| `poecalc/estimate.py` | A craft's expected cost, chance of each result and price date as values, for `research/rank.py` |
+| `poecalc/estimate.py` | A craft's expected cost, chance of each result, and every price with its date, as values, for `research/rank.py` |
 | `poecalc/data.py` | Loads the dated files in `data/` |
 | `data/mods/`, `data/prices/` | Craft of Exile's mods and weights, and poe.ninja prices, one file per date |
 | `data/extra/` | What Craft of Exile lacks, from poe2db: corruption, Bloodvials, emotions, rune mods, Diamonds, Time-Lost jewels, traps |
 | `data/currencies/` | Every currency-like name on the trade site: its exchange list, and what only its item list has |
-| `data/assumptions.json` | Base prices and every guess, each with its reason |
+| `data/assumptions.json` | Every guess, each with its reason |
+| `../strategies/prices/` | Prices of bases, one file per date. One more than a day from the currency prices is refused |
 
 A new craft is a new class in `crafts.py` with `start`, `plan` and `grade`, added to `CRAFTS`.
 New prices or a new patch are a new dated file; old files stay, so old answers can be repeated.

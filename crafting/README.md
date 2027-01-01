@@ -62,11 +62,12 @@ Other modes: `--all` checks every hypothesis (about 40 minutes), `--report` rewr
 
 - `amulet_hedonic.py`: fits what each mod adds to the price of a +4 Melee amulet from the monitor's saved listings (no requests); writes `amulet_hedonic.json`.
 - `amulet_sim.py` with `amulet_pool.json`: simulates the +4 Melee amulet craft on a cheap fractured base and prices each result with those multipliers. Currency prices are hard-coded with their date: re-pull them first.
-- `rank.py`: rebuilds `../ranking.txt` (see above). It takes the costs of the quick-plan gloves and the spirit and life amulet, and the glove result chances, from the calculator (`--prices DATE` picks the currency prices, the newest if left out). It refits the amulet price multipliers and reruns the amulet simulation each time, with the calculator's catalyst boost, for the amulet's expected sale.
+- `rank.py`: rebuilds `../ranking.txt` (see above). It plays the two stored glove strategies and takes the amulet's cost from the calculator, and prints every price with its date. Without a base or currency price from today or yesterday it leaves out the cost and the profit and says why. `--prices DATE` looks back at one day's prices. The amulet's sale is a simulation, so it gets no profit.
+- `glove_sales.py`: fits the gloves' sale prices to the monitor's saved listings, for the price files in `strategies/prices/`.
 
 ## calculator/ : exact craft costs
 
-`calculator/` works out the exact cost and results of the gloves and the amulet from saved Craft of Exile weights and saved prices. Run `cd ~/poe2-crafting/calculator && python3 -m poecalc`. Its own README says what was checked against Craft of Exile and what is still a guess. `research/rank.py` takes its craft costs from it.
+`calculator/` works out the exact cost and results of the gloves and the amulet from saved Craft of Exile weights and saved prices. Run `cd ~/poe2-crafting/calculator && python3 -m poecalc`. Its own README says what was checked against Craft of Exile and what is still a guess. `research/rank.py` takes the amulet's cost from it.
 
 ## rules/ : what every currency may do
 

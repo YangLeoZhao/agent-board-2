@@ -53,13 +53,16 @@ def folder(cleanup, state=STATE, research=("rank.py",)):
     return d
 
 
+TOOLS = ("poecalc", "poestrat", "poerules")
+
+
 def run_rank(d, *args):
     """Run the copy of rank.py in d as a script would. Returns the module and the ranking it wrote."""
     def refuse(*a, **k):
         raise AssertionError("a test tried to make a request")
     spec = importlib.util.spec_from_file_location("rank_copy", d / "research" / "rank.py")
     rank = importlib.util.module_from_spec(spec)
-    path, calc = sys.path[:], {n: sys.modules.pop(n) for n in list(sys.modules) if n.split(".")[0] == "poecalc"}
+    path, calc = sys.path[:], {n: sys.modules.pop(n) for n in list(sys.modules) if n.split(".")[0] in TOOLS}
     try:
         with mock.patch.object(urllib.request, "urlopen", refuse), mock.patch.object(socket.socket, "connect", refuse), \
                 mock.patch.object(sys, "argv", ["rank.py", *args]), contextlib.redirect_stdout(io.StringIO()):
@@ -67,7 +70,7 @@ def run_rank(d, *args):
     finally:
         rank.m.LOG.close()
         sys.path[:] = path
-        for n in [n for n in sys.modules if n.split(".")[0] == "poecalc"]:
+        for n in [n for n in sys.modules if n.split(".")[0] in TOOLS]:
             del sys.modules[n]
         sys.modules.update(calc)
     return rank, (d / "ranking.txt").read_text()
@@ -92,7 +95,6 @@ class Rank(unittest.TestCase):
         self.assertIn("== 2. EVERY SEARCH, FASTEST SELLING FIRST ==", self.text)
 
     def test_median_of_a_class_with_two_sales(self):
-        self.assertEqual(self.rank.class_price("2 top flats"), (120.0, "median of 2 sold"))
         row = next(l for l in self.text.splitlines() if l.startswith("  2 top flats "))
         self.assertEqual(row.split()[3:], ["3", "2", "100,", "140", "480"])   # tracked, sold, sold at, cheapest asks: the relisted glove is listed again
 
@@ -106,76 +108,104 @@ class Rank(unittest.TestCase):
         self.assertEqual(now, self.saved)
 
 
-# searches whose cost comes from the calculator, or has no plan there; nothing of theirs has gone yet
-COSTED = {"g_cd_phys": "gloves", "g_cd_light": "gloves", "a_spirit_life": "amulet", "a_plus4_life": None, "a_allattr": None}
+# searches whose cost is worked out in section 1, or not at all; nothing of theirs has gone yet
+COSTED = {"g_cd_phys": "gloves", "g_cd_light": "gloves", "a_spirit_life": "amulet", "a_plus4_life": None, "r_six": None}
 STATE_COSTED = {**STATE, **{k: {"ids": [], "cohort": {}, "total": 5, "ts": T0 + 9000, "last": {}} for k in COSTED}}
 SIM = ("rank.py", "amulet_sim.py", "amulet_pool.json")
 # The made-up data has no amulets to fit prices to, so the simulation runs on its own default multipliers.
 HEDONIC_STUB = 'def main():\n    print("no fit: made-up data")\n'
+DAY = "2027-01-01"
 
 
-class RankWithCalculator(unittest.TestCase):
-    """The costs and the glove result chances are the calculator's, with the prices of 2026-12-30."""
+def tools(d, amulet_base=None):
+    """The calculator, the rules and the strategies beside the ranking, to change at will. amulet_base: div on DAY."""
+    for name in ("calculator", "rules", "strategies"):
+        shutil.copytree(ROOT / name, d / name, ignore=shutil.ignore_patterns("tests", "tools", "plans", "__pycache__"))
+    if amulet_base:
+        file = d / "strategies" / "prices" / "melee-spirit-amulet" / (DAY + ".json")
+        file.write_text(json.dumps({"base": {"mod": "melee", "div": amulet_base, "source": "made up"}}))
+
+
+class RankWithPrices(unittest.TestCase):
+    """Costs and profits are the strategies' and the calculator's, at the prices of one day."""
 
     @classmethod
     def setUpClass(cls):
         d = folder(cls.addClassCleanup, STATE_COSTED, SIM)
         (d / "research" / "amulet_hedonic.py").write_text(HEDONIC_STUB)
-        (d / "calculator").symlink_to(ROOT / "calculator", target_is_directory=True)
-        cls.rank, cls.text = run_rank(d, "--prices", "2026-12-30")
+        tools(d, amulet_base=20)
+        cls.rank, cls.text = run_rank(d, "--prices", DAY)
         cls.lines = cls.text.splitlines()
 
-    def line(self, start):
-        return next(l for l in self.lines if l.startswith(start))
+    def block(self, start):
+        """The lines of one craft in section 1."""
+        first = next(n for n, l in enumerate(self.lines) if l.startswith(start))
+        return self.lines[first:self.lines.index("", first)]
 
-    def test_costs_and_their_price_date(self):
-        self.assertIn("Craft costs and result chances: the calculator", self.lines)
-        self.assertTrue(self.line("Melee crit gloves ").endswith(": quick plan: one forced top flat, 72.4 div a glove (currency prices of 2026-12-30)"))
-        self.assertTrue(self.line("+4 Melee amulet, spirit 40+ and life 120+ ").endswith(": 144.5 div to make (currency prices of 2026-12-30)"))
-        self.assertTrue(self.line("cost = ").startswith("cost = the calculator's (currency prices of 2026-12-30) for "))
+    def test_gloves_as_poestrat_gives_them(self):
+        for name in (self.rank.QUICK, self.rank.THREE):
+            with self.subTest(name):
+                _, _, money = self.rank.GLOVES[name][0]
+                self.assertGreater(money.cost, 0)
+                self.assertIn("  Cost %.1f div, average sale %.1f -> profit %+.1f, " % (money.cost, money.sale, money.sale - money.cost), self.block(name + ": ")[1])
+        self.assertIn("  Cost 117.4 div, average sale 165.5 -> profit +48.1, return 41%", self.block(self.rank.QUICK + ": ")[1])
+        self.assertIn("  Cost 288.2 div, average sale 385.9 -> profit +97.7, return 34%", self.block(self.rank.THREE + ": ")[1])
 
-    def test_glove_result_chances(self):
-        self.assertEqual([(c, round(p, 3)) for c, p in self.rank.ODDS],
-                         [("3 top flats", 0.015), ("2 top flats", 0.243), ("1 top flat, two lower flats", 0.048),
-                          ("1 top flat, one lower flat", 0.341), ("1 top flat, life 100+", 0.125), ("1 top flat, nothing useful", 0.228)])
+    def test_every_price_has_its_date(self):
+        for start in (self.rank.QUICK + ": ", self.rank.THREE + ": ", "+4 Melee amulet"):
+            lines = [l for l in self.block(start) if " x " in l and " div " in l]
+            with self.subTest(start):
+                self.assertGreater(len(lines), 5)
+                self.assertEqual([l for l in lines if not l.endswith("price of " + DAY)], [])
 
-    def test_amulet_sale_uses_the_calculators_boost(self):
-        self.assertRegex(self.line("  Expected sale"), r"^  Expected sale \d+ \(simulated, catalyst boost x1\.2\) -> profit [+-]\d+, return -?\d+%$")
-        self.assertNotIn("loses money", self.text)
+    def test_amulet_has_a_cost_and_no_profit(self):
+        block = self.block("+4 Melee amulet")
+        self.assertRegex(block[0], r": \d+\.\d div to make$")
+        self.assertTrue(any("catalyst boost x1.2" in l and "No profit is given" in l for l in block))
+        self.assertNotIn("-> profit", "\n".join(block))
 
     def test_search_costs(self):
+        costs = {"gloves": "%.0f" % self.rank.QUICK_COST, "amulet": "%.0f" % self.rank.AMULET.cost, None: "-"}
         for key, craft in COSTED.items():
             with self.subTest(key):
-                cost, roi = row(self.text, key, self.rank)[5:7]
-                self.assertEqual(cost, {"gloves": "72", "amulet": "144", None: "-"}[craft])
-                self.assertEqual(roi, "-%")
+                self.assertEqual(row(self.text, key, self.rank)[5:7], [costs[craft], "-%"])
 
 
-class RankWithBrokenPrices(unittest.TestCase):
-    """A price file the calculator cannot use: the ranking is still written, with - for the costs and the reason."""
+class RankWithoutFreshPrices(unittest.TestCase):
+    """The ranking is still written, with no cost, no profit and the reason."""
 
-    def setUp(self):
+    def ranking(self, change, *args, day=DAY):
         d = folder(self.addCleanup, STATE_COSTED)
-        shutil.copytree(ROOT / "calculator", d / "calculator", ignore=shutil.ignore_patterns("tests", "tools", "__pycache__"))
-        prices = d / "calculator" / "data" / "prices" / "2026-12-30.json"
-        raw = json.loads(prices.read_text())
-        del raw["prices"]["Chaos Orb"]
-        prices.write_text(json.dumps(raw))
-        self.rank, self.text = run_rank(d, "--prices", "2026-12-30")
-        self.lines = self.text.splitlines()
+        tools(d, amulet_base=20)
+        change(d)
+        with mock.patch("time.strftime", lambda form, *a: day if form == "%Y-%m-%d" else "now"):
+            return run_rank(d, *args)
 
-    def test_dashes_and_the_reason(self):
-        self.assertIn("Craft costs: - (the calculator could not run: DataError: no price for 'Chaos Orb' in the 2026-12-30 snapshot)", self.lines)
-        self.assertTrue(any(l.endswith(": quick plan: one forced top flat, - div a glove") for l in self.lines))
-        self.assertTrue(any(l.startswith("+4 Melee amulet") and l.endswith(": - div to make") for l in self.lines))
-        self.assertIn("  Expected sale per glove: - (no result chances without the calculator)", self.lines)
+    def check(self, rank, text, *reasons):
+        for reason in reasons:
+            self.assertIn(reason, text)
+        self.assertNotIn("-> profit", text)
+        self.assertIn("== 2. EVERY SEARCH, FASTEST SELLING FIRST ==", text)
+        self.assertEqual(row(text, KEY, rank)[:5], ["40", "2", "0", "-%", "120"])
         for key in COSTED:
             with self.subTest(key):
-                self.assertEqual(row(self.text, key, self.rank)[5], "-")
+                self.assertEqual(row(text, key, rank)[5], "-")
 
-    def test_rest_of_the_ranking(self):
-        self.assertIn("== 2. EVERY SEARCH, FASTEST SELLING FIRST ==", self.lines)
-        self.assertEqual(row(self.text, KEY, self.rank)[:5], ["40", "2", "0", "-%", "120"])
+    def test_prices_from_before_yesterday(self):
+        rank, text = self.ranking(lambda d: None, day="2027-01-09")
+        self.check(rank, text, "prices are from ", " days old: look them up again")
+
+    def test_a_missing_currency_price(self):
+        def change(d):
+            file = d / "calculator" / "data" / "prices" / (DAY + ".json")
+            raw = json.loads(file.read_text())
+            del raw["prices"]["Chaos Orb"]
+            file.write_text(json.dumps(raw))
+        self.check(*self.ranking(change, "--prices", DAY), "no cost and no profit. DataError: no price for 'Chaos Orb' in the 2027-01-01 snapshot")
+
+    def test_no_tools_at_all(self):
+        rank, text = self.ranking(lambda d: [shutil.rmtree(d / n) for n in ("calculator", "strategies")])
+        self.check(rank, text, "no cost and no profit. no strategies in ", "no cost and no profit. no calculator in ")
 
 
 if __name__ == "__main__":

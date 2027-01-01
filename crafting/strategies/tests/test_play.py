@@ -115,6 +115,25 @@ class TheGloves(unittest.TestCase):
             self.assertLessEqual(tiers[1], 2, result)  # the revealed flat and one of the pair are T2 or better
 
 
+class TheQuickGloves(unittest.TestCase):
+    def test_the_bones_and_a_bought_fracture(self):
+        source = strategy.read("melee-crit-gloves-quick")
+        played = player(strategy.build(source)).play()
+        self.assertAlmostEqual(sum(played.results.values()), 1)
+        self.assertTrue(all({"T1", "T2"} & set(mix.split()) for mix in played.results))  # every pair leaves with its top flat
+        self.assertEqual(set(played.results) - set(prices.load("melee-crit-gloves-quick", "2027-01-01", "2027-01-01").sales), set())
+        self.assertAlmostEqual(played.clicks["Reveal"], played.clicks["Clear a missed reveal"] + 1)
+        # bought with the crit chance fractured: no base is lost, and nothing after the fracture changes
+        source.head["start"] = {"rarity": "rare", "mods": ["fractured crit"], "note": "bought fractured"}
+        source.head["opening"] = {k: v for k, v in source.head["opening"].items() if k != "key"} | {"name": "bought-fractured"}
+        bought = player(strategy.build(source)).play()
+        self.assertAlmostEqual(bought.bases, 1)
+        self.assertNotIn("Fracturing Orb", bought.uses)
+        for step in ("Desecrate", "Clear a missed reveal", "Swap in crit damage"):
+            self.assertAlmostEqual(bought.clicks[step], played.clicks[step], places=2)
+        self.assertAlmostEqual(bought.clicks["Chaos for melee"], played.clicks["Chaos for melee"], delta=10)
+
+
 class TheAmulet(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

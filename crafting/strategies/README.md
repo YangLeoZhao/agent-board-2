@@ -4,6 +4,7 @@ Crafting strategies as plain tables, played click by click to the exact expected
 say yes to every click, and the calculator (`../calculator`) gives its odds. Same tables, same prices, same answer.
 
     python3 -m poestrat                          the melee crit gloves, newest prices
+    python3 -m poestrat melee-crit-gloves-quick  the same gloves with one forced top flat, sold with whatever else lands
     python3 -m poestrat projectile-spirit-amulet
     python3 -m poestrat --base 8 --scrap 1       with today's price for the base and the scraps, in div
     python3 -m poestrat.routes                   several routes to the gloves, ranked by profit, about a minute
@@ -64,6 +65,8 @@ mods, Chaos for the second mod, then Exalt a throwaway mod and swap it for an es
 **Opening `forgemark-pair`**: buy a magic item with the key mod, fill the other side to two mods, put a forgemark on both, reforge. A pair that is not
 good enough is sold for scraps. It leaves two fractured mods on that side, for the bone and essence cycle. The key mod is not protected.
 
+**Opening `bought-fractured`**: `fracture-and-swap` from a rare item bought with the key mod already fractured.
+
 **Opening `fracture-and-chaos`**: fracture the key mod, then plain Chaos for the second mod while the item is empty. It leaves two mods, for `bone-last`.
 
 **Opening `ladder`**: the key mod has the highest level on its side. Chaos with Omen of Whittling and the side's Erasure rerolls the lowest one until the
@@ -74,6 +77,7 @@ second mod lands. Nothing is fractured. It leaves two mods on that side and the 
 | Finish | Fits when the opening leaves | What it does | Used by |
 | --- | --- | --- | --- |
 | `slam-then-bone` | three mods on one side, none on the other | double slam the empty side, desecrate the third, Omen of Light on a miss | gloves |
+| `slam-and-force` | three mods on one side, none on the other | double slam the empty side, keep what lands, desecrate until the third is good | quick gloves |
 | `bone-then-slam` | two mods on one side, one on the other | desecrate the side with two, then slam the other until both are good | amulet |
 | `bone-and-essence-cycle` | two fractured mods on one side (from `forgemark-pair`, or a base bought so) | a Preserved bone and a cheap essence take turns on that side's last place until the wanted mod shows, then the other side is filled | no stored craft yet |
 | `bone-last` | one good mod is missing and its side has a place open | a bone for it, Omen of Light on a miss, then Exalts fill the rest | no stored craft yet |
