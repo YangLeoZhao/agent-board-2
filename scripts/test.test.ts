@@ -1645,13 +1645,16 @@ process.exit(spawnSync(command ?? "", args, { stdio: "inherit" }).status ?? 1);
       if (mode === "related") writeFileSync(failing, readFileSync(failing, "utf8") + "// edited\n");
       const { r, seconds } = runStopped(repo, ids, { FORCE_COLOR: "1" }, 15);
       expect(r.stdout).toContain(`test.sh: ${mode} (`);
-      if ([...r.stdout.matchAll(failedFile())].some((m) => m[0].includes(" src/b.test.ts "))) {
+      // What vitest printed for the failing file, not scripts/test.sh's pattern: with that pattern broken, the case fails.
+      const listed = "\n ❯ src/b.test.ts (1 test | 1 failed)";
+      if (r.stdout.includes(listed)) {
         expect(r.status, r.stdout + r.stderr).toBe(1);
         expect(r.stdout).toContain(`${STOPPED} ${seconds} s, and a test file had failed by then\n`);
         expect(r.stdout).not.toContain("left to CI");
         expect(lima(r)).toEqual([]);
       } else {
-        // A machine too slow for the failing file to end within the limit.
+        // A machine too slow for the failing file to end within the limit: vitest listed it in no way.
+        expect(r.stdout).not.toContain("src/b.test.ts (");
         expect(r.status, r.stdout + r.stderr).toBe(0);
         expect(r.stdout).toContain(left(seconds));
       }
