@@ -1,6 +1,9 @@
 """The listing monitor's query builder and its sold-or-relisted rule, on a copy in a temporary folder. No requests."""
 import contextlib
+import email.message
+import email.utils
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -9,7 +12,9 @@ import socket
 import ssl
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
 import urllib.request
 from unittest import mock
 
@@ -308,6 +313,62 @@ class AfterRun(MonitorCase):
             lines = self.run_with("")
         self.assertEqual(len(lines), 1)
         self.assertIn("TimeoutExpired", lines[0])
+
+
+class AskedWait(MonitorCase):
+    """After a refusal that names a wait, the run stops and later runs make no request until it has passed."""
+
+    def refuse(self, code, **headers):
+        """One request that the site refuses with this HTTP code; returns how many requests were made by two calls."""
+        m, made = self.m, []
+        h = email.message.Message()
+        for name, value in headers.items():
+            h[name.replace("_", "-")] = value
+
+        def urlopen(req, **k):
+            made.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, code, "refused", h, io.BytesIO(b"no"))
+        with mock.patch.object(urllib.request, "urlopen", urlopen), mock.patch.object(m.time, "sleep"), mock.patch.object(m.time, "time", lambda: 1000.0):
+            self.assertIsNone(m.call(m.SEARCH_URL, {}))
+            self.assertIsNone(m.call(m.SEARCH_URL, {}))
+        return len(made)
+
+    def run_main(self, *args):
+        """Whether a run got past the wait, with every request refused by the test."""
+        m = self.m
+        with mock.patch.object(sys, "argv", ["x", "--validate", "r_six", *args]), mock.patch.object(m, "call", return_value=None) as call, contextlib.redirect_stdout(io.StringIO()):
+            m.main()
+        return call.called
+
+    def until(self):
+        return self.m.load("rest.json", None)
+
+    def test_retry_after_stops_the_run_and_the_next_one(self):
+        self.assertEqual(self.refuse(429, Retry_After="3600"), 1)
+        self.assertEqual(self.until(), {"until": 1000 + 3600 + 60})
+        self.m.save("rest.json", {"until": time.time() + 600})
+        self.assertFalse(self.run_main())
+
+    def test_the_longest_named_wait_counts(self):
+        self.refuse(429, Retry_After="60", X_Rate_Limit_Ip_State="5:10:0,300:21600:7200")
+        self.assertEqual(self.until(), {"until": 1000 + 7200 + 60})
+
+    def test_retry_after_as_a_date(self):
+        self.refuse(503, Retry_After=email.utils.formatdate(1900, usegmt=True))
+        self.assertEqual(self.until(), {"until": 1000 + 900 + 60})
+
+    def test_rate_limit_without_a_wait_stops_only_this_run(self):
+        self.assertEqual(self.refuse(429), 1)
+        self.assertIsNone(self.until())
+
+    def test_a_plain_refusal_does_not_stop_the_run(self):
+        self.assertEqual(self.refuse(400, X_Rate_Limit_Ip_State="5:10:0"), 2)
+        self.assertIsNone(self.until())
+
+    def test_runs_without_a_wait_or_after_it(self):
+        self.assertTrue(self.run_main())
+        self.m.save("rest.json", {"until": time.time() - 1})
+        self.assertTrue(self.run_main())
 
 
 if __name__ == "__main__":
