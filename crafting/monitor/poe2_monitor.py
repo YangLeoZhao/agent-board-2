@@ -203,7 +203,7 @@ def fetch(ids, qid):
             it = r.get("item") or {}
             got[r.get("id", want)] = {"div": round(p.get("amount", 0) * rate, 2) if rate else None, "raw": "%s %s" % (p.get("amount"), p.get("currency")),
                                       "indexed": r["listing"].get("indexed"), "base": it.get("baseType") or it.get("typeLine"), "ilvl": it.get("ilvl"),
-                                      "corrupted": bool(it.get("corrupted")), "mods": short(it), "seller": (r["listing"].get("account") or {}).get("name")}
+                                      "corrupted": bool(it.get("corrupted")), "sockets": len(it.get("sockets") or []), "mods": short(it), "seller": (r["listing"].get("account") or {}).get("name")}
     return got
 
 

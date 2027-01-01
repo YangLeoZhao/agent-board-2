@@ -286,6 +286,18 @@ class Repriced(MonitorCase):
         self.assertEqual([(e["from"], e["to"], e["raw_from"], e["raw_to"]) for e in events], [(1.04, 1.25, "25 chaos", "30 chaos")])
 
 
+class Sockets(MonitorCase):
+    def test_the_number_of_sockets_is_saved_with_each_listing(self):
+        """An item without sockets has no such field in the site's answer. Listings looked up before this was saved have no count at all."""
+        def listing(i, **item):
+            return {"id": i, "listing": {"price": {"amount": 1, "currency": "divine"}, "account": {"name": "alice"}}, "item": {"baseType": "Vaal Mitts", "ilvl": 80, **item}}
+        rune = {"group": 0, "type": "rune"}
+        answer = {"result": [listing("none"), listing("two", sockets=[rune, rune])]}
+        with mock.patch.object(self.m, "call", return_value=answer):
+            got = self.m.fetch(["none", "two"], "q")
+        self.assertEqual({i: v["sockets"] for i, v in got.items()}, {"none": 0, "two": 2})
+
+
 class AfterRun(MonitorCase):
     """after_run runs a stand-in research/rank.py beside the copied monitor."""
     def run_with(self, source):
