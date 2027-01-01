@@ -1,0 +1,6 @@
+step,when,use,omens,choose,end
+Exalt a mod to reroll,mods = 1,Exalted Orb,,,
+Chaos for {second},{swapped in} = 0; {second} = 0,Chaos Orb,,,
+Annul a spare,{swapped in} = 0; {spare},Orb of Annulment,,,
+Throwaway {side},{swapped in} = 0; {nothing to swap},Exalted Orb,Omen of {omen} Exaltation,,
+Swap in {swapped in},{swapped in} = 0,{essence},Omen of {omen} Crystallisation,,

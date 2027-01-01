@@ -12,17 +12,23 @@ from .strategy import StrategyError, known, load
 
 
 def report(played, money, prices, mods):
-    s = played.strategy
+    s, late = played.strategy, ""
+    try:
+        prices.same_day()
+    except StrategyError as problem:
+        late = str(problem)
     lines = [s.title, f"  {s.kind}, item level {s.level}, from {s.start_note}",
              f"  mods {mods.version}, currency prices {prices.currency.version}, base, scrap and sale prices {prices.date}",
-             *(["  The two price dates differ: look up both on the same day before trusting the profit."] if prices.currency.version != prices.date else []), "",
+             "",
              "  Per finished item", f"    cost    {money.cost:7.1f} div, scraps already taken off ({money.scraps:.1f})"]
-    if money.sale is None:
+    if late:
+        lines.append(f"    {late}")
+    elif money.sale is None:
         lines.append(f"    no sale price for {', '.join(money.unpriced)}, so no profit")
     else:
         lines += [f"    sale    {money.sale:7.1f} div", f"    profit  {money.profit:7.1f} div"]
     if money.spread:
-        lines += ["", "  One finished item", *([f"    makes a profit    {money.spread.profits:4.0%} of the time"] if money.spread.profits is not None else []),
+        lines += ["", "  One finished item", *([f"    makes a profit    {money.spread.profits:4.0%} of the time"] if money.spread.profits is not None and not late else []),
                   f"    half cost less than {money.spread.half:.0f} div, one in ten more than {money.spread.dear:.0f} div"]
     lines += ["", "  Clicks, in the order of the table"]
     lines += [f"    {r.step:28} {played.clicks[r.step]:8.2f}" if r.step in played.clicks else f"    {r.step:28}    never" for r in s.rows if r.use]

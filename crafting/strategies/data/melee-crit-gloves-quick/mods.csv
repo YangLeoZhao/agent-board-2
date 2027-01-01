@@ -1,0 +1,6 @@
+name,mod,tier
+crit,#% increased Critical Hit Chance,T1
+melee,+# to Level of all Melee Skills,T1
+crit damage,#% increased Critical Damage Bonus,any
+flat,Adds # to # Physical Damage to Attacks|Adds # to # Fire damage to Attacks|Adds # to # Cold damage to Attacks|Adds # to # Lightning damage to Attacks,any
+top flat,Adds # to # Physical Damage to Attacks|Adds # to # Fire damage to Attacks|Adds # to # Cold damage to Attacks|Adds # to # Lightning damage to Attacks,T2

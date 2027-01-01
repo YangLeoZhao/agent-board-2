@@ -63,7 +63,7 @@ class Reading(unittest.TestCase):
                 ("mods.csv", ",T1", ",1", "tier"),
                 ("mods.csv", "melee,", "crit,", "taken"),
                 ("strategy.json", '"flat"', '"flats"', "not a name"),
-                ("strategy.json", '"fracture-and-swap"', '"fracture"', "no opening 'fracture'; known: forgemark-pair, fracture-and-chaos, fracture-and-swap, ladder, putrefaction"),
+                ("strategy.json", '"fracture-and-swap"', '"fracture"', "no opening 'fracture'; known: bought-fractured, forgemark-pair, fracture-and-chaos, fracture-and-swap, ladder, putrefaction"),
                 ("strategy.json", '"spare"', '"spares"', "needs 'spare'"),
                 ("strategy.json", '"key":', '"colour": "red", "key":', "no place for colour"),
                 ("strategy.json", '"take": "top flat"', '"take": "reroll > top flat"', "reroll stands between"),

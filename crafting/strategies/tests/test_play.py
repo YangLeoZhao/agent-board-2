@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from dataclasses import replace
 from multiprocessing import Pool
 from pathlib import Path
@@ -113,6 +114,25 @@ class TheGloves(unittest.TestCase):
             tiers = sorted(int(t[1]) for t in result.split())
             self.assertEqual(len(tiers), 3)
             self.assertLessEqual(tiers[1], 2, result)  # the revealed flat and one of the pair are T2 or better
+
+
+class TheQuickGloves(unittest.TestCase):
+    def test_the_bones_and_a_bought_fracture(self):
+        source = strategy.read("melee-crit-gloves-quick")
+        played = player(strategy.build(source)).play()
+        self.assertAlmostEqual(sum(played.results.values()), 1)
+        self.assertTrue(all({"T1", "T2"} & set(mix.split()) for mix in played.results))  # every pair leaves with its top flat
+        self.assertEqual(set(played.results) - set(prices.load("melee-crit-gloves-quick", "2027-01-01", "2027-01-01").sales), set())
+        self.assertAlmostEqual(played.clicks["Reveal"], played.clicks["Clear a missed reveal"] + 1)
+        # bought with the crit chance fractured: no base is lost, and nothing after the fracture changes
+        source.head["start"] = {"rarity": "rare", "mods": ["fractured crit"], "note": "bought fractured"}
+        source.head["opening"] = {k: v for k, v in source.head["opening"].items() if k != "key"} | {"name": "bought-fractured"}
+        bought = player(strategy.build(source)).play()
+        self.assertAlmostEqual(bought.bases, 1)
+        self.assertNotIn("Fracturing Orb", bought.uses)
+        for step in ("Desecrate", "Clear a missed reveal", "Swap in crit damage"):
+            self.assertAlmostEqual(bought.clicks[step], played.clicks[step], places=2)
+        self.assertAlmostEqual(bought.clicks["Chaos for melee"], played.clicks["Chaos for melee"], delta=10)
 
 
 class TheAmulet(unittest.TestCase):
@@ -363,6 +383,20 @@ class Money(unittest.TestCase):
     def setUp(self):
         self.played = play.Played(GLOVES, {}, {"Chaos Orb": 10.0}, 4.0, 3.0, {"T1 T1 T1": .25, "T2 T2 T2": .75}, 1, {})
         self.prices = prices.load("melee-crit-gloves", "2026-12-30", "2026-12-26", base=5, scrap=2)
+
+    def test_a_lookup_that_failed_is_refused(self):
+        whole = {"base": {"mod": "crit", "div": 5, "source": "test"}, "scrap": {"div": 1, "source": "test"}}
+        for gone in whole:
+            file = prices.HOME / "prices" / "x" / "2026-12-30.json"
+            with unittest.mock.patch.object(prices, "_newest", lambda *_: (file, {k: v for k, v in whole.items() if k != gone})):
+                with self.assertRaisesRegex(StrategyError, f"no {gone} price"):
+                    prices.load("x", currency="2026-12-30")
+                self.assertEqual(prices.load("x", currency="2026-12-30", **{gone: 2}).date, "2026-12-30")
+
+    def test_prices_of_other_days_give_no_profit(self):
+        prices.load("melee-crit-gloves", "2026-12-30", "2026-12-30").same_day()
+        with self.assertRaisesRegex(StrategyError, "4 days apart"):
+            self.prices.same_day()
 
     def test_by_hand(self):
         money = prices.money(self.played, self.prices)

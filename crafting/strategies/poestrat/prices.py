@@ -1,4 +1,5 @@
 """Prices are looked up, dated and kept apart from the strategy. The same strategy on other prices is a new file here."""
+import calendar
 import json
 from dataclasses import dataclass
 
@@ -20,6 +21,14 @@ class Prices:
     notes: dict      # base, scrap, sales -> where the price comes from
     currency: object  # the calculator's snapshot, with its own date
 
+    def same_day(self):
+        """A profit needs both prices of the same day, or a day apart. Otherwise this says what to look up."""
+        ours, theirs = (calendar.timegm((*map(int, name[:10].split("-")), 0, 0, 0)) // 86400 for name in (self.date, self.currency.version))
+        apart = abs(ours - theirs)
+        if apart > 1:
+            raise StrategyError(f"no profit: the currency prices are of {self.currency.version} and the base and sale prices of {self.date}, "
+                                f"{apart} days apart; look both up on the same day")
+
 
 def _newest(strategy, date):
     files = [f for f in sorted((HOME / "prices" / strategy).glob("*.json")) if date in (None, f.stem)]
@@ -31,12 +40,15 @@ def _newest(strategy, date):
 def bases(strategy, date=None):
     """The bases with a price, each as the mods it is bought with."""
     raw = _newest(strategy, date)[1]
-    return [() if name == ANY else tuple(name.split(" + ")) for name in (raw["base"].get("mod"), *raw.get("other bases", {})) if name]
+    return [() if name == ANY else tuple(name.split(" + ")) for name in (raw.get("base", {}).get("mod"), *raw.get("other bases", {})) if name]
 
 
 def load(strategy, date=None, currency=None, base=None, scrap=None, start=None):
     """start: the mods on the base, when a route buys another one than the strategy does."""
     file, raw = _newest(strategy, date)
+    missing = [k for k, given in (("base", base if start is None else None), ("scrap", scrap)) if k not in raw and given is None]
+    if missing:
+        raise StrategyError(f"no {' or '.join(missing)} price in prices/{strategy}/{file.name}: that lookup failed or was not done")
     if start is not None:
         wanted = " + ".join(start) or ANY
         other = raw["base"] if raw["base"].get("mod") == wanted else raw.get("other bases", {}).get(wanted)
@@ -44,7 +56,7 @@ def load(strategy, date=None, currency=None, base=None, scrap=None, start=None):
             raise StrategyError(f"no price for a base with {wanted} in prices/{strategy}/{file.name}")
         raw["base"] = other
     notes = {k: raw[k]["source"] for k in ("base", "scrap", "sales") if k in raw}
-    values = {"base": raw["base"]["div"], "scrap": raw["scrap"]["div"]}
+    values = {k: raw[k]["div"] for k in ("base", "scrap") if k in raw}
     for name, value in (("base", base), ("scrap", scrap)):
         if value is not None:
             values[name], notes[name] = value, "given by hand"

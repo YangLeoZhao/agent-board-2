@@ -1,9 +1,13 @@
-"""Load the dated snapshots in data/. Nothing here touches the network."""
+"""Load the dated snapshots in data/ and the dated base prices in ../strategies/prices. Nothing here touches the network."""
 import json
 import re
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+BASES = DATA.parent.parent / "strategies" / "prices"
+MAX_DAYS = 1  # prices looked up further apart than this are not used together
 
 
 class DataError(Exception):
@@ -20,17 +24,58 @@ def _load(kind, version):
 
 
 class Prices:
-    """Prices in divine orbs: currency from the snapshot, plus any `extra` such as bases."""
+    """Prices in divine orbs: currency from the snapshot, plus any `bases`, {name: Base}."""
 
-    def __init__(self, version=None, extra=None):
+    def __init__(self, version=None, bases=None):
         self.version, raw = _load("prices", version)
-        self._div = {**raw["prices"], **(extra or {})}
+        self.bases = bases or {}
+        self._div = {**raw["prices"], **{name: base.div for name, base in self.bases.items()}}
+
+    def date(self, name):
+        """The day this price was looked up."""
+        return self.bases[name].date if name in self.bases else self.version
 
     def __getitem__(self, name):
         price = self._div.get(name)
         if not isinstance(price, (int, float)) or price <= 0:
             raise DataError(f"no price for {name!r} in the {self.version} snapshot")
         return price
+
+
+@dataclass(frozen=True)
+class Base:
+    """The price of an item to start from."""
+    div: float
+    date: str
+    source: str
+
+
+def days_between(one, other):
+    return abs((date.fromisoformat(one) - date.fromisoformat(other)).days)
+
+
+def base_price(strategy, mod, currency_date):
+    """The price of a base in strategies/prices/STRATEGY/, from the file dated nearest the currency prices, the newer of two."""
+    files = list((BASES / strategy).glob("*.json"))
+    try:
+        files.sort(key=lambda f: (days_between(f.stem, currency_date), -date.fromisoformat(f.stem).toordinal()))
+    except ValueError as problem:
+        raise DataError(f"a file in strategies/prices/{strategy}/ is not named by its date: {problem}")
+    if not files:
+        raise DataError(f"no base price: strategies/prices/{strategy}/ has no dated file")
+    file = files[0]
+    if days_between(file.stem, currency_date) > MAX_DAYS:
+        raise DataError(f"no base price for {strategy} near the currency prices of {currency_date}: the nearest is from {file.stem}. Look it up again")
+    try:
+        raw = json.loads(file.read_text(encoding="utf-8"))
+        main = raw.get("base", {})
+        entry = (main if main.get("mod") == mod else raw.get("other bases", {}).get(mod)) or {}
+        div = entry.get("div")
+    except (ValueError, AttributeError) as problem:  # not JSON, or not laid out as a price file
+        raise DataError(f"cannot read strategies/prices/{strategy}/{file.name}: {problem}")
+    if isinstance(div, bool) or not isinstance(div, (int, float)) or not 0 < div < float("inf") or not entry.get("source"):
+        raise DataError(f"no price with a source for a base with {mod} in strategies/prices/{strategy}/{file.name}")
+    return Base(div, file.stem, entry["source"])
 
 
 class ModData:
@@ -138,11 +183,10 @@ class ModData:
 
 
 class Assumptions:
-    """The numbers nobody has measured, and prices of bases. Any guess can be overridden by name."""
+    """The numbers nobody has measured. Any guess can be overridden by name."""
 
     def __init__(self, **overrides):
         raw = json.loads((DATA / "assumptions.json").read_text(encoding="utf-8"))
-        self.base_prices = {name: entry["div"] for name, entry in raw["base_prices"].items()}
         self.guesses = raw["guesses"]
         self.amulet_suffix_worth = raw["amulet_suffix_worth"]["tiers"]
         unknown = set(overrides) - set(self.guesses)
