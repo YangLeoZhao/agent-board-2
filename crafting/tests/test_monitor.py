@@ -142,5 +142,34 @@ class Settle(MonitorCase):
         self.assertFalse(os.path.exists(os.path.join(self.m.DIR, "items.json")))
 
 
+class AfterRun(MonitorCase):
+    """after_run runs a stand-in research/rank.py beside the copied monitor."""
+    def run_with(self, source):
+        rank = pathlib.Path(self.dir) / "research" / "rank.py"
+        rank.parent.mkdir(exist_ok=True)
+        rank.write_text(source)
+        self.m.after_run()
+        return [l for l in pathlib.Path(self.m.DIR, "run.log").read_text().splitlines() if "ranking step failed:" in l]
+
+    def test_a_crash_is_logged_with_exit_code_and_last_error_line(self):
+        lines = self.run_with("raise ValueError('no data ' + 'x' * 300)\n")
+        self.assertEqual(len(lines), 1)
+        msg = lines[0].split("] ", 1)[1]
+        self.assertTrue(msg.startswith("ranking step failed: exit 1: ValueError: no data xxx"))
+        self.assertEqual(len(msg), len("ranking step failed: exit 1: ") + 200)
+
+    def test_a_working_ranking_logs_nothing(self):
+        self.assertEqual(self.run_with("import sys; print('ranked'); print('warning', file=sys.stderr)\n"), [])
+
+    def test_a_timeout_is_logged(self):
+        import subprocess
+        def slow(*a, **k):
+            raise subprocess.TimeoutExpired(a[0], k.get("timeout"))
+        with mock.patch.object(subprocess, "run", slow):
+            lines = self.run_with("")
+        self.assertEqual(len(lines), 1)
+        self.assertIn("TimeoutExpired", lines[0])
+
+
 if __name__ == "__main__":
     unittest.main()

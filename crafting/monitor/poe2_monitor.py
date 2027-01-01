@@ -578,7 +578,11 @@ def after_run():
     show one macOS notification after 09:00 and remove that file."""
     import subprocess
     try:
-        subprocess.run([sys.executable, os.path.join(HERE, "..", "research", "rank.py")], timeout=300, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "..", "research", "rank.py")], timeout=300, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, text=True, errors="replace")
+        if r.returncode != 0:
+            last = ([l.strip() for l in r.stderr.splitlines() if l.strip()] or [""])[-1]
+            log("ranking step failed: exit %d: %s" % (r.returncode, last[:200]))
         flag = os.path.join(DIR, "notify_ranking_on")
         if os.path.exists(flag) and open(flag).read().strip() == time.strftime("%Y-%m-%d") and time.localtime().tm_hour >= 9:
             os.remove(flag)
