@@ -23,7 +23,8 @@ def _find(item, mod_id):
 
 
 class MeleeCritGloves:
-    """Leo's process: fractured +2 Melee, Chaos for crit chance, Hysteria, double Perfect Exalt, desecrate a top flat."""
+    """Quick plan: one forced top flat. Fractured +2 Melee, Chaos for crit chance, Hysteria, double Perfect Exalt, desecrate a top flat.
+    Not Leo's own process, which is in strategies/."""
 
     name = "gloves"
     title = "+2 Melee crit gloves with a desecrated top flat"
