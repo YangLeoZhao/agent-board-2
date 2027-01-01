@@ -2,7 +2,8 @@
 // Identifies a PR's own changes independent of which `main` commit they sit on:
 // sorted by filename, each file contributes [status, filename, previous_filename,
 // patch-without-hunk-line-numbers | blob-sha]. Returns null when GitHub truncates
-// the comparison so callers fail closed and re-request review.
+// the comparison, or when a file has neither a patch nor a blob sha, so callers fail
+// closed and re-request review.
 
 import { createHash } from "node:crypto";
 import type { Hash } from "../../core/types.ts";
@@ -42,10 +43,13 @@ export function diffFingerprint(compare: CompareResponse): Hash | null {
     if (typeof f.patch === "string") {
       body = f.patch.replace(HUNK_HEADER, "@@ @@");
     } else {
-      // GitHub omits `patch` both for binary/mode-only files (changes === 0)
-      // and for text files whose diff was truncated (changes > 0).
-      const lineChanges = (f.changes ?? 0) + (f.additions ?? 0) + (f.deletions ?? 0);
-      if (lineChanges > 0 || typeof f.sha !== "string" || f.sha === "") return null;
+      // GitHub gives no `patch` for a binary or mode-only file, and none for a text file whose diff is
+      // large (T446: an added lock file of 2,808 lines, in a complete list of five files). The blob id
+      // stands for such a file: its content at the head, or for a removed file the content removed.
+      // Equal ids are equal content, so the entry is the same after an update from main unless main
+      // changed that file too. One form for every file without a patch, whatever its line counts: a
+      // patch starts with `@@` and an id does not, so the two never meet.
+      if (typeof f.sha !== "string" || f.sha === "") return null;
       body = f.sha;
     }
     entries.push([f.status, f.filename, f.previous_filename ?? null, body]);
