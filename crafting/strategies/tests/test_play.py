@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from dataclasses import replace
 from multiprocessing import Pool
 from pathlib import Path
@@ -382,6 +383,20 @@ class Money(unittest.TestCase):
     def setUp(self):
         self.played = play.Played(GLOVES, {}, {"Chaos Orb": 10.0}, 4.0, 3.0, {"T1 T1 T1": .25, "T2 T2 T2": .75}, 1, {})
         self.prices = prices.load("melee-crit-gloves", "2026-12-30", "2026-12-26", base=5, scrap=2)
+
+    def test_a_lookup_that_failed_is_refused(self):
+        whole = {"base": {"mod": "crit", "div": 5, "source": "test"}, "scrap": {"div": 1, "source": "test"}}
+        for gone in whole:
+            file = prices.HOME / "prices" / "x" / "2026-12-30.json"
+            with unittest.mock.patch.object(prices, "_newest", lambda *_: (file, {k: v for k, v in whole.items() if k != gone})):
+                with self.assertRaisesRegex(StrategyError, f"no {gone} price"):
+                    prices.load("x", currency="2026-12-30")
+                self.assertEqual(prices.load("x", currency="2026-12-30", **{gone: 2}).date, "2026-12-30")
+
+    def test_prices_of_other_days_give_no_profit(self):
+        prices.load("melee-crit-gloves", "2026-12-30", "2026-12-30").same_day()
+        with self.assertRaisesRegex(StrategyError, "4 days apart"):
+            self.prices.same_day()
 
     def test_by_hand(self):
         money = prices.money(self.played, self.prices)

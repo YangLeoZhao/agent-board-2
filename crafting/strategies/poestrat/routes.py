@@ -181,6 +181,7 @@ def main():
     try:
         file = read(args.file)
         used = P.load(file["strategy"], args.prices, args.currency)
+        used.same_day()
         dates = f"mods {ModData(args.mods).version}, currency prices {used.currency.version}, base, scrap and sale prices {used.date}"
         print(report(file, compare(file, args.prices, args.currency, args.mods), dates))
     except (StrategyError, DataError, TableError) as problem:

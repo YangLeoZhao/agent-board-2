@@ -143,6 +143,7 @@ def restored(route, score):
 def pinned(goal, dates):
     """The dates in use, written out, so that both rounds and any repeat get the same prices."""
     used = P.load(goal["id"], dates["prices"], dates["currency"])
+    used.same_day()
     return {"prices": used.date, "currency": used.currency.version, "mods": ModData(dates["mods"]).version}
 
 

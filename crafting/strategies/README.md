@@ -34,7 +34,8 @@ best glove routes and the best amulet route. Nothing is drawn at random. Routes 
 | `prices/STRATEGY/DATE.json` | base, scrap and sale prices, each with its source | every time they are looked up |
 | `../calculator/data/prices/DATE.json` | currency prices | every time they are looked up |
 
-A strategy never holds a price or a chance; a test looks for them. A new price is a new dated file, so old answers can be repeated.
+A profit needs currency prices and base and sale prices of the same day, or a day apart; otherwise the reports show the cost only and the planner and the
+routes refuse. A strategy never holds a price or a chance; a test looks for them. A new price is a new dated file, so old answers can be repeated.
 
 ## Writing steps
 
