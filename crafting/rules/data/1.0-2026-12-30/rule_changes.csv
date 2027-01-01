@@ -22,7 +22,7 @@ Omen of Catalysing Exaltation,currency,exalt,has catalyst quality,add need,typed
 Omen of Catalysing Exaltation,currency,exalt,quality spent,set,yes,next click,settled,omen-text
 Omen of Light,currency,annul,remove which,narrow,desecrated,next click,settled,omen-text
 Omen of Whittling,currency,chaos,remove which,narrow,lowest level,next click,settled,omen-text
-Omen of Whittling,currency,chaos,every level is known,add need,mods: not named = 0: no source says how it treats a mod that is not revealed yet,next click,unsure,no-source
+Omen of Whittling,currency,chaos,every level is known,add need,"mods: not named, not desecrated = 0: no source says what level a Forgemark counts as",next click,unsure,no-source
 Omen of the Liege,currency,desecrate,reveal which,narrow,lord: amanamu,next click,settled,omen-text
 Omen of the Sovereign,currency,desecrate,reveal which,narrow,lord: ulaman,next click,settled,omen-text
 Omen of the Blackblooded,currency,desecrate,reveal which,narrow,lord: kurgal,next click,settled,omen-text

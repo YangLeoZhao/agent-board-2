@@ -104,6 +104,9 @@ Mistakes in Craft of Exile's code or data (`tools/coe_emulator.js` corrects the 
 
 Not known which is right:
 
+- **Whittling on an unrevealed mod.** It is removed first, as Leo tested in game (2026-12-31), so we count it as level 1. Not known: what
+  happens beside another level 1 mod. We call that an even chance.
+
 - **Corruption enchantments.** The lists agree on every type but these: Craft of Exile adds a bleeding chance on two-handed maces and
   axes, and lacks the gold one on gloves. We follow poe2db.
 

@@ -63,8 +63,8 @@ def apply(source, route):
     """The strategy with one route's changes. What does not exist cannot be changed."""
     if set(route) - KEYS:
         raise StrategyError(f"a route cannot have {', '.join(sorted(set(route) - KEYS))}")
-    if not route.get("why"):
-        raise StrategyError("a route needs a reason in 'why'")
+    if not isinstance(route.get("why"), str) or not route["why"].strip():
+        raise StrategyError("a route needs a reason in 'why', as text")
     source = copy.deepcopy(source)
 
     def find(step):
@@ -150,7 +150,7 @@ def report(file, ranking, dates):
     elif not ranking.winner:
         lines.append("  Don't craft this at these prices: no route makes a profit." if ranking.priced else "  No route can be played.")
     else:
-        lines.append(f"  Best of the routes tried: {ranking.winner.name}. {ranking.winner.why}.")
+        lines.append(f"  Best of the routes tried: {ranking.winner.name}. {ranking.winner.why.rstrip('.')}.")
         lines.append(f"  It breaks even if sales come in {1 - ranking.winner.money.cost / ranking.winner.money.sale:.0%} lower.")
         if ranking.rival:
             lines.append(f"  Too close to call: {ranking.rival.name} wins if sales are {1 - LOWER:.0%} lower.")

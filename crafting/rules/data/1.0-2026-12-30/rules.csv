@@ -42,6 +42,7 @@ add how many,alchemy,,,is,4,,settled,item-text
 remove how many,alchemy,,,is,all,,settled,item-text
 remove which,alchemy,,,is,any,,settled,item-text
 add how many,chaos,,,is,as removed,,settled,item-text
+level of an unrevealed mod,chaos,,,is,1,,settled,leo-unrevealed-level
 reroll which,divine,,,is,not fractured,,settled,item-text
 one crafted mod,essence upgrade; essence swap; emotion on jewel,,mods: crafted,<,@crafted mods allowed,it already has its crafted mod,settled,item-text
 own mod,essence upgrade; essence swap; emotion on jewel,,own mods,>=,1,it does nothing on this kind of item,settled,item-text

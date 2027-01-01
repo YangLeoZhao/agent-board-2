@@ -66,6 +66,10 @@ class Reading(unittest.TestCase):
                 ("strategy.json", '"fracture-and-swap"', '"fracture"', "no opening 'fracture'; known: fracture-and-swap"),
                 ("strategy.json", '"spare"', '"spares"', "needs 'spare'"),
                 ("strategy.json", '"key":', '"colour": "red", "key":', "no place for colour"),
+                ("strategy.json", '"take": "top flat"', '"take": "reroll > top flat"', "reroll stands between"),
+                ("strategy.json", '"take": "top flat"', '"take": "top flat > reroll"', "reroll stands between"),
+                ("strategy.json", '"take": "top flat"', '"take": "top flat > reroll > good flats"', "not a name"),
+                ("mods.csv", "good flat,", "reroll,", "taken"),
                 ("strategy.json", '"slam-then-bone"', '"bone-then-slam"', "bone-then-slam needs 'bone side'")]:
                 with self.subTest(new), self.assertRaisesRegex(StrategyError, says):
                     changed(folder, file, old, new)
