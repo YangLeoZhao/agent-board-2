@@ -143,6 +143,79 @@ class Settle(MonitorCase):
         self.assertFalse(os.path.exists(os.path.join(self.m.DIR, "items.json")))
 
 
+def stat_filters(groups):
+    return [f for g in groups for f in g["filters"]]
+
+
+class SixModRing(MonitorCase):
+    def test_r_six_has_seven_stat_filters_with_elemental_resistance(self):
+        m = self.m
+        stats = m.build(m.BYKEY["r_six"])["query"]["stats"]
+        self.assertEqual(len(stat_filters(stats)), 7)
+        self.assertIn(m.P("total_elemental_resistance", 60), stat_filters(stats))
+        ids = [f["id"] for f in stat_filters(stats)]
+        for res in (m.FIRE_R, m.COLD_R, m.LIGHT_R, m.ALLRES):
+            self.assertNotIn("explicit.stat_" + res, ids)
+        self.assertIn("elemental resistance 60+", m.BYKEY["r_six"]["label"])
+
+
+class SellerCheck(MonitorCase):
+    """settle(active=True) on one gone listing, with the seller search and the lookup answered in place of the trade site."""
+    def run_check(self, result, total, found, search_fails=False):
+        """result: the ids the seller search answers, total: its count, found: the id whose lookup is the same item."""
+        m = self.m
+        same = [{"description": "+2 to Level of all Melee Skills", "flags": {"fractured": True}, "mods": [{"tier": "S1"}]},
+                {"description": "+35% to Critical Hit Chance", "mods": [{"tier": "S2"}]}]
+        other = [{"description": "+30% to Critical Hit Chance", "mods": [{"tier": "S3"}]}]
+        gone = m.NOW - 4 * 3600
+        m.items = {"a": listing("alice", mods=m.short({"explicitMods": same}), first=gone - 7200, last=gone - 3600, gone=gone)}
+        calls = []
+
+        def call(url, body=None, pause=None):
+            calls.append((url, body, pause))
+            if "/fetch/" not in url:
+                return None if search_fails else {"result": result, "total": total, "id": "q"}
+            ids = url.split("/fetch/")[1].split("?")[0].split(",")
+            return {"result": [{"id": j, "listing": {"price": {"amount": 40, "currency": "divine"}, "account": {"name": "alice"}},
+                                "item": {"baseType": "Vaal Mitts", "ilvl": 80, "explicitMods": same if j == found else other}} for j in ids]}
+        with mock.patch.object(m, "call", call):
+            m.settle(active=True, record=True)
+        return m.items["a"], calls
+
+    def test_the_search_is_category_base_and_seller_only(self):
+        _, calls = self.run_check(["x%d" % n for n in range(3)], 3, None)
+        url, body, pause = calls[0]
+        self.assertEqual(url, self.m.SEARCH_URL)
+        self.assertEqual(pause, self.m.FETCH_PAUSE)
+        self.assertEqual(body, {"query": {"status": {"option": "securable"}, "type": "Vaal Mitts", "stats": [], "filters": {
+            "type_filters": {"filters": {"category": {"option": "armour.gloves"}}},
+            "trade_filters": {"filters": {"account": {"input": "alice"}}}}}, "sort": {"price": "asc"}})
+        self.assertEqual(len(calls), 2)   # one search and one lookup, as before
+
+    def test_found_again_is_relisted(self):
+        it, calls = self.run_check(["x%d" % n for n in range(25)], 25, "x7")
+        self.assertEqual(it["fate"], "relisted")
+        self.assertIn("x7", it["fate_how"])
+        self.assertEqual(calls[1][0].split("/fetch/")[1].split("?")[0].split(","), ["x%d" % n for n in range(10)])
+
+    def test_not_found_among_ten_or_fewer_is_sold(self):
+        it, _ = self.run_check(["x%d" % n for n in range(10)], 10, None)
+        self.assertEqual(it["fate"], "sold")
+        self.assertEqual(it["fate_how"], "the seller no longer lists it")
+
+    def test_not_found_among_more_than_ten_is_undecided(self):
+        it, calls = self.run_check(["x%d" % n for n in range(11)], 11, None)
+        self.assertNotIn("fate", it)
+        self.assertIn("gone_at", it)
+        self.assertEqual(len(calls), 2)
+
+    def test_a_failed_search_decides_nothing(self):
+        it, calls = self.run_check([], 0, None, search_fails=True)
+        self.assertNotIn("fate", it)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("seller check failed", pathlib.Path(self.m.DIR, "run.log").read_text())
+
+
 def fallback_lines(m):
     return [l for l in pathlib.Path(m.DIR, "run.log").read_text().splitlines() if "could not read the price snapshot" in l]
 
