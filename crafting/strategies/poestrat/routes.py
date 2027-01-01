@@ -15,6 +15,7 @@ from poerules import TableError, Tables
 
 from . import HOME, prices as P, strategy as S
 from .play import Player
+from .spread import spread
 from .strategy import StrategyError
 
 FOLDER = HOME / "routes"
@@ -40,6 +41,14 @@ class Ranking:
     refused: tuple
     winner: object   # Scored, or None when nothing makes a profit or a route has no sale price
     rival: object    # Scored that wins at lower sale prices, or None
+
+
+def worth(player, prices):
+    return P.money(player.play(), prices, spread(player.first, player.moves, prices))
+
+
+def chance(money):
+    return f"{money.spread.profits:8.0%}" if money.spread and money.spread.profits is not None else f"{'?':>8}"
 
 
 def read(path):
@@ -114,8 +123,7 @@ def score(job):
         strategy = S.build(apply(source, route))
         other = strategy.start_mods if strategy.start_mods != tuple(source.head["start"]["mods"]) else None
         prices = P.load(source.name, dates["prices"], dates["currency"], start=other)
-        played = Player(strategy, ModData(dates["mods"]), Tables.load(), must=must).play()
-        return Scored(name, why, P.money(played, prices))
+        return Scored(name, why, worth(Player(strategy, ModData(dates["mods"]), Tables.load(), must=must), prices))
     except StrategyError as problem:
         return Scored(name, why, refused=str(problem))
 
@@ -138,8 +146,9 @@ def report(file, ranking, dates):
     wide = max(len(r["name"]) for r in file["routes"]) + 2
     lines = [f"Routes to {file['strategy']}, each must finish with {file['must']}", f"  {dates}", ""]
     if ranking.priced:
-        lines.append(f"  {'div per finished item':{wide}} {'cost':>7} {'sale':>7} {'profit':>7}  profit if sales are {1 - LOWER:.0%} lower")
-        lines += [f"  {s.name:{wide}} {s.money.cost:7.1f} {s.money.sale:7.1f} {s.profit():7.1f} {s.profit(LOWER):7.1f}" for s in ranking.priced]
+        lines.append(f"  {'div per finished item':{wide}} {'cost':>7} {'sale':>7} {'profit':>7} {'chance':>8}  profit if sales are {1 - LOWER:.0%} lower")
+        lines += [f"  {s.name:{wide}} {s.money.cost:7.1f} {s.money.sale:7.1f} {s.profit():7.1f} {chance(s.money)}  {s.profit(LOWER):7.1f}" for s in ranking.priced]
+        lines.append("  chance: how often one finished item makes a profit")
     for s in ranking.unpriced:
         lines.append(f"  {s.name:{wide}} {s.money.cost:7.1f}  no sale price for {', '.join(s.money.unpriced)}")
     for s in ranking.refused:
@@ -152,6 +161,8 @@ def report(file, ranking, dates):
     else:
         lines.append(f"  Best of the routes tried: {ranking.winner.name}. {ranking.winner.why.rstrip('.')}.")
         lines.append(f"  It breaks even if sales come in {1 - ranking.winner.money.cost / ranking.winner.money.sale:.0%} lower.")
+        if ranking.winner.money.spread:
+            lines.append(f"  Half of the items cost less than {ranking.winner.money.spread.half:.0f} div, one in ten more than {ranking.winner.money.spread.dear:.0f}.")
         if ranking.rival:
             lines.append(f"  Too close to call: {ranking.rival.name} wins if sales are {1 - LOWER:.0%} lower.")
     return "\n".join(lines)

@@ -1,0 +1,7 @@
+step,when,use,omens,choose,end
+Augment,rarity = magic; mods = 1,Perfect Orb of Augmentation,,,
+Regal,rarity = magic; mods = 2,Perfect Regal Orb,,,
+Sell it once the key mod is gone,{key} = 0,,,,scrap
+Fill the {other side}es,{other side}es < 3,{slam},Omen of {other omen} Exaltation,,
+Slam a second {side},{side}es = 1,{slam},Omen of {omen} Exaltation,,
+Climb to {second},{second} = 0,{chaos},Omen of Whittling + Omen of {omen} Erasure,,

@@ -7,6 +7,7 @@ from poerules import TableError, Tables
 
 from . import prices as P
 from .play import Player
+from .spread import spread
 from .strategy import StrategyError, known, load
 
 
@@ -20,6 +21,9 @@ def report(played, money, prices, mods):
         lines.append(f"    no sale price for {', '.join(money.unpriced)}, so no profit")
     else:
         lines += [f"    sale    {money.sale:7.1f} div", f"    profit  {money.profit:7.1f} div"]
+    if money.spread:
+        lines += ["", "  One finished item", *([f"    makes a profit    {money.spread.profits:4.0%} of the time"] if money.spread.profits is not None else []),
+                  f"    half cost less than {money.spread.half:.0f} div, one in ten more than {money.spread.dear:.0f} div"]
     lines += ["", "  Clicks, in the order of the table"]
     lines += [f"    {r.step:28} {played.clicks[r.step]:8.2f}" if r.step in played.clicks else f"    {r.step:28}    never" for r in s.rows if r.use]
     lines += ["", "  What it costs"]
@@ -42,8 +46,9 @@ def main():
     try:
         strategy, mods = load(args.strategy), ModData(args.mods)
         prices = P.load(strategy.name, args.prices, args.currency, args.base, args.scrap)
-        played = Player(strategy, mods, Tables.load()).play()
-        print(report(played, P.money(played, prices), prices, mods))
+        player = Player(strategy, mods, Tables.load())
+        played = player.play()
+        print(report(played, P.money(played, prices, spread(player.first, player.moves, prices)), prices, mods))
     except (StrategyError, DataError, TableError) as problem:
         sys.exit(f"poestrat: {problem}")
 

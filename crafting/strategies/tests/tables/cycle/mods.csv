@@ -1,0 +1,6 @@
+name,mod,tier
+proj,+# to Level of all Projectile Skills,T1
+spirit,+# to Spirit,T2
+mana,+# to maximum Mana,T1
+item rarity,#% increased Rarity of Items found (prefix),T1
+defences,#% increased Global Defences,any

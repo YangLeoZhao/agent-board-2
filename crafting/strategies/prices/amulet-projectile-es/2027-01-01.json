@@ -1,0 +1,28 @@
+{
+ "base": {
+  "mod": "maximum energy shield",
+  "div": 0.003,
+  "source": "trade site 2027-01-01, asks, not sales: average of the 4 cheapest (0.00273, 0.00273, 0.00273, 0.00273) of 14623 listed"
+ },
+ "other bases": {
+  "spirit": {
+   "div": 0.005,
+   "source": "trade site 2027-01-01, asks, not sales: average of the 4 cheapest (0.00292, 0.00583, 0.00583, 0.00583) of 17804 listed"
+  },
+  "level of all projectile skills": {
+   "div": 0.699,
+   "source": "trade site 2027-01-01, asks, not sales: average of the 4 cheapest (0.673, 0.673, 0.725, 0.725) of 4380 listed"
+  }
+ },
+ "scrap": {
+  "div": 0.003,
+  "source": "trade site 2027-01-01, asks, not sales: the cheapest of 25654 listed"
+ },
+ "sales": {
+  "source": "2027-01-01. T1: asks, not sales: middle of the 5 cheapest (30, 35, 35, 35, 39) of 559 listed; only 1 recorded sales; T2: asks, not sales: middle of the 5 cheapest (17, 24, 24, 25, 25) of 302 listed",
+  "div": {
+   "T1": 35,
+   "T2": 24
+  }
+ }
+}

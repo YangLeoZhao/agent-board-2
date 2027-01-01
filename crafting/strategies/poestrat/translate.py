@@ -19,6 +19,8 @@ class Translator:
 
     def mod(self, mod):
         marks = frozenset(f for f in ("fractured", "desecrated", "crafted") if getattr(mod, f))
+        if mod.id[0] == "#":
+            return poerules.Mod("", marks | {"forgemark"}, mod.id[1:])
         if mod.id[0] == "?":
             return poerules.Mod("", marks, mod.id[1:])
         return poerules.Mod(self.tiers[mod.id, mod.tier], marks)

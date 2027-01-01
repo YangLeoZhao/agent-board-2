@@ -1,0 +1,860 @@
+{
+ "target": {
+  "title": "+3 Projectile spirit and ES amulet",
+  "kind": "Amulet",
+  "item_level": 75,
+  "mods": {
+   "level of all projectile skills": {
+    "mods": [
+     "+# to Level of all Projectile Skills"
+    ],
+    "tier": "T1"
+   },
+   "spirit": {
+    "mods": [
+     "+# to Spirit"
+    ],
+    "tier": "T2"
+   },
+   "maximum energy shield": {
+    "mods": [
+     "#% increased maximum Energy Shield"
+    ],
+    "tier": "T1"
+   }
+  },
+  "must": "level of all projectile skills = 1; spirit = 1; maximum energy shield = 1",
+  "sold_by": [
+   "spirit"
+  ],
+  "approved": "Leo, on the site, 2027-01-01T16:48:18.110Z",
+  "id": "amulet-projectile-es"
+ },
+ "dates": {
+  "prices": "2027-01-01",
+  "currency": "2027-01-01",
+  "mods": "2026-12-14"
+ },
+ "rounds": [
+  {
+   "routes": [
+    {
+     "name": "either top prefix fractured, cheap cycle for the other",
+     "why": "Keeping a pair with either T1 energy shield or T1 spirit raises the hit rate of cheap forgemarks, and each missed bone costs only an essence and always ends at the best sale price.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "names": {
+      "top pair": {
+       "mods": [
+        "#% increased maximum Energy Shield",
+        "+# to Spirit"
+       ],
+       "tier": "T1"
+      },
+      "global defences": {
+       "mods": [
+        "#% increased Global Defences"
+       ],
+       "tier": "any"
+      }
+     },
+     "opening": {
+      "name": "forgemark-pair",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "mark": "Vermilion Gold",
+      "augment": "Orb of Augmentation",
+      "regal": "Regal Orb",
+      "bad pair": "fractured top pair = 0"
+     },
+     "finish": {
+      "name": "bone-and-essence-cycle",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Preserved Collarbone",
+      "take": "top pair",
+      "missing": "top pair < 2",
+      "have": "top pair = 2",
+      "essence": "Perfect Essence of Enhancement",
+      "essence mod": "global defences",
+      "other side": "suffix",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "energy shield fractured, cheap cycle for spirit",
+     "why": "Only T1 energy shield is gambled on with cheap forgemarks, and the cheap bone cycle then accepts both spirit tiers.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "names": {
+      "global defences": {
+       "mods": [
+        "#% increased Global Defences"
+       ],
+       "tier": "any"
+      }
+     },
+     "opening": {
+      "name": "forgemark-pair",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "mark": "Vermilion Gold",
+      "augment": "Orb of Augmentation",
+      "regal": "Regal Orb",
+      "bad pair": "fractured maximum energy shield = 0"
+     },
+     "finish": {
+      "name": "bone-and-essence-cycle",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Preserved Collarbone",
+      "take": "spirit",
+      "missing": "spirit = 0",
+      "have": "spirit = 1",
+      "essence": "Perfect Essence of Enhancement",
+      "essence mod": "global defences",
+      "other side": "suffix",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "spirit fractured, cheap cycle for energy shield",
+     "why": "The reverse order: both spirit tiers count for the forgemarks and the cheap bone cycle looks for T1 energy shield.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "names": {
+      "global defences": {
+       "mods": [
+        "#% increased Global Defences"
+       ],
+       "tier": "any"
+      }
+     },
+     "opening": {
+      "name": "forgemark-pair",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "mark": "Vermilion Gold",
+      "augment": "Orb of Augmentation",
+      "regal": "Regal Orb",
+      "bad pair": "fractured spirit = 0"
+     },
+     "finish": {
+      "name": "bone-and-essence-cycle",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Preserved Collarbone",
+      "take": "maximum energy shield",
+      "missing": "maximum energy shield = 0",
+      "have": "maximum energy shield = 1",
+      "essence": "Perfect Essence of Enhancement",
+      "essence mod": "global defences",
+      "other side": "suffix",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "energy shield fractured with Auric Gold, cycle for spirit",
+     "why": "From level 35 up only the two accepted spirit tiers exist, so a low spirit can never be fractured beside the energy shield and block the bone.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "names": {
+      "global defences": {
+       "mods": [
+        "#% increased Global Defences"
+       ],
+       "tier": "any"
+      }
+     },
+     "opening": {
+      "name": "forgemark-pair",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "mark": "Auric Gold",
+      "augment": "Orb of Augmentation",
+      "regal": "Regal Orb",
+      "bad pair": "fractured maximum energy shield = 0"
+     },
+     "finish": {
+      "name": "bone-and-essence-cycle",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Preserved Collarbone",
+      "take": "spirit",
+      "missing": "spirit = 0",
+      "have": "spirit = 1",
+      "essence": "Perfect Essence of Enhancement",
+      "essence mod": "global defences",
+      "other side": "suffix",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "Perfect Augmentation for energy shield, bone for spirit",
+     "why": "From level 70 up few prefixes are left, so the Augmentation finds T1 energy shield on the projectile base quickly, a miss is sold early, and the climb is never needed.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "opening": {
+      "name": "ladder",
+      "key": "maximum energy shield",
+      "second": "maximum energy shield",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "other side": "suffix",
+      "other omen": "Dextral",
+      "slam": "Greater Exalted Orb",
+      "chaos": "Chaos Orb"
+     },
+     "finish": {
+      "name": "bone-last",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Ancient Collarbone",
+      "take": "spirit",
+      "missing": "spirit = 0",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "projectile fractured, chaos for spirit, bone for energy shield",
+     "why": "The dear suffix is locked first, then cheap Chaos Orbs find the spirit with nothing else at risk.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "opening": {
+      "name": "fracture-and-chaos",
+      "key": "level of all projectile skills",
+      "second": "spirit",
+      "chaos": "Chaos Orb"
+     },
+     "finish": {
+      "name": "bone-last",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Ancient Collarbone",
+      "take": "maximum energy shield",
+      "missing": "maximum energy shield = 0",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "energy shield base, projectile from forgemarks, bone for spirit",
+     "why": "The base is almost free, so very many cheap forgemark tries can hunt the rare projectile suffix, and a Greater Regal Orb cannot add a spirit too low to accept.",
+     "start": [
+      "maximum energy shield"
+     ],
+     "opening": {
+      "name": "forgemark-pair",
+      "side": "suffix",
+      "omen": "Dextral",
+      "mark": "Vermilion Gold",
+      "augment": "Orb of Augmentation",
+      "regal": "Greater Regal Orb",
+      "bad pair": "fractured level of all projectile skills = 0"
+     },
+     "finish": {
+      "name": "bone-last",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Ancient Collarbone",
+      "take": "spirit",
+      "missing": "spirit = 0",
+      "slam": "Exalted Orb"
+     }
+    }
+   ],
+   "scores": [
+    {
+     "name": "either top prefix fractured, cheap cycle for the other",
+     "refused": "Put a forgemark on each prefix: the rules checker says no\n  the item level is above the currency's maximum\n  on rare, +#% to Lightning Resistance T8; +# to maximum Mana T13; +# to Level of all Projectile Skills T1; +# to Spirit T1"
+    },
+    {
+     "name": "energy shield fractured, cheap cycle for spirit",
+     "refused": "Put a forgemark on each prefix: the rules checker says no\n  the item level is above the currency's maximum\n  on rare, +#% to Lightning Resistance T8; +# to maximum Mana T13; +# to Level of all Projectile Skills T1; +# to Spirit T1"
+    },
+    {
+     "name": "spirit fractured, cheap cycle for energy shield",
+     "refused": "Put a forgemark on each prefix: the rules checker says no\n  the item level is above the currency's maximum\n  on rare, +#% to Lightning Resistance T8; +# to maximum Mana T13; +# to Level of all Projectile Skills T1; +# to Spirit T1"
+    },
+    {
+     "name": "energy shield fractured with Auric Gold, cycle for spirit",
+     "cost": 87.8691,
+     "sale": 29.4444,
+     "profit": -58.4247,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Auric Gold",
+       34.804,
+       65.0835
+      ],
+      [
+       "Base",
+       17.402,
+       11.0416
+      ],
+      [
+       "Omen of Sinistral Necromancy",
+       31.6793,
+       8.6738
+      ],
+      [
+       "Preserved Collarbone",
+       31.6793,
+       1.991
+      ]
+     ]
+    },
+    {
+     "name": "Perfect Augmentation for energy shield, bone for spirit",
+     "cost": 178.6107,
+     "sale": 29.5158,
+     "profit": -149.0948,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Light",
+       6.3803,
+       125.9473
+      ],
+      [
+       "Omen of Abyssal Echoes",
+       7.3528,
+       20.9554
+      ],
+      [
+       "Ancient Collarbone",
+       7.3528,
+       19.1172
+      ],
+      [
+       "Base",
+       8.804,
+       5.5862
+      ]
+     ]
+    },
+    {
+     "name": "projectile fractured, chaos for spirit, bone for energy shield",
+     "cost": 245.5677,
+     "sale": 29.5294,
+     "profit": -216.0383,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Omen of Light",
+       8.2034,
+       161.9359
+      ],
+      [
+       "Omen of Abyssal Echoes",
+       9.2034,
+       26.2298
+      ],
+      [
+       "Ancient Collarbone",
+       9.2034,
+       23.9289
+      ],
+      [
+       "Fracturing Orb",
+       4.0,
+       13.76
+      ]
+     ]
+    },
+    {
+     "name": "energy shield base, projectile from forgemarks, bone for spirit",
+     "refused": "Put a forgemark on each suffix: the rules checker says no\n  the item level is above the currency's maximum\n  on rare, +#% to Fire Resistance T8; +#% to Lightning Resistance T8; #% increased maximum Energy Shield T1"
+    }
+   ]
+  },
+  {
+   "routes": [
+    {
+     "name": "Auric, keep energy shield or spirit, no blocked pairs",
+     "why": "Accepting either wanted prefix nearly doubles the good pairs per Auric Gold, and one name per partner mod sells a spirit that is stuck beside a low energy shield.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "names": {
+      "spirit with armour": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Armour"
+       ],
+       "tier": "any"
+      },
+      "spirit with evasion": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Evasion Rating"
+       ],
+       "tier": "any"
+      },
+      "spirit with percent life": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased maximum Life"
+       ],
+       "tier": "any"
+      },
+      "spirit with percent mana": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased maximum Mana"
+       ],
+       "tier": "any"
+      },
+      "spirit with rarity": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Rarity of Items found"
+       ],
+       "tier": "any"
+      },
+      "spirit with spell damage": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Spell Damage"
+       ],
+       "tier": "any"
+      },
+      "spirit with accuracy": {
+       "mods": [
+        "+# to Spirit",
+        "+# to Accuracy Rating"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat shield": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Energy Shield"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat life": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Life"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat mana": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Mana"
+       ],
+       "tier": "any"
+      },
+      "both wanted": {
+       "mods": [
+        "#% increased maximum Energy Shield",
+        "+# to Spirit"
+       ],
+       "tier": "T2"
+      },
+      "never on a miss": {
+       "mods": [
+        "#% increased Global Defences",
+        "#% increased maximum Energy Shield"
+       ],
+       "tier": "any"
+      }
+     },
+     "opening": {
+      "name": "forgemark-pair",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "mark": "Auric Gold",
+      "augment": "Orb of Augmentation",
+      "regal": "Regal Orb",
+      "bad pair": "fractured maximum energy shield = 0; fractured spirit with armour < 2; fractured spirit with evasion < 2; fractured spirit with percent life < 2; fractured spirit with percent mana < 2; fractured spirit with rarity < 2; fractured spirit with spell damage < 2; fractured spirit with accuracy < 2; fractured spirit with flat shield < 2; fractured spirit with flat life < 2; fractured spirit with flat mana < 2"
+     },
+     "finish": {
+      "name": "bone-and-essence-cycle",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Preserved Collarbone",
+      "take": "maximum energy shield > spirit",
+      "missing": "both wanted < 2",
+      "have": "maximum energy shield = 1; spirit = 1",
+      "essence": "Perfect Essence of Enhancement",
+      "essence mod": "never on a miss",
+      "other side": "suffix",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "Auric, keep either, named fillers on a miss",
+     "why": "The same doubled hit rate, but a missed reveal takes a harmless prefix by name so that a tier 2 energy shield is not taken.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "names": {
+      "spirit with armour": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Armour"
+       ],
+       "tier": "any"
+      },
+      "spirit with evasion": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Evasion Rating"
+       ],
+       "tier": "any"
+      },
+      "spirit with percent life": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased maximum Life"
+       ],
+       "tier": "any"
+      },
+      "spirit with percent mana": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased maximum Mana"
+       ],
+       "tier": "any"
+      },
+      "spirit with rarity": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Rarity of Items found"
+       ],
+       "tier": "any"
+      },
+      "spirit with spell damage": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Spell Damage"
+       ],
+       "tier": "any"
+      },
+      "spirit with accuracy": {
+       "mods": [
+        "+# to Spirit",
+        "+# to Accuracy Rating"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat shield": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Energy Shield"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat life": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Life"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat mana": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Mana"
+       ],
+       "tier": "any"
+      },
+      "both wanted": {
+       "mods": [
+        "#% increased maximum Energy Shield",
+        "+# to Spirit"
+       ],
+       "tier": "T2"
+      },
+      "filler": {
+       "mods": [
+        "#% increased Armour",
+        "#% increased Evasion Rating",
+        "#% increased maximum Life",
+        "#% increased maximum Mana",
+        "#% increased Rarity of Items found",
+        "#% increased Spell Damage",
+        "+# to Accuracy Rating",
+        "+# to maximum Energy Shield",
+        "+# to maximum Life",
+        "+# to maximum Mana"
+       ],
+       "tier": "any"
+      },
+      "global defences": {
+       "mods": [
+        "#% increased Global Defences"
+       ],
+       "tier": "any"
+      }
+     },
+     "opening": {
+      "name": "forgemark-pair",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "mark": "Auric Gold",
+      "augment": "Orb of Augmentation",
+      "regal": "Regal Orb",
+      "bad pair": "fractured maximum energy shield = 0; fractured spirit with armour < 2; fractured spirit with evasion < 2; fractured spirit with percent life < 2; fractured spirit with percent mana < 2; fractured spirit with rarity < 2; fractured spirit with spell damage < 2; fractured spirit with accuracy < 2; fractured spirit with flat shield < 2; fractured spirit with flat life < 2; fractured spirit with flat mana < 2"
+     },
+     "finish": {
+      "name": "bone-and-essence-cycle",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Preserved Collarbone",
+      "take": "maximum energy shield > spirit > filler",
+      "missing": "both wanted < 2",
+      "have": "maximum energy shield = 1; spirit = 1",
+      "essence": "Perfect Essence of Enhancement",
+      "essence mod": "global defences",
+      "other side": "suffix",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "Auric, spirit fractured, cycle for energy shield",
+     "why": "Only spirit pairs without a low energy shield are kept, so the cheap cycle for the top energy shield can never be blocked.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "names": {
+      "spirit with armour": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Armour"
+       ],
+       "tier": "any"
+      },
+      "spirit with evasion": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Evasion Rating"
+       ],
+       "tier": "any"
+      },
+      "spirit with percent life": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased maximum Life"
+       ],
+       "tier": "any"
+      },
+      "spirit with percent mana": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased maximum Mana"
+       ],
+       "tier": "any"
+      },
+      "spirit with rarity": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Rarity of Items found"
+       ],
+       "tier": "any"
+      },
+      "spirit with spell damage": {
+       "mods": [
+        "+# to Spirit",
+        "#% increased Spell Damage"
+       ],
+       "tier": "any"
+      },
+      "spirit with accuracy": {
+       "mods": [
+        "+# to Spirit",
+        "+# to Accuracy Rating"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat shield": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Energy Shield"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat life": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Life"
+       ],
+       "tier": "any"
+      },
+      "spirit with flat mana": {
+       "mods": [
+        "+# to Spirit",
+        "+# to maximum Mana"
+       ],
+       "tier": "any"
+      },
+      "global defences": {
+       "mods": [
+        "#% increased Global Defences"
+       ],
+       "tier": "any"
+      }
+     },
+     "opening": {
+      "name": "forgemark-pair",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "mark": "Auric Gold",
+      "augment": "Orb of Augmentation",
+      "regal": "Regal Orb",
+      "bad pair": "fractured spirit with armour < 2; fractured spirit with evasion < 2; fractured spirit with percent life < 2; fractured spirit with percent mana < 2; fractured spirit with rarity < 2; fractured spirit with spell damage < 2; fractured spirit with accuracy < 2; fractured spirit with flat shield < 2; fractured spirit with flat life < 2; fractured spirit with flat mana < 2"
+     },
+     "finish": {
+      "name": "bone-and-essence-cycle",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Preserved Collarbone",
+      "take": "maximum energy shield",
+      "missing": "maximum energy shield = 0",
+      "have": "maximum energy shield = 1",
+      "essence": "Perfect Essence of Enhancement",
+      "essence mod": "global defences",
+      "other side": "suffix",
+      "slam": "Exalted Orb"
+     }
+    },
+    {
+     "name": "projectile fractured, energy shield by chaos, essence instead of light",
+     "why": "With the dear suffix locked, a lost energy shield is found again with cheap Chaos Orbs, which costs less than an Omen of Light for every missed spirit.",
+     "start": [
+      "level of all projectile skills"
+     ],
+     "names": {
+      "global defences": {
+       "mods": [
+        "#% increased Global Defences"
+       ],
+       "tier": "any"
+      }
+     },
+     "opening": {
+      "name": "fracture-and-chaos",
+      "key": "level of all projectile skills",
+      "second": "maximum energy shield",
+      "chaos": "Chaos Orb"
+     },
+     "finish": {
+      "name": "bone-and-essence-cycle",
+      "side": "prefix",
+      "omen": "Sinistral",
+      "bone": "Ancient Collarbone",
+      "take": "spirit",
+      "missing": "spirit = 0",
+      "have": "maximum energy shield = 1; spirit = 1",
+      "essence": "Perfect Essence of Enhancement",
+      "essence mod": "global defences",
+      "other side": "suffix",
+      "slam": "Exalted Orb"
+     }
+    }
+   ],
+   "scores": [
+    {
+     "name": "Auric, keep energy shield or spirit, no blocked pairs",
+     "cost": 53.2098,
+     "sale": 29.4444,
+     "profit": -23.7653,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Auric Gold",
+       18.9634,
+       35.4616
+      ],
+      [
+       "Omen of Sinistral Necromancy",
+       32.4084,
+       8.8734
+      ],
+      [
+       "Base",
+       9.4817,
+       6.0161
+      ],
+      [
+       "Preserved Collarbone",
+       32.4084,
+       2.0369
+      ]
+     ]
+    },
+    {
+     "name": "Auric, keep either, named fillers on a miss",
+     "cost": 53.2098,
+     "sale": 29.4444,
+     "profit": -23.7653,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Auric Gold",
+       18.9634,
+       35.4616
+      ],
+      [
+       "Omen of Sinistral Necromancy",
+       32.4084,
+       8.8734
+      ],
+      [
+       "Base",
+       9.4817,
+       6.0161
+      ],
+      [
+       "Preserved Collarbone",
+       32.4084,
+       2.0369
+      ]
+     ]
+    },
+    {
+     "name": "Auric, spirit fractured, cycle for energy shield",
+     "cost": 103.5562,
+     "sale": 29.4444,
+     "profit": -74.1117,
+     "no sale price for": [],
+     "dearest": [
+      [
+       "Auric Gold",
+       41.6652,
+       77.914
+      ],
+      [
+       "Base",
+       20.8326,
+       13.2183
+      ],
+      [
+       "Omen of Sinistral Necromancy",
+       33.2812,
+       9.1124
+      ],
+      [
+       "Preserved Collarbone",
+       33.2812,
+       2.0917
+      ]
+     ]
+    },
+    {
+     "name": "projectile fractured, energy shield by chaos, essence instead of light",
+     "refused": "the strategy cannot be played to the end: a loop of 1176 different items, more than 1000"
+    }
+   ]
+  }
+ ]
+}

@@ -15,6 +15,7 @@ from poecalc.data import DataError, ModData
 from poerules import TableError, Tables
 
 from . import HOME, prices as P, routes as R, strategy as S
+from .spread import Spread
 from .play import OMENS, Player, limit
 from .strategy import StrategyError
 
@@ -60,19 +61,21 @@ def _rows(names):
 
 def build(goal, route):
     """The route as a strategy. It can add names, but not change the target's."""
-    if set(route) - ROUTE_KEYS or ROUTE_KEYS - {"names"} - set(route):
+    if set(route) - ROUTE_KEYS or ROUTE_KEYS - {"names", *S.PARTS} - set(route) or not set(S.PARTS) & set(route):
         raise StrategyError(f"a route has {', '.join(sorted(ROUTE_KEYS))}, and nothing else")
     if not isinstance(route["why"], str) or not route["why"].strip():
         raise StrategyError("a route needs a reason in 'why', as text")
     names = route.get("names", {})
-    if not isinstance(names, dict) or not all(isinstance(route[k], dict) and all(isinstance(v, str) for v in route[k].values()) for k in S.PARTS):
+    if not isinstance(names, dict) or not all(isinstance(route[k], dict) and all(isinstance(v, str) for v in route[k].values()) for k in S.PARTS if k in route):
         raise StrategyError("names, opening and finish must be objects, and every place a text")
-    if not isinstance(route["start"], list) or len(route["start"]) != 1 or not isinstance(route["start"][0], str):
-        raise StrategyError("start must be a list with one name")
+    start = route["start"]
+    if not isinstance(start, list) or not all(isinstance(name, str) for name in start):
+        raise StrategyError("start must be a list of names")
     if set(names) & set(goal["mods"]):
         raise StrategyError(f"a route cannot redefine the target's {', '.join(sorted(set(names) & set(goal['mods'])))}")
     head = {k: goal[k] for k in ("title", "kind", "item_level", "sold_by")}
-    head.update(start={"rarity": "magic", "mods": route["start"], "note": "magic base"}, opening=route["opening"], finish=route["finish"])
+    rarity = "magic" if len(start) == 1 and not start[0].startswith(S.FRACTURED) else "rare"
+    head.update(start={"rarity": rarity, "mods": start, "note": f"{rarity} base"}, **{k: route[k] for k in S.PARTS if k in route})
     return S.build(S.Source(goal["id"], head, _rows(goal["mods"]) + _rows(names), []))
 
 
@@ -81,8 +84,8 @@ def score(job):
     try:
         strategy = build(goal, route)
         prices = P.load(goal["id"], dates["prices"], dates["currency"], start=strategy.start_mods)
-        played = Player(strategy, ModData(dates["mods"]), Tables.load(), must=S.conditions(goal["must"], goal["mods"])).play()
-        return R.Scored(route["name"], route["why"], P.money(played, prices))
+        player = Player(strategy, ModData(dates["mods"]), Tables.load(), must=S.conditions(goal["must"], goal["mods"]))
+        return R.Scored(route["name"], route["why"], R.worth(player, prices))
     except (StrategyError, DataError) as problem:  # DataError: such as a currency without a price
         return R.Scored(route["name"], route.get("why", ""), refused=str(problem))
 
@@ -94,15 +97,12 @@ def score_all(goal, routes, dates):
 
 
 def bases(goal, date=None):
-    """The must-have mods that a base can be bought with, because the price file has a price for it."""
-    found = []
-    for name in goal["mods"]:
-        try:
-            P.load(goal["id"], date, start=(name,))
-            found.append(name)
-        except StrategyError:
-            pass
-    return found
+    """The bases with a price that the target's names can describe."""
+    return [base for base in P.bases(goal["id"], date) if all(name.removeprefix(S.FRACTURED) in goal["mods"] for name in base)]
+
+
+def joined(base):
+    return " + ".join(base) or P.ANY
 
 
 def accept(goal, routes, earlier, date=None):
@@ -118,7 +118,7 @@ def accept(goal, routes, earlier, date=None):
         raise StrategyError("every route needs its own name, also across rounds")
     tried = {json.dumps(r.get("start")) for r in routes}
     if not earlier and len(bases(goal, date)) > 1 and len(tried) < 2:
-        raise StrategyError(f"the first round must try more than one base, out of {', '.join(bases(goal, date))}")
+        raise StrategyError(f"the first round must try more than one base, out of {', '.join(map(joined, bases(goal, date)))}")
 
 
 def saved(scored):
@@ -126,7 +126,8 @@ def saved(scored):
     if scored.refused:
         return {"name": scored.name, "refused": scored.refused}
     m = scored.money
-    return {"name": scored.name, "cost": round(m.cost, 4), "sale": m.sale and round(m.sale, 4), "profit": m.profit and round(m.profit, 4),
+    luck = {"chance of a profit": m.spread.profits and round(m.spread.profits, 4), "half cost less than": round(m.spread.half, 2), "one in ten costs more than": round(m.spread.dear, 2)} if m.spread else {}
+    return {"name": scored.name, **luck, "cost": round(m.cost, 4), "sale": m.sale and round(m.sale, 4), "profit": m.profit and round(m.profit, 4),
             "no sale price for": list(m.unpriced), "dearest": [[n, round(amount, 4), round(div, 4)] for n, amount, _, div in m.lines[:4]]}
 
 
@@ -135,7 +136,8 @@ def restored(route, score):
     if "refused" in score:
         return R.Scored(route["name"], route.get("why", ""), refused=score["refused"])
     lines = tuple((n, amount, div / amount, div) for n, amount, div in score["dearest"])
-    return R.Scored(route["name"], route["why"], P.Money(lines, 0, score["cost"], score["sale"], tuple(score["no sale price for"])))
+    luck = Spread(score["chance of a profit"], score["half cost less than"], score["one in ten costs more than"]) if "chance of a profit" in score else None
+    return R.Scored(route["name"], route["why"], P.Money(lines, 0, score["cost"], score["sale"], tuple(score["no sale price for"]), luck))
 
 
 def pinned(goal, dates):
@@ -201,6 +203,8 @@ def _facts(goal, dates):
     lines = ["Mods. Tiers from T1 down: mod level, weight, values.", "```"]
     for mod, tiers in bench._tiers.items():
         info = data.mods[mod]
+        if info["group"] == "desecrated":
+            lines.append(f"{info['name']} | {info['side']} | from a bone only, T1: {tiers[0][0]}, {tiers[0][1]}, {json.dumps(tiers[0][2])}")
         if info["group"] == "base":
             shown = [f"T{len(tiers) - n}: {level}, {weight}, {json.dumps(values)}" for n, (level, weight, values, *_) in reversed(list(enumerate(tiers))) if level <= goal["item_level"]]
             lines.append(f"{info['name']} | {info['side']} | " + "; ".join(shown))
@@ -213,7 +217,7 @@ def _facts(goal, dates):
         if row["use"] == "omen":
             if name.removeprefix("Omen of ") in OMENS:
                 lines.append(f"{name}: {price:.4g}")
-        elif not limit(name, row) and (row["kinds"] == "item" or tables.tags(kind) & set(row["kinds"].split("; "))):
+        elif not limit(name, row) and goal["item_level"] <= int(row["max_item_level"] or 999) and (row["kinds"] == "item" or tables.tags(kind) & set(row["kinds"].split("; "))):
             level = f" ({row['min_mod_level']}+)" if row["min_mod_level"] else ""
             adds = ""
             if row["action"].startswith("essence"):
@@ -223,8 +227,8 @@ def _facts(goal, dates):
                 adds = " adds " + " or ".join(dict.fromkeys(f"{mod['text']} ({mod['side']})" for group in own for mod in group))
             lines.append(f"{name}{level}: {price:.4g}{adds}")
     lines += ["```", "", f"Finished item, div, by the tiers of {', '.join(goal['sold_by'])}:", "```", *(f"{k}: {v}" for k, v in prices.sales.items()), "```", ""]
-    for name in bases(goal, dates["prices"]):
-        lines.append(f"- Magic base with `{name}`: {P.load(goal['id'], dates['prices'], dates['currency'], start=(name,)).base} div")
+    for base in bases(goal, dates["prices"]):
+        lines.append(f"- {'Magic' if len(base) == 1 else 'Rare'} base with `{joined(base)}`{'' if base else ' mods, start []'}: {P.load(goal['id'], dates['prices'], dates['currency'], start=base).base} div")
     return "\n".join([*lines, f"- A failed base, sold for scraps: {prices.scrap} div"])
 
 
@@ -233,10 +237,10 @@ def brief(goal, dates):
     named = [f"- `{n}`: {' or '.join(v['mods'])}, {'any tier' if v['tier'] == 'any' else v['tier'] + ' or better'}" for n, v in goal["mods"].items()]
     places = {
         "most": str(MOST),
-        "bases rule": f"In the first round, try more than one base out of {', '.join(have)}." if len(have) > 1 else "",
+        "bases rule": f"In the first round, try more than one base out of {', '.join(map(joined, have))}." if len(have) > 1 else "",
         "target": "\n".join([f"{goal['title']}. {goal['kind']}, item level {goal['item_level']}.", *named, "", f"Every finished item must have: `{goal['must']}`"]),
         "openings": _library("opening"), "finishes": _library("finish"),
-        "abyss": "Of the three, " + ", ".join(f"{n} in {float(p):.0%}" for n, p in ABYSS_OPTIONS.items()) + " of reveals are abyssal mods, which have no name here.",
+        "abyss": "Of the three, " + ", ".join(f"{n} in {float(p):.0%}" for n, p in ABYSS_OPTIONS.items()) + " of reveals are the mods listed as from a bone only.",
         "facts": _facts(goal, dates)}
     text = (S.FOLDER / "brief.md").read_text(encoding="utf-8")
     for place, words in places.items():
