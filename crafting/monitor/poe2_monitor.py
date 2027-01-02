@@ -9,14 +9,15 @@ It then rewrites data/summary.txt, a dashboard for all hypotheses.
 
 It never logs in, whispers or buys. The trade site's request limits are per internet address,
 so this script shares them with your own trade browsing: it paces itself, backs off when a
-limit is 40% used, and stops the run at once if the site answers "rate limit exceeded".
+limit is 40% used, and stops the run at once if the site answers "rate limit exceeded". It then makes
+no request until the time the site asks for has passed (data/rest.json).
 
 Usage:  python3 poe2_monitor.py            one rotating group (what the schedule runs)
         python3 poe2_monitor.py --all      every hypothesis (about 40 minutes)
         python3 poe2_monitor.py --report   rewrite the dashboard only, no requests
 To pause the schedule without removing it, create an empty file named PAUSE in the data folder.
 """
-import atexit, json, math, os, re, ssl, sys, time, urllib.error, urllib.parse, urllib.request
+import atexit, email.utils, json, math, os, re, ssl, sys, time, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = os.path.join(HERE, "data")
@@ -45,7 +46,8 @@ OTHERS_BUSY = 5        # lookups by someone else in 5 minutes that mean the site
 YIELD_AT = 16          # 5-minute counter value at which this script stops looking up for the run
 RELIST_WAIT = 3 * 3600      # wait this long after a listing goes before asking whether its seller relisted it
 RELIST_MAX_AGE = 48 * 3600  # gone listings older than this are no longer checked
-RELIST_CHECKS = 4           # most seller checks in one run (each is one search and sometimes one lookup)
+RELIST_CHECKS = 0           # most seller checks in one run. Off: since 2026-12-30 the site refuses any search by seller without a login, even one with no other
+                            # filter (tried 2027-01-02). It was 4; each is one search and sometimes one lookup
 FETCHES = {"n": 0, "warned": False, "busy": False}
 OWN = []               # times of this script's own lookups
 NOW = time.time()
@@ -116,6 +118,27 @@ def backoff(headers, kind):
     return extra
 
 
+def asked_wait(headers):
+    """Seconds the site asks to be left alone after a refusal: Retry-After or the longest restriction in its limit counters. 0 if it names none."""
+    waits, after = [0], (headers.get("Retry-After") or "").strip()
+    if after.isdigit():
+        waits.append(int(after))
+    elif after:
+        try:
+            waits.append(math.ceil(email.utils.parsedate_to_datetime(after).timestamp() - time.time()))
+        except (TypeError, ValueError):
+            log("Retry-After not understood: %s" % after[:60])
+    for name, value in headers.items():
+        if name.lower().startswith("x-rate-limit-") and name.lower().endswith("-state"):
+            waits += [int(p.split(":")[2]) for p in value.split(",") if re.fullmatch(r"\d+:\d+:\d+", p.strip())]
+    return max(waits)
+
+
+def resting():
+    """Seconds left of the wait the site asked for."""
+    return max(0, load("rest.json", {"until": 0})["until"] - time.time())
+
+
 def call(url, body=None, pause=SEARCH_PAUSE):
     if STOP["hit"]:
         return None
@@ -129,9 +152,13 @@ def call(url, body=None, pause=SEARCH_PAUSE):
         txt = e.read().decode(errors="replace")[:160].replace("\n", " ")
         log("HTTP %s on %s: %s" % (e.code, url[len(BASE):len(BASE) + 40], txt))
         STOP["last_error"] = "HTTP %s: %s" % (e.code, txt)
-        if e.code == 429:
+        wait = asked_wait(e.headers)
+        if e.code == 429 or wait:
             STOP["hit"] = True
-            STOP["why"] = "the trade site answered 'rate limit exceeded' (retry after %s s)" % e.headers.get("Retry-After", "?")
+            STOP["why"] = "the trade site refused a request (HTTP %s) and %s" % (e.code, "asks for a wait of %d s" % wait if wait else "named no wait")
+            log(STOP["why"])
+            if wait:
+                save("rest.json", {"until": time.time() + wait + 60})
         time.sleep(5)
         return None
     except Exception as e:  # network hiccup
@@ -177,7 +204,7 @@ def fetch(ids, qid):
             it = r.get("item") or {}
             got[r.get("id", want)] = {"div": round(p.get("amount", 0) * rate, 2) if rate else None, "raw": "%s %s" % (p.get("amount"), p.get("currency")),
                                       "indexed": r["listing"].get("indexed"), "base": it.get("baseType") or it.get("typeLine"), "ilvl": it.get("ilvl"),
-                                      "corrupted": bool(it.get("corrupted")), "mods": short(it), "seller": (r["listing"].get("account") or {}).get("name")}
+                                      "corrupted": bool(it.get("corrupted")), "sockets": len(it.get("sockets") or []), "mods": short(it), "seller": (r["listing"].get("account") or {}).get("name")}
     return got
 
 
@@ -548,8 +575,9 @@ def write_dashboard(done, note=""):
         out.append(note)
     out += ["%d hypotheses in %d rotating groups; each scheduled run checks one group." % (len(HYP), math.ceil(len(HYP) / GROUP_SIZE)),
             "A GONE listing counts as SOLD unless the same item is listed again by the same seller (RELISTED). Prices are in div.",
-            "Sellers are recorded since midday 2026-12-25. Up to %d of the dearest gone listings a run are CHECKED with a search restricted" % RELIST_CHECKS,
-            "to their seller, %d hours or more after they went. Older listings can only be matched by the item itself (base, item level, mods)." % (RELIST_WAIT // 3600),
+            "A relisting is found when one of the monitor's own searches shows the same item again (base, item level, mods).",
+            "Searches by seller are off since 2027-01-02: the site refuses them without a login. CHECKED sales are from before that." if not RELIST_CHECKS else
+            "Up to %d of the dearest gone listings a run are CHECKED with a search restricted to their seller, %d hours or more after they went." % (RELIST_CHECKS, RELIST_WAIT // 3600),
             "Each search follows a sample of its %d cheapest listings and looks %d of them up at each check." % (COHORT, PER_VISIT),
             "RATE is the share of followed listings sold per day (sold / listing-days followed). It needs a few checks to mean anything.",
             "GONE counts every disappearance recorded since tracking began, including the earlier method.", ""]
@@ -637,6 +665,10 @@ def main():
     if "--report" in args:
         settle(active=False, record=False)
         write_dashboard([], "Dashboard rewritten without new requests.")
+        return
+    left = resting()
+    if left:
+        log("the trade site asked for a wait, %d more minutes: skipping this run" % math.ceil(left / 60))
         return
     if "--validate" in args:  # one search per hypothesis, nothing stored: checks the site accepts each query
         only = [a for a in args if not a.startswith("--")]

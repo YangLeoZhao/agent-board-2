@@ -1,6 +1,9 @@
 """The listing monitor's query builder and its sold-or-relisted rule, on a copy in a temporary folder. No requests."""
 import contextlib
+import email.message
+import email.utils
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -9,7 +12,9 @@ import socket
 import ssl
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
 import urllib.request
 from unittest import mock
 
@@ -164,6 +169,7 @@ class SellerCheck(MonitorCase):
     def run_check(self, result, total, found, search_fails=False):
         """result: the ids the seller search answers, total: its count, found: the id whose lookup is the same item."""
         m = self.m
+        m.RELIST_CHECKS = 4   # off by default
         same = [{"description": "+2 to Level of all Melee Skills", "flags": {"fractured": True}, "mods": [{"tier": "S1"}]},
                 {"description": "+35% to Critical Hit Chance", "mods": [{"tier": "S2"}]}]
         other = [{"description": "+30% to Critical Hit Chance", "mods": [{"tier": "S3"}]}]
@@ -191,6 +197,14 @@ class SellerCheck(MonitorCase):
             "type_filters": {"filters": {"category": {"option": "armour.gloves"}}},
             "trade_filters": {"filters": {"account": {"input": "alice"}}}}}, "sort": {"price": "asc"}})
         self.assertEqual(len(calls), 2)   # one search and one lookup, as before
+
+    def test_it_is_off_by_default(self):
+        m = self.m
+        m.items = {"a": listing("alice", first=m.NOW - 7 * 3600, last=m.NOW - 5 * 3600, gone=m.NOW - 4 * 3600)}
+        with mock.patch.object(m, "call") as call:
+            m.settle(active=True, record=True)
+        call.assert_not_called()
+        self.assertNotIn("fate", m.items["a"])
 
     def test_found_again_is_relisted(self):
         it, calls = self.run_check(["x%d" % n for n in range(25)], 25, "x7")
@@ -281,6 +295,18 @@ class Repriced(MonitorCase):
         self.assertEqual([(e["from"], e["to"], e["raw_from"], e["raw_to"]) for e in events], [(1.04, 1.25, "25 chaos", "30 chaos")])
 
 
+class Sockets(MonitorCase):
+    def test_the_number_of_sockets_is_saved_with_each_listing(self):
+        """An item without sockets has no such field in the site's answer. Listings looked up before this was saved have no count at all."""
+        def listing(i, **item):
+            return {"id": i, "listing": {"price": {"amount": 1, "currency": "divine"}, "account": {"name": "alice"}}, "item": {"baseType": "Vaal Mitts", "ilvl": 80, **item}}
+        rune = {"group": 0, "type": "rune"}
+        answer = {"result": [listing("none"), listing("two", sockets=[rune, rune])]}
+        with mock.patch.object(self.m, "call", return_value=answer):
+            got = self.m.fetch(["none", "two"], "q")
+        self.assertEqual({i: v["sockets"] for i, v in got.items()}, {"none": 0, "two": 2})
+
+
 class AfterRun(MonitorCase):
     """after_run runs a stand-in research/rank.py beside the copied monitor."""
     def run_with(self, source):
@@ -308,6 +334,62 @@ class AfterRun(MonitorCase):
             lines = self.run_with("")
         self.assertEqual(len(lines), 1)
         self.assertIn("TimeoutExpired", lines[0])
+
+
+class AskedWait(MonitorCase):
+    """After a refusal that names a wait, the run stops and later runs make no request until it has passed."""
+
+    def refuse(self, code, **headers):
+        """One request that the site refuses with this HTTP code; returns how many requests were made by two calls."""
+        m, made = self.m, []
+        h = email.message.Message()
+        for name, value in headers.items():
+            h[name.replace("_", "-")] = value
+
+        def urlopen(req, **k):
+            made.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, code, "refused", h, io.BytesIO(b"no"))
+        with mock.patch.object(urllib.request, "urlopen", urlopen), mock.patch.object(m.time, "sleep"), mock.patch.object(m.time, "time", lambda: 1000.0):
+            self.assertIsNone(m.call(m.SEARCH_URL, {}))
+            self.assertIsNone(m.call(m.SEARCH_URL, {}))
+        return len(made)
+
+    def run_main(self, *args):
+        """Whether a run got past the wait, with every request refused by the test."""
+        m = self.m
+        with mock.patch.object(sys, "argv", ["x", "--validate", "r_six", *args]), mock.patch.object(m, "call", return_value=None) as call, contextlib.redirect_stdout(io.StringIO()):
+            m.main()
+        return call.called
+
+    def until(self):
+        return self.m.load("rest.json", None)
+
+    def test_retry_after_stops_the_run_and_the_next_one(self):
+        self.assertEqual(self.refuse(429, Retry_After="3600"), 1)
+        self.assertEqual(self.until(), {"until": 1000 + 3600 + 60})
+        self.m.save("rest.json", {"until": time.time() + 600})
+        self.assertFalse(self.run_main())
+
+    def test_the_longest_named_wait_counts(self):
+        self.refuse(429, Retry_After="60", X_Rate_Limit_Ip_State="5:10:0,300:21600:7200")
+        self.assertEqual(self.until(), {"until": 1000 + 7200 + 60})
+
+    def test_retry_after_as_a_date(self):
+        self.refuse(503, Retry_After=email.utils.formatdate(1900, usegmt=True))
+        self.assertEqual(self.until(), {"until": 1000 + 900 + 60})
+
+    def test_rate_limit_without_a_wait_stops_only_this_run(self):
+        self.assertEqual(self.refuse(429), 1)
+        self.assertIsNone(self.until())
+
+    def test_a_plain_refusal_does_not_stop_the_run(self):
+        self.assertEqual(self.refuse(400, X_Rate_Limit_Ip_State="5:10:0"), 2)
+        self.assertIsNone(self.until())
+
+    def test_runs_without_a_wait_or_after_it(self):
+        self.assertTrue(self.run_main())
+        self.m.save("rest.json", {"until": time.time() - 1})
+        self.assertTrue(self.run_main())
 
 
 if __name__ == "__main__":
