@@ -169,6 +169,7 @@ class SellerCheck(MonitorCase):
     def run_check(self, result, total, found, search_fails=False):
         """result: the ids the seller search answers, total: its count, found: the id whose lookup is the same item."""
         m = self.m
+        m.RELIST_CHECKS = 4   # off by default
         same = [{"description": "+2 to Level of all Melee Skills", "flags": {"fractured": True}, "mods": [{"tier": "S1"}]},
                 {"description": "+35% to Critical Hit Chance", "mods": [{"tier": "S2"}]}]
         other = [{"description": "+30% to Critical Hit Chance", "mods": [{"tier": "S3"}]}]
@@ -196,6 +197,14 @@ class SellerCheck(MonitorCase):
             "type_filters": {"filters": {"category": {"option": "armour.gloves"}}},
             "trade_filters": {"filters": {"account": {"input": "alice"}}}}}, "sort": {"price": "asc"}})
         self.assertEqual(len(calls), 2)   # one search and one lookup, as before
+
+    def test_it_is_off_by_default(self):
+        m = self.m
+        m.items = {"a": listing("alice", first=m.NOW - 7 * 3600, last=m.NOW - 5 * 3600, gone=m.NOW - 4 * 3600)}
+        with mock.patch.object(m, "call") as call:
+            m.settle(active=True, record=True)
+        call.assert_not_called()
+        self.assertNotIn("fate", m.items["a"])
 
     def test_found_again_is_relisted(self):
         it, calls = self.run_check(["x%d" % n for n in range(25)], 25, "x7")

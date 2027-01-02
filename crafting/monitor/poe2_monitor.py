@@ -46,7 +46,8 @@ OTHERS_BUSY = 5        # lookups by someone else in 5 minutes that mean the site
 YIELD_AT = 16          # 5-minute counter value at which this script stops looking up for the run
 RELIST_WAIT = 3 * 3600      # wait this long after a listing goes before asking whether its seller relisted it
 RELIST_MAX_AGE = 48 * 3600  # gone listings older than this are no longer checked
-RELIST_CHECKS = 4           # most seller checks in one run (each is one search and sometimes one lookup)
+RELIST_CHECKS = 0           # most seller checks in one run. Off: since 2026-12-30 the site refuses any search by seller without a login, even one with no other
+                            # filter (tried 2027-01-02). It was 4; each is one search and sometimes one lookup
 FETCHES = {"n": 0, "warned": False, "busy": False}
 OWN = []               # times of this script's own lookups
 NOW = time.time()
@@ -574,8 +575,9 @@ def write_dashboard(done, note=""):
         out.append(note)
     out += ["%d hypotheses in %d rotating groups; each scheduled run checks one group." % (len(HYP), math.ceil(len(HYP) / GROUP_SIZE)),
             "A GONE listing counts as SOLD unless the same item is listed again by the same seller (RELISTED). Prices are in div.",
-            "Sellers are recorded since midday 2026-12-25. Up to %d of the dearest gone listings a run are CHECKED with a search restricted" % RELIST_CHECKS,
-            "to their seller, %d hours or more after they went. Older listings can only be matched by the item itself (base, item level, mods)." % (RELIST_WAIT // 3600),
+            "A relisting is found when one of the monitor's own searches shows the same item again (base, item level, mods).",
+            "Searches by seller are off since 2027-01-02: the site refuses them without a login. CHECKED sales are from before that." if not RELIST_CHECKS else
+            "Up to %d of the dearest gone listings a run are CHECKED with a search restricted to their seller, %d hours or more after they went." % (RELIST_CHECKS, RELIST_WAIT // 3600),
             "Each search follows a sample of its %d cheapest listings and looks %d of them up at each check." % (COHORT, PER_VISIT),
             "RATE is the share of followed listings sold per day (sold / listing-days followed). It needs a few checks to mean anything.",
             "GONE counts every disappearance recorded since tracking began, including the earlier method.", ""]
